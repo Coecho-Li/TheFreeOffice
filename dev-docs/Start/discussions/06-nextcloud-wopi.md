@@ -1,0 +1,48 @@
+# 讨论：Nextcloud 与 WOPI
+
+## 已确认方向
+
+- 走自研 WOPI / 回调协议对接 Nextcloud。
+- 不依赖 ONLYOFFICE 官方 Nextcloud 连接器。
+- 编辑结束后通过回调通知 Nextcloud 保存。
+
+## 补充边界（用户确认）
+
+- 服务端连接 Nextcloud 等属于**服务端集成模块/协议连接器**，不是 Web 前端；HTTP/WOPI 是协议，不代表服务端是统一 Web 应用。
+- 客户端云同步（如有）属于客户端原生 Host/同步组件，与 Web 编辑/浏览界面分离。
+- 需要区分：客户端文件同步/缓存 ↔ 服务端文件存储/转换 ↔ Nextcloud WOPI/回调 三条边界。
+
+## 需要覆盖的 WOPI 能力
+
+- `CheckFileInfo`、`GetFile`、`PutFile`；
+- 文件锁 `Lock` / `Unlock` / `RefreshLock`；
+- 访问令牌校验、ProofKey/TLS 等安全机制；
+- 保存回调和会话结束后回写；
+- 与 Nextcloud 的 token、权限、版本和锁语义对齐。
+
+## Nextcloud 侧接入
+
+- 现有 richdocuments 主要面向 Collabora，可能无法直接作为通用 WOPI 客户端使用。
+- 可选路线：
+  1. 先评估是否可复用现有 WOPI 客户端/配置；如可行，只提供服务端 WOPI 能力；
+  2. 如必须自建 Nextcloud 插件，独立仓库、AGPLv3+，不复制 richdocuments 等 AGPL 代码；
+  3. 只提供接入文档，让用户自行适配。
+- 自研服务端保持独立进程和 Apache-2.0（建议），通过 HTTP/WOPI 边界与 Nextcloud 分离。
+
+## 专利与许可证
+
+- WOPI 规范可公开实现；微软对部分 Open Specifications 有 OSP 专利承诺，但需核实 MS-WOPI 的覆盖情况；第三方专利风险仍在，不能保证零风险。
+- 不复制 ONLYOFFICE 官方连接器、Nextcloud/richdocuments 代码和素材。
+
+## 待确认
+
+- 目标 Nextcloud 版本范围。
+- 是否必须提供 Nextcloud 插件，还是 WOPI 服务端 + 文档即可。
+- Nextcloud 插件许可证和仓库归属（建议独立仓库 AGPLv3+）。
+- 保存回写、锁、版本冲突和断线恢复的详细语义。
+
+## 否定项
+
+- 不依赖 ONLYOFFICE 官方 Nextcloud 连接器。
+- 不复制 Nextcloud / richdocuments 代码。
+- 不把 Nextcloud 插件代码混入自研服务端主仓库的 Apache-2.0 部分。
