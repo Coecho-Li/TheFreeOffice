@@ -13,7 +13,8 @@
   - Windows 桌面：Qt 6 Host + Qt WebEngine + 本地 LOK，GitHub Releases 提供便携 zip/exe 和 MSI 安装包。
   - Android：Kotlin Host + 系统 WebView + 本地 LOK，`.apk`（组织自有源）。
 - 离线编辑：Linux/Windows/Android 全部支持断网编辑本地文件。
-- 在线协作：由服务端处理，客户端不负责协作处理。
+- 云能力两类：云存储（WebDAV，不受限制，任意端点）；云协作（Server，必须连接协作平台才能编辑）。
+- 并行协作：由服务端处理，客户端不处理并行协作。
 
 ## 发布合规清单（规划）
 
