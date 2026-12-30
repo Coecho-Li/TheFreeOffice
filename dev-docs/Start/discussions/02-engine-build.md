@@ -23,6 +23,17 @@
 2. 自行编译时使用标准 LOK 构建并精简不需要的模块，不要默认依赖 `--disable-gui`。
 3. 保留 svp 后端方向。
 
+## 客户端本地 LOK（后续确认）
+
+用户确认客户端是完整 Office 程序并需要断网编辑本地文件：
+
+- 客户端也需要构建/打包 LOK：Linux（Qt6 Host）、Windows（Qt6 Host，GitHub Releases zip/exe + MSI）、Android（Kotlin Host + WebView）。
+- 客户端本地 LOK 支撑完整编辑功能（除协作处理外），离线保存本地文件；服务端 LOK 继续负责在线协作。
+- 这不只是服务端无头构建，而是 Windows/Linux/Android 本地引擎构建矩阵；包体、内存、依赖和构建时间显著增加。
+- 客户端本地 LOK 是独立本地进程、嵌入 Host 还是 Android 服务，仍待确认。
+- 客户端内嵌 LO 的 MPL/LGPL 合规纳入发布流程（源码、许可证、Notice、可替换库说明、动态链接）。
+- 完整 Office 客户端可能引入更多字体、字典、模板等资源，需纳入构建与许可证审计。
+
 ## 版本与 ABI
 
 - LOK ABI 不保证跨版本稳定，需要固定 LibreOffice release tag 并做回归测试。
@@ -39,16 +50,17 @@
 
 ## 许可证边界
 
-- 只有 Kit 进程链接 LO/LOK，动态链接，不静态链接进自研程序。
+- 服务端只有 Kit 进程、客户端只有本地 LOK 组件/进程链接 LO/LOK，动态链接，不静态链接进自研程序。
 - Kit 是唯一包含 LibreOffice 代码的进程，便于许可证和合规管理。
 - 分发引擎二进制/容器时提供 MPL/LGPL 要求的许可证、Notice、源码和替换库说明。
 
 ## 待确认
 
 - 首个基线版本选择哪个 LibreOffice release。
-- M0 使用系统发行版 LOK 还是自编 LOK。
-- 精简模块范围（Writer/Calc/Impress/Draw 支持的最小集合）。
+- M0 使用系统发行版 LOK 还是自编 LOK；客户端三平台 LOK 的构建方案。
+- 精简模块范围（Writer/Calc/Impress/Draw；完整 Office 客户端需要哪些模块）。
 - 目标平台服务端 Linux 发行版与架构。
+- 客户端本地 LOK 运行形态与构建工具链（Linux/Windows/Android）。
 
 ## 否定项
 
@@ -57,3 +69,4 @@
 - 不追求零 VCL 编译。
 - 不把 LO 静态链接进自研主程序。
 - 不把整个 LibreOffice fork 当作主要开发仓库。
+- 不把客户端当作纯服务端 tile 查看器（离线要求否决纯瘦客户端）。

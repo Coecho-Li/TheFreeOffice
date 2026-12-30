@@ -5,8 +5,8 @@
 
 ## 建议
 
-- 只有 Kit 进程链接 LibreOffice/LOK（动态链接）。
-- WSD、前端、WOPI、AI 层通过进程间协议与 Kit 通信，不链接 LO。
+- 服务端只有 Kit 进程、客户端只有本地 LOK 引擎组件/进程链接 LibreOffice/LOK（动态链接）。
+- WSD、Web UI、原生 Host（非 LOK 部分）、WOPI、AI 层通过协议/桥接与引擎通信，不链接 LO。
 - 不静态链接 LO 进自研程序。
 - 分发引擎时提供 MPL/LGPL 合规材料。
 - Kit 同时作为沙箱/资源隔离边界（非 root、seccomp/namespace、禁网等）。
