@@ -2,9 +2,11 @@
 
 ## 已确认方向
 
+- **必须实现 Nextcloud 连接器**（用户明确“记得做 Nextcloud 连接器”）。
 - 走自研 WOPI / 回调协议对接 Nextcloud。
 - 不依赖 ONLYOFFICE 官方 Nextcloud 连接器。
 - 编辑结束后通过回调通知 Nextcloud 保存。
+- 服务端自身也提供直接访问能力（独立文件存储/访问入口、直连协作），不依赖 Nextcloud；Nextcloud 连接器是重要集成方式之一。
 
 ## 补充边界（用户确认）
 
@@ -40,9 +42,10 @@
 ## 待确认
 
 - 目标 Nextcloud 版本范围。
-- 是否必须提供 Nextcloud 插件，还是 WOPI 服务端 + 文档即可。
+- Nextcloud 连接器的拆分：服务端 WOPI 模块 + 独立 Nextcloud 插件，或组合方式。
 - Nextcloud 插件许可证和仓库归属（建议独立仓库 AGPLv3+）。
 - 保存回写、锁、版本冲突和断线恢复的详细语义。
+- 服务端直接访问（P21）与 Nextcloud 集成路径的账号/存储衔接。
 
 ## 否定项
 

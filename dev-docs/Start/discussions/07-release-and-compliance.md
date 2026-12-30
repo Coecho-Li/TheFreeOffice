@@ -14,6 +14,8 @@
   - Android：Kotlin Host + 系统 WebView + 本地 LOK，`.apk`（组织自有源）。
 - 离线编辑：Linux/Windows/Android 全部支持断网编辑本地文件。
 - 云能力两类：云存储（WebDAV，不受限制，任意端点）；云协作（Server，必须连接协作平台才能编辑）。
+- 服务端自身提供直接访问（独立文件存储/访问入口、直连协作），不依赖 Nextcloud。
+- **Nextcloud 连接器必须实现**（WOPI/回调）；Nextcloud 侧插件独立仓库建议 AGPLv3+。
 - 并行协作：由服务端处理，客户端不处理并行协作。
 
 ## 发布合规清单（规划）

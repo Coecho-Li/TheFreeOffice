@@ -1,26 +1,29 @@
-# 0008 Nextcloud 侧代码独立且采用 AGPLv3+
+# 0008 Nextcloud 连接器必须实现，Nextcloud 侧独立且采用 AGPLv3+
 
-- 状态：**推荐待确认**
+- 状态：**已确认必须实现**（连接器）；许可证细节推荐待确认
 - 日期：2026-12-30
 
 ## 背景
 
-项目需要通过 WOPI/回调对接 Nextcloud，不依赖 ONLYOFFICE 官方连接器。
+项目需要通过 WOPI/回调对接 Nextcloud，不依赖 ONLYOFFICE 官方连接器。用户明确“记得做 Nextcloud 连接器”。
 
-## 建议
+## 决定
 
+- **必须实现 Nextcloud 连接器**，不是可选/仅文档。
 - 自研服务端实现 WOPI/回调，保持独立进程和宽松许可证。
 - 如需要 Nextcloud 插件，放在独立仓库，采用 AGPLv3+，不复制 richdocuments 等 AGPL 代码。
-- 优先评估是否能复用现有 WOPI 客户端/配置；若不可行再自建插件。
 - 不复制 ONLYOFFICE 连接器代码和素材。
+- 服务端自身也提供直接访问（P21），Nextcloud 只是其中一种集成方式，不限制 WebDAV 通用云存储。
 
 ## 理由
 
+- 用户明确要求必须做 Nextcloud 连接器。
 - Nextcloud 本身是 AGPLv3，插件运行在 Nextcloud 框架内，使用 AGPL 最稳妥。
 - 独立仓库隔离许可证，避免影响自研服务端主仓库。
 - HTTP/WOPI 边界使服务端保持独立。
 
 ## 待确认
 
-- 是否必须提供 Nextcloud 插件，还是只提供服务端 WOPI 接入文档。
-- 目标 Nextcloud 版本。
+- Nextcloud 连接器的具体拆分：服务端 WOPI 模块 + 独立 Nextcloud 插件，或仅插件/服务端组合。
+- 目标 Nextcloud 版本范围。
+- 连接器仓库许可证最终确认（建议 AGPLv3+）。
