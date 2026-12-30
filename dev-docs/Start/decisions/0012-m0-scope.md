@@ -9,7 +9,7 @@
 - M0 就包含客户端本地 LOK 引擎（三端离线目标：Linux/Windows/Android）。
 - M0 内部分阶段验收：**Writer → Calc → Impress → PDF 预览**。
 - 每个阶段需验证在线服务端路径与客户端离线本地路径；保存后重新打开不损坏。
-- 具体三平台本地引擎在各阶段中的覆盖顺序待细化。
+- 平台推进顺序（已确认）：**Linux 与 Android 并行推进，随后 Windows**；Windows 是主项目最后一个平台；macOS/iOS 属于未来计划，不在当前主项目内。
 
 ## 理由
 

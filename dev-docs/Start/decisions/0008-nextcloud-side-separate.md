@@ -10,8 +10,10 @@
 ## 决定
 
 - **必须实现 Nextcloud 连接器**，不是可选/仅文档。
-- 自研服务端实现 WOPI/回调，保持独立进程和宽松许可证。
-- 如需要 Nextcloud 插件，放在独立仓库，采用 AGPLv3+，不复制 richdocuments 等 AGPL 代码。
+- 形态确认：**服务端 WOPI + 独立 Nextcloud 插件**（插件独立仓库，建议 AGPLv3+）。
+- 服务端认证**优先支持 Nextcloud 登录**，本地账号/OIDC 后续补充。
+- 自研服务端实现 WOPI/回调，保持独立进程和宽松许可证（具体许可证待分析继承问题）。
+- 不复制 richdocuments 等 AGPL 代码。
 - 不复制 ONLYOFFICE 连接器代码和素材。
 - 服务端自身也提供直接访问（P21），Nextcloud 只是其中一种集成方式，不限制 WebDAV 通用云存储。
 

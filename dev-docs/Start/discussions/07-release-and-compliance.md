@@ -12,7 +12,8 @@
   - Linux 桌面：C++/Qt 6 Host + Qt WebEngine + 本地 LOK，`.deb`（组织自有源）。
   - Windows 桌面：Qt 6 Host + Qt WebEngine + 本地 LOK，GitHub Releases 提供便携 zip/exe 和 MSI 安装包。
   - Android：Kotlin Host + 系统 WebView + 本地 LOK，`.apk`（组织自有源）。
-- 离线编辑：Linux/Windows/Android 全部支持断网编辑本地文件。
+- 离线编辑：Linux/Windows/Android 全部支持断网编辑本地文件；本地 LOK 为独立本地进程。
+- 平台推进顺序：Linux 与 Android 并行；Windows 随后（主项目最后一个平台）；macOS/iOS 属于未来计划。
 - 云能力两类：云存储（WebDAV，不受限制，任意端点）；云协作（Server，必须连接协作平台才能编辑）。
 - 服务端自身提供直接访问（独立文件存储/访问入口、直连协作），不依赖 Nextcloud。
 - **Nextcloud 连接器必须实现**（WOPI/回调）；Nextcloud 侧插件独立仓库建议 AGPLv3+。
@@ -20,7 +21,7 @@
 
 ## 发布合规清单（规划）
 
-- [ ] 明确自研代码许可证（推荐 Apache-2.0，待用户确认）。
+- [ ] 形成开发计划后专题分析许可证继承问题，再确定自研代码许可证（当前待定；推荐 Apache-2.0 仅作记录）。
 - [ ] 保留 LibreOffice 原版权头、COPYING、NOTICE、修改说明。
 - [ ] 服务端分发时提供 MPL/LGPL 对应源码或书面提供方式、允许替换库的说明。
 - [ ] 客户端分发（deb/apk/Windows zip/MSI）同样提供 MPL/LGPL 合规材料与可重链接/替换说明。
