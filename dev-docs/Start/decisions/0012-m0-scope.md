@@ -9,7 +9,7 @@
 - M0 就包含客户端本地 LOK 引擎（三端离线目标：Linux/Windows/Android）。
 - M0 内部分阶段验收：**Writer → Calc → Impress → PDF 预览**。
 - 每个阶段需验证在线服务端路径与客户端离线本地路径；保存后重新打开不损坏。
-- 平台推进顺序（已确认）：**Linux 与 Android 并行推进，随后 Windows**；Windows 是主项目最后一个平台；macOS/iOS 属于未来计划，不在当前主项目内。
+- 平台推进顺序（已确认）：**Linux 与 Android 并行推进；Windows 在 M0 后期交付**；Windows 是主项目最后一个平台；macOS/iOS 属于未来计划，不在当前主项目内。
 
 ## 理由
 
@@ -18,9 +18,9 @@
 ## 影响
 
 - M0 范围较大、风险高：同时涉及服务端 LOK、三平台本地 LOK 构建和三种文档格式。
-- 需要尽早验证 Linux/Windows/Android 的 LOK 构建矩阵和包体预算。
+- 需要尽早验证 Linux/Android/Windows 的 LOK 构建矩阵和包体预算；Windows 在 M0 后期交付。
 
 ## 待确认
 
-- 各阶段平台覆盖顺序（例如先 Linux 桌面验证本地引擎，再 Windows/Android？）。
-- PDF 预览是服务端转换后预览还是本地渲染，具体实现待定。
+- 文档格式：包含所有文件格式（ODF + OOXML + 旧格式），PDF 只读预览（P29）。
+- PDF 预览具体渲染路径待细化；本地 LOK 独立进程 IPC 方案已确认（0023）。

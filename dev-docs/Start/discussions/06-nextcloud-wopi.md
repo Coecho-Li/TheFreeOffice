@@ -1,5 +1,7 @@
 # 讨论：Nextcloud 与 WOPI
 
+> 本文件为历史讨论记录，部分“待确认/待定”可能已被后续决策覆盖；当前状态以 [main.md](../main.md)、[decisions/](../decisions/) 和 [open-issues.md](../open-issues.md) 为准。
+
 ## 已确认方向
 
 - **必须实现 Nextcloud 连接器**（用户明确“记得做 Nextcloud 连接器”）。
@@ -7,7 +9,7 @@
 - 走自研 WOPI / 回调协议对接 Nextcloud。
 - 不依赖 ONLYOFFICE 官方 Nextcloud 连接器。
 - 编辑结束后通过回调通知 Nextcloud 保存。
-- 服务端认证**优先支持 Nextcloud 登录**；本地账号/OIDC 后续补充。
+- 服务端认证：**独立用户体系 + 独立文档服务器**；Nextcloud 连接器在登录时**自动注册并关联独立用户账户**，避免维护过多认证体系（P27/0021）。
 - 服务端自身也提供直接访问能力（独立文件存储/访问入口、直连协作），不依赖 Nextcloud；具体入口/协议搁置；Nextcloud 连接器是重要集成方式之一。
 
 ## 补充边界（用户确认）
@@ -17,7 +19,7 @@
 - 云分两类：云存储（WebDAV，不受限制，客户端可连任意 WebDAV，不绑定 Nextcloud/自研 Server）；云协作（Server，必须连接协作平台才能编辑）。
 - 客户端 WebDAV 云存储属于原生 Host/同步组件，与 Web 编辑/浏览界面分离；Nextcloud WOPI/回调是服务端云协作/集成能力。
 - 需要区分：客户端 WebDAV 文件同步/缓存 ↔ 服务端文件存储/转换 ↔ Nextcloud WOPI/回调 三条边界。
-- 客户端本地/离线编辑后与 WebDAV 云端/Nextcloud 文件冲突的策略待定（P14）。
+- 客户端本地/离线编辑后与 WebDAV 云端/Nextcloud 文件冲突时默认询问用户并提供多个处理选项；默认取消/搁置直到用户解决；ETag+修改时间仅用于检测；后台同步冲突暂停该文件并通知（P14/0022）。
 
 ## 需要覆盖的 WOPI 能力
 
@@ -43,7 +45,7 @@
 
 ## 待确认
 
-- 目标 Nextcloud 版本范围。
+- 目标 Nextcloud 版本：**当前稳定版 + 上一稳定大版本**（已确认）。
 - Nextcloud 连接器的拆分：服务端 WOPI 模块 + 独立 Nextcloud 插件，或组合方式。
 - Nextcloud 插件许可证和仓库归属（建议独立仓库 AGPLv3+）。
 - 保存回写、锁、版本冲突和断线恢复的详细语义。

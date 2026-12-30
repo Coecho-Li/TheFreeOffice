@@ -7,12 +7,12 @@
 
 - 桌面（Linux/Windows）：C++/Qt 6 原生 Host + Qt WebEngine。
 - Android：Kotlin 原生 Host + 系统 WebView。
-- 两套 Web 编辑/浏览 UI 共享协议/tile/输入内核，保持浏览器兼容。
+- 两套 Web 编辑/浏览 UI 核心一致、权限和能力相同，只是两个 UI；共享协议/tile/输入等核心，保持浏览器兼容。
 - 桌面/Android 客户端是完整 Office 程序（除协作处理），内嵌本地 LOK 以支持离线完整编辑（见 0010、0013）。
 
 ## 平台范围
 
-- 服务端：Linux + Docker，先单机自部署。
+- 服务端：Linux + Docker，先单机自部署（最终容器镜像与原生包等形态都要，见 P28）。
 - Linux 桌面：`.deb`。
 - Windows 桌面：GitHub Releases，提供便携 zip/exe 和 MSI 安装包。
 - Android：`.apk`。
@@ -35,4 +35,4 @@
 
 - Windows 包的具体构建/签名流程。
 - 客户端本地 LOK 的运行形态（独立进程/嵌入/服务）。
-- 离线冲突处理策略（P14）。
+- 离线冲突处理策略已确认（P14/0022）。

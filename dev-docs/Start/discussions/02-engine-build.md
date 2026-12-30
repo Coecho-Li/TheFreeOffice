@@ -1,5 +1,7 @@
 # 讨论：LOK 引擎构建与上游同步
 
+> 本文件为历史讨论记录，部分“待确认/待定”可能已被后续决策覆盖；当前状态以 [main.md](../main.md)、[decisions/](../decisions/) 和 [open-issues.md](../open-issues.md) 为准。
+
 ## 已确认方向
 
 - 不编译 LibreOffice 完整桌面前端。

@@ -49,6 +49,6 @@
 
 ## 待确认
 
-- 桌面 Host 与手机 Host 的具体技术选型。
-- 客户端云同步由独立同步组件、Host 内置还是接入系统/Nextcloud 客户端实现。
+- 桌面 Host 与手机 Host 技术选型已确认：Qt 6 + Qt WebEngine；Android Kotlin + 系统 WebView（0011）。
+- 客户端 WebDAV 同步组件形态（Host 内置 vs 独立模块）待细化（见 open-issues）。
 - 桥接能力 API 的最小集合与浏览器降级策略。
