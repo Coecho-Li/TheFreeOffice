@@ -39,7 +39,7 @@ Host 程序层（主界面/文件/权限/打印/桥接/认证）
 - 自编 LibreOffice core 走 GitHub CI；验证时**下载 CI 产物或预编译 LOK 下来验证**即可。
 
 ### C7 文档格式
-- M0 **包含所有文件格式**：ODF + OOXML + 旧格式（.doc/.xls/.ppt 等），PDF 只读预览。
+- M0 **包含所有文件格式**：ODF + OOXML + 旧格式（.doc/.xls/.ppt 等），PDF 查看/预览（PDF 编辑已纳入范围，0030）。
 
 ### C11 WebDAV 冲突默认值
 - 提供多种处理方法，**默认值可配置**；
