@@ -1,5 +1,7 @@
 # 第三次模拟开发流程冲突审查（2026-12-30）
 
+> **后续状态（2026-12-30 确认）**：本文件为历史讨论记录；E1–E13 已全部关闭，最终结论见 `decisions/0039–0046`、`main.md` 与 `open-issues.md`。
+
 > 依据当前 `main.md`、`decisions/0001–0033`、`open-issues.md`，按 **M0 → M1 → M2 → M3 → M4** 顺序重新走一遍真实开发流程，检查在 0026–0033 确认后仍存在的依赖倒置、范围/验收不可执行、关键设计缺失等问题。
 > 本次只审查、不修改已确认决策；结论同步到 `open-issues.md`。
 
@@ -158,3 +160,21 @@
   3. 关键契约 View API 仍未定义却被所有端复用（E4）；
   4. 构建资源/CI 与社区/分发的先决条件（E6/E11/E12）尚未落到执行计划。
 - 以上均已同步到 `open-issues.md`，等待用户决定处理方式/优先级。
+
+## 复核更新（2026-12-30 确认；0040–0050，历史保留）
+
+- **E1 关闭（0039）**：废弃 M0–M4 里程碑编号，所有工作统一属于版本 1、按依赖顺序推进；发布门槛不变。
+- **E2 关闭（0041）**：PDF 混合路线 C（LO Draw/LOK 内容编辑/渲染/多 view/undo/协作 + QPDF/PDFium/Tesseract/OpenSSL 手术层），4 周 GitHub CI 时间盒 spike；对象级内容编辑/页面操作/批注/AcroForm/AES-256/基本签名/本地 OCR/原地保存保真阈值；拒绝 MuPDF/Ghostscript/商业 SDK；缺口须用户确认，不得静默缺失。
+- **E3 关闭（0042）**：Canvas 视觉 + 语义镜像双表示；View API 版本化 `a11y` 能力；隐藏输入代理对 AT 可见；A11y Lead 否决权；WCAG 2.1 AA 50 条追踪 + EN 301 549 自评/ACR；S0/S1 清零且范围内无“部分支持”；范围=软件 UI/编辑能力。
+- **E4 关闭（0043）**：View API v0——单一 WSS 多路复用 + HTTPS、JSON 控制 + 二进制帧（v0 PNG/zlib）、票据/能力协商、语义输入 `txn_id` 幂等确认、每用户 undo/redo、tile/rev、重连重放/resync、只读锁定；schema + 契约/回放/fuzz 套件；本地 Host 网关与远端服务端同契约；CRDT/OT 延后。
+- **E5 关闭（0035/0045/0046）**：图片调研迭代流程；DTCG tokens/自研可访问原语/视觉回归；第三轮为内部测试构建。
+- **E6 部分关闭（0035）**：CI 成本 0 已确认；tmpCI 清单/成功标准/时间盒/runner 资源限制作为执行项留在 open-issues 待细化。
+- **E7 关闭方向（0035/0045）**：Syncthing（MPL-2.0）状态/冲突模型 + rclone（MIT）传输思路；先定状态语义枚举与优先级，颜色采样卡开发将完成时统一制作；状态点不得只靠颜色。
+- **E8 已确认（0036）**：事务粒度、服务端修订链 `rev N-1` 快照（默认最近 20/≥24h 可配置）、WS 轻量状态、客户端只读快照缓存、断线只读/重连恢复、浏览器服务端快照/PDF。
+- **E9 关闭（0044）**：v1 扩展宿主 MVP——离线安装/默认禁用/显式授权；第三方扩展 Wasm-in-worker（Wasmtime/Android WasmEdge，无 WASI）+ OS 外层沙箱 + host broker；`.tfoext`/manifest/权限白名单/签名/审计/资源限制/参考扩展 + 恶意测试扩展；服务端默认拒未签名；无市场/任意 UI/原生代码扩展。
+- **E10 关闭（0039）**：不视为冲突；全部属版本 1，可按依赖拆子任务但不做版本分期。
+- **E11 关闭（0040）**：用户选择 **LGPL**——自研客户端/共享前端/服务端/扩展 SDK = **LGPL-3.0-or-later**；Nextcloud 独立插件 = AGPL-3.0-or-later；LO 上游保持 MPL-2.0/LGPL-3.0+；文档/规范 CC BY-SA 4.0；DCO 1.1（无 CLA/无专有双许可）；可复现构建/SBOM/NOTICE/源码义务；公开仓库/F-Droid 技术前置留在待细化（非冲突）。
+- **E12 关闭（0045）**：DTCG tokens 单一来源、自研可访问原语（WAI-ARIA APG）、Storybook、Playwright+pixelmatch+axe；固定 CI 基线/显式批准/阈值；包体/内存/启动/输入延迟预算表；Android 10+ WebView ≥ max(109,`C_qt`)，低于基线阻止编辑；运行时矩阵年度/安全评审。
+- **E13 关闭（0046）**：UI 第三轮定义为**内部测试构建**（非预发行版/不创建 GitHub Release/不用 v1 语义版本/alpha/beta/RC）；手动 `workflow_dispatch`、commit SHA 命名、邀请制、Artifact 30 天、无遥测、免责声明；FOSS 源码/许可权利仍适用；Android 使用独立测试签名密钥（发布密钥不进 CI），Windows 未签名 SmartScreen 预告。
+
+**当前未决：0 项。** 详见 [open-issues.md](../open-issues.md) 与 decisions 0039–0050。

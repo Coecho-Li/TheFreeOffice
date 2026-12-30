@@ -1,9 +1,21 @@
 # 0038 F2–F8、F10 方案：协同模型、Host 网关/文件抽象、字体、存储锁、WOPI 身份、输入桥接、F-Droid 签名
 
-- 状态：**F2–F8 推荐方案（待用户确认）；F9/F10 已确认；F11 由 0037 解决**
+- 状态：**已全部确认**（F2/F4/F6/F7/F8 0039；F3 服务端 0049；F5 0050；F9/F10 0038；F11 0037；F12 0038）
 - 日期：2026-12-30
+- 后续更新：M* 已废弃（0039）；F3 服务端/Nextcloud iframe 会话语义已由 0049 修订（iframe 不依赖第三方 Cookie，改为一次性票据→标签页内存 Bearer）；F5 已由 0050 确定最终清单与 APK 取舍。
 
 > 原则：借鉴主流开源/商业方案的设计思想与公开协议，**不复制 AGPL/受限代码**；需要参考 ONLYOFFICE/Nextcloud/Collabora 时只做 clean-room 概念参考并留记录。
+
+## 服务端补充（F3，已由 0049 确认）
+
+最终方案见 [0049](0049-f3-server-auth-session-security.md)：
+
+- 顶级同源模式：同源 HTTPS/WSS + HttpOnly/Secure/SameSite=Lax 会话 Cookie + CSRF 同步器 token + Origin 校验；长期 PAT 不进浏览器。
+- 嵌入模式（Nextcloud iframe）：**不依赖第三方 Cookie**；一次性 View 票据放 URL fragment → 换取标签页内存短期 Bearer（约 15–30 分钟，可续期）；嵌入端点只认 Bearer；刷新时由 Nextcloud 页面重新引导；提供“新标签页打开”入口进入顶级模式。
+- WebSocket 用一次性 WS 票据 + Origin 校验 + 逐消息鉴权；CSP/`frame-ancestors` 精确匹配已登记 Nextcloud 实例；默认不启用跨源 CORS；HSTS 等安全头。
+- 会话存储/轮换/撤销、多实例共享状态、可信代理/TLS 配置、限流/上传导出/审计/ASVS L2 安全测试按 0049 执行。
+
+> 原 0038 中“iframe 票据换同源 Cookie”的建议已被 0049 修订；以下 F2–F12 方案其余内容保持有效。
 
 ## F2 多用户协同：每人编辑自己的，同步他人更改
 
@@ -60,7 +72,9 @@
 - **大文件/性能**：边下边存/流式复制、空间不足提前拒绝、缓存上限/LRU；云协作缓存（0036）也走 FAL 私有缓存目录。
 - **测试**：Android SAF 不同 provider（本地存储/云盘 provider）、只读文档、写回失败、文件被删、大文件、旋转/杀进程恢复；桌面同名锁/只读/无权限。
 
-## F5 字体/语言资源：主流方案
+## F5 字体/语言资源：主流方案（已由 0050 确认最终清单）
+
+> 最终决定见 [0050](0050-f5-fonts-language-resources.md)：APK/默认基线内置 SC Sans+Serif，TC/JP/KR 为可选语言包；Emoji v1 仅单色；缺字体默认横幅提示并保留原字体名；新文档默认 Carlito/Caladea。以下为历史建议。
 
 **推荐：主流“可再分发字体基线 + 度量兼容替换 + 字体清单/回退”方案。**
 
@@ -113,7 +127,7 @@
 3. **WOPI 会话引导**：
    - 插件作为 WOPI host 侧端点（或通过 Nextcloud WOPI provider）生成短时 `access_token`（绑定 file_id、用户 UID、权限、实例、过期时间），并给出 WOPI `src`；
    - 服务端 WOPI 模块用 access_token 调 CheckFileInfo/GetFile/Lock 等，建立文档会话；
-   - 服务端生成**一次性 View 会话票据**（短时、单次使用，绑定独立账号 ID、file_id、权限、WOPI token 引用），浏览器 iframe 打开我们的编辑页并用票据换同源会话 Cookie（或嵌入一次性 token）；**不把长期 token 给前端**；
+   - 服务端生成**一次性 View 会话票据**（短时、单次使用，绑定独立账号 ID、file_id、权限、WOPI token 引用）；浏览器 iframe 用票据换**标签页内存短期 Bearer**（不依赖第三方 Cookie），顶级同源模式才用 Cookie（0049）；**不把长期 token 给前端**；
    - 客户端 Host 云协作通过本地网关代理（0031/F3）同理，Host 持有服务端登录态/token。
 4. **身份/权限/作者**：
    - WOPI 侧不直接代替独立账号体系；服务端将关联账号/显示名用于光标、评论、修订作者、审计；

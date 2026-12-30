@@ -1,5 +1,7 @@
 # 第四次模拟开发流程冲突审查（2026-12-30）
 
+> **后续状态（2026-12-30 确认）**：本文件为历史讨论记录；F1–F13 已全部关闭，最终结论见 `decisions/0039–0050`、`main.md` 与 `open-issues.md`。
+
 > 前提更新：0034（仅版本 1/未来版本，M* 全属版本 1，全部完成前无发行版/预发行版）、0035（E5–E10 处理：UI 调研流程、CI 成本 0、WebDAV 采用 Syncthing/rclone 方案、E10 关闭）、0036（E8 云协作缓存/版本/WebSocket 模型已确认）。
 > 本轮按实际开发顺序（准备 → M0 → M1 → M2 → M3 → M4）继续模拟，仅记录**新发现**的 F1–F13；已有未决 E 项（E1–E4、E9、E11–E13）不重复展开。
 
@@ -214,3 +216,22 @@
   3. **服务端多源存储/身份（F6/F7）会把直接访问、Nextcloud、WebDAV 的锁/权限/会话搅在一起**；
   4. **发布前置与长期维护（F5/F9–F13）需要在 M0 就并行启动，否则会撞上 0034 无预发行的发布门槛**。
 - 建议优先级：F1/F2 与 E4（View API v0）一起在 M0/M1 做 spike；F3/F4/F8 在 M0/M2 前出规范；F6/F7 在 M3 前出设计；F5/F9–F13 建立持续工作流，不拖到 M4。
+
+## 复核更新（2026-12-30 确认；0040–0050，历史保留）
+
+- **F1 关闭（0047）**：机器可读能力登记表作为版本 1 功能验收与发布门禁（七档状态：可用/可适配/仅需 UI-Host/需核心补丁/缺失/未验证/版本外；“可用”须状态可读+自动化证据）；维护者 + Writer/Calc/Impress/PDF 负责人；CI 字段/证据/基线差异检查；v1 范围内无 `未验证`；补丁策略 U/A/P/R（≤300 行、300–1500 隔离+测试+上游 issue+owner、>1500 或架构敏感先 spike）；clean-room。
+- **F2 关闭（0039）**：每用户独立 undo/redo（只撤自己的事务）、光标/选区为视图状态、评论/修订绑定独立账号；LOK 多 view spike 为执行项。
+- **F3 关闭（0039 客户端 / 0049 服务端）**：客户端 Host 回环本地 View API 网关 + 一次性 bootstrap/Origin/token + 类型化白名单桥接 + CSP；服务端双会话——顶级同源 Cookie（HttpOnly+Secure+SameSite=Lax）+ CSRF 同步器 token + Origin；Nextcloud iframe 不依赖第三方 Cookie，一次性 View 票据放 URL fragment → 标签页内存短期 Bearer（15–30min 可续期），嵌入端点只认 Bearer；iframe 刷新由 Nextcloud 重新引导 + 提供“在新标签页打开”；WS 一次性票据 + Origin + 逐消息鉴权；CSP/`frame-ancestors` 精确白名单；ASVS L2 + Playwright/ZAP/Trivy/gitleaks/Semgrep CI 门禁。
+- **F4 关闭（0039）**：Host 统一文件抽象层 FAL + DocumentRef；Android SAF 缓存副本编辑并原子写回，失败保留缓存。
+- **F5 关闭（0050）**：仅自由许可字体；Liberation/Carlito/Caladea/DejaVu/OpenSymbol/Noto CJK SC Sans+Serif/Noto 其他脚本/STIX Two Math/Noto 单色 Emoji/OFL UI webfont；**APK 默认内置 SC Sans+Serif，TC/JP/KR 为可选语言包**；彩色 emoji 不随包；`font-substitution.json` 统一替换表；缺字体非阻塞横幅/默认保留原名/新文档默认 Carlito+Caladea；PDF 按 fsType 嵌入；`fonts/manifest.json` 锁定版本/哈希/许可/fsType；词典剔除 GPL-only；输入法不捆绑；CI 字体/语言矩阵与缺字检测。
+- **F6 关闭（0039）**：统一 Storage Provider 接口 + DocumentRef + 统一 Lock Manager。
+- **F7 关闭（0039/0049）**：clean-room 参考 ONLYOFFICE 概念；Nextcloud 关联账号 + WOPI `access_token` → 一次性 View 票据 → iframe 标签页内存 Bearer（顶级模式 Cookie）；不复制 AGPL 代码。
+- **F8 关闭（0039/0042/0048）**：隐藏输入代理（每文档视图单挂载，`compositionend` 一次提交）、剪贴板多 MIME、WCAG 语义镜像/焦点；**移动端虚拟键盘必须做好适配**（`visualViewport` + Host 注入键盘高度 + CSS 变量回退、旋转/分屏、候选栏/完成键、软硬件键盘切换、旧 WebView Host 原生输入桥回退、真机验收）。
+- **F9 关闭（0038/0039）**：Windows 从版本 1 早期持续 CI 编译冒烟、Host 平台抽象、文件/打印/安装包样例提前；版本 1 后期交付。
+- **F10 关闭（0038/0040/0046）**：已有 F-Droid 发布源；CI 只生成未签名 APK（按 ABI 拆分）；下载后维护者离线用发布密钥签名上传已有源；发布密钥不进 CI；内部测试构建用独立测试签名密钥；官方 F-Droid 重建签名。
+- **F11 关闭（0037）**：两大主分支 `main`（稳定/可复现）/`dev`（实时跟随 LO 最新稳定版并择机合并到 `main`）；发布从 `main` 产出。
+- **F12 关闭（0038/0039）**：按社团/社区模式，不设法律主体/企业法务；仅保留必要技术发布项（签名密钥、SBOM、许可证/NOTICE、简单隐私说明、原生包格式、安全披露）。
+- **F13 关闭（0048）**：不做微前端；单一 workspace/Vite 多入口；共享纯 TS `core`（状态/命令/View API 客户端/权限/能力/i18n/无障碍语义模型）+ `platform` 适配器 + 共享 `input-proxy`/`doc-surface`/`a11y-mirror`；两套壳 `apps/ui-desktop` 与 `apps/ui-mobile` 仅布局/导航/视觉组合不同；React（MIT）+ TypeScript + React Aria（Apache-2.0）+ XState（MIT）+ CSS Modules/自定义属性（禁运行时 CSS-in-JS）+ FormatJS/ICU；运行时矩阵 `C_qt` 硬下限、Android 10+ WebView ≥ max(109,`C_qt`)、Chrome/Edge 当前+前一稳定、Firefox 当前+上一 ESR、Safari 不支持页；ES2022 基线；低于基线阻止编辑并提示更新。
+- **E13 关闭（0046）**：UI 第三轮“预发行版测试”改为**内部测试构建**（非预发行版/不创建 Release/不公开/无遥测/邀请制/30 天 Artifact/独立测试签名）。
+
+**当前未决：0 项。** 详见 [open-issues.md](../open-issues.md) 与 decisions 0039–0050。
