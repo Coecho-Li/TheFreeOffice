@@ -12,6 +12,7 @@
 - Linux、Windows、Android 客户端都内嵌/本地运行 LOK 引擎。
 - 客户端是完整 Office 程序，包装完整功能（除协作处理外）。
 - 离线时可打开、编辑、保存本地文件；Web 编辑界面仍使用浏览器兼容 UI，通过原生 Host 与本地 LOK 交互。
+- 客户端 Web UI 资源随包本地打包，无外部依赖；不连接 Server 也可使用；Server 仅通过可选接口用于同步/协作（见 0014）。
 - 桌面：C++/Qt 6 Host + Qt WebEngine；Android：Kotlin Host + 系统 WebView。
 - 浏览器端没有本地 LOK 引擎，只能在线编辑或受限的本地文件上传/下载。
 - 接受客户端内嵌 LO/LOK 带来的 MPL/LGPL 合规义务，并纳入设计与发布流程（源码、许可证、NOTICE、源码提供方式、允许替换/重链接库的说明）。

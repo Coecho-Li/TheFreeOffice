@@ -8,7 +8,7 @@
 
 - 服务端：Linux + Docker，先单机自部署；包含 LibreOffice/LOK 引擎；Nextcloud/存储等是服务端集成模块，不是 Web 前端。
 - 浏览器客户端：可直接访问服务端提供的 Web 编辑/浏览界面；本地能力受限，无离线引擎；支持 Chrome/Edge、Firefox。
-- 客户端是**完整的 Office 程序**（除协作处理），不是精简预览壳：
+- 客户端是**完整的 Office 程序**（除协作处理），不是精简预览壳；客户端 Web UI 资源全部本地打包、无 CDN/外网/Server 依赖，Server 仅通过可选接口用于同步/协作：
   - Linux 桌面：C++/Qt 6 Host + Qt WebEngine + 本地 LOK，`.deb`（组织自有源）。
   - Windows 桌面：Qt 6 Host + Qt WebEngine + 本地 LOK，GitHub Releases 提供便携 zip/exe 和 MSI 安装包。
   - Android：Kotlin Host + 系统 WebView + 本地 LOK，`.apk`（组织自有源）。
