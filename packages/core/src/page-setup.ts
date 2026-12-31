@@ -46,6 +46,8 @@ export const HEADER_DISTANCE_DEFAULT_MM = 12.7;
 export const FOOTER_DISTANCE_DEFAULT_MM = 12.7;
 export const HEADER_DISTANCE_MIN_MM = 0;
 export const HEADER_DISTANCE_MAX_MM = 100;
+export const FOOTER_DISTANCE_MIN_MM = 0;
+export const FOOTER_DISTANCE_MAX_MM = 100;
 export const COLUMN_COUNT_MIN = 1;
 export const COLUMN_COUNT_MAX = 12;
 export const COLUMN_GAP_DEFAULT_MM = 10;
@@ -984,7 +986,7 @@ export function normalizePageSetup(rawInput: unknown, options: NormalizePageSetu
       if (widthMm === undefined) widthMm = dims.widthMm;
       if (heightMm === undefined) heightMm = dims.heightMm;
     } else {
-      const presetKey: Exclude<PaperPreset, "custom"> = size && size !== "custom" ? size : "a4";
+      const presetKey: Exclude<PaperPreset, "custom"> = size ?? "a4";
       const base = PAPER_PRESET_MM[presetKey];
       let guessOrientation: PageOrientation = orientation ?? "portrait";
       if (orientation === undefined) {
@@ -1083,7 +1085,7 @@ export function normalizePageSetup(rawInput: unknown, options: NormalizePageSetu
   }
   let footerDistance = FOOTER_DISTANCE_DEFAULT_MM;
   if (raw.footerDistance !== undefined) {
-    const value = readMm(raw.footerDistance, "footerDistance", HEADER_DISTANCE_MIN_MM, HEADER_DISTANCE_MAX_MM, mode, warnings);
+    const value = readMm(raw.footerDistance, "footerDistance", FOOTER_DISTANCE_MIN_MM, FOOTER_DISTANCE_MAX_MM, mode, warnings);
     if (value !== undefined) footerDistance = value;
   }
   let differentFirstPage = false;
@@ -1395,7 +1397,7 @@ export function applyPageSetupPatch(
   }
   let footerDistance = base.footerDistance;
   if (payload.footerDistance !== undefined) {
-    const value = readMm(payload.footerDistance, "footerDistance", FOOTER_DISTANCE_MIN_MM, HEADER_DISTANCE_MAX_MM, mode, warnings);
+    const value = readMm(payload.footerDistance, "footerDistance", FOOTER_DISTANCE_MIN_MM, FOOTER_DISTANCE_MAX_MM, mode, warnings);
     if (value !== undefined) footerDistance = value;
   }
   let differentFirstPage = base.differentFirstPage;
