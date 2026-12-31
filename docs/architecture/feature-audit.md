@@ -1,0 +1,105 @@
+# LibreOffice 客户端功能审计（start 分支参考实现）
+
+状态：审计基线（2026-12-31）。许可证：文档 CC BY-SA 4.0；实现 LGPL-3.0-or-later。
+
+本文件以 LibreOffice 客户端公开功能列表作为审计清单，记录当前 `start` 分支
+参考实现（合成文档模型 + 共享编辑器 + View API v0）的覆盖情况、对应语义
+命令、界面入口、协议/测试证据，以及接入真实 LibreOfficeKit（LOK）后的
+后续工作。状态含义：
+
+- **可用（参考引擎）**：端到端命令、状态回读、界面与自动化测试已具备，但文档
+  权威仍是合成模型；生产环境需由 LOK 适配器替换。
+- **可适配**：语义模型、命令、协议与 UI 已就绪，仍需真实 LOK/原生 Host 或 PDF
+  手术层提供生产实现与 CI 证据。
+- **后续版本**：v0 明确不实现或属于更大的独立能力域，已在路线图中登记。
+
+所有文档编辑命令由 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS`
+（33 项）单一事实来源定义；AI Agent 白名单直接引用同一常量。命令详情与
+payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
+
+## 1. 通用客户端功能
+
+| LibreOffice 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
+| --- | --- | --- | --- | --- |
+| 新建 Writer/Calc/Impress/PDF 文档与模板入口 | 可用（参考引擎） | 主页模板卡片（空白文档、最近文档）；`createDocData` | `core:document applyCommand`；`packages/editor/src/OfficeApp.tsx` | 接入真实模板库与 LOK 文档创建 |
+| 打开/保存/另存/自动保存提示 | 可适配 | 文件菜单、保存按钮、`save.request`、WebDAV 同步 | `server:view-api collaboration`、`server:webdav lifecycle` | Host FAL/SAF 与 LOK 原生格式保存 |
+| 撤销/重做（每用户独立） | 可用（参考引擎） | `undo`/`redo`；顶部栏、Ribbon、`Ctrl+Z`/`Ctrl+Y` | `core:document per-user undo`，33 命令逆操作测试 | LOK undo manager 桥接 |
+| 剪切/复制/粘贴 | 可用（参考引擎） | Ribbon 剪贴板组、命令面板 | `packages/editor/src/EditorWorkspace.tsx` | 原生剪贴板 MIME 与富文本/单元格区域 |
+| 查找/替换（单个/全部） | 可用（参考引擎） | `Ctrl+F`、查找栏、替换输入与按钮；覆盖 Writer/表格/Calc/Impress/PDF | `conformance/view-api-v0.cases.json`；`EditorWorkspace.tsx` | LOK search/replace API 与正则/格式选项 |
+| 打印与打印预览 | 可适配 | `Ctrl+P`、文件菜单打印、导出 HTML | `packages/editor/src/editor.css` print 样式 | 原生打印管线与分页预览 |
+| 导出（TXT/Markdown/HTML/CSV） | 可用（参考引擎） | 文件菜单与命令面板 `exportAs` | `core:clean-room exports`；`packages/core/src/export.ts` | ODF/OOXML/PDF 原生导出由 LOK 提供 |
+| 文档标题改名 | 可用（参考引擎） | 顶部标题输入；`doc.setTitle` | `core:document applyCommand` | LOK 文档属性保存 |
+| 界面语言与本地化（12 种，含 RTL） | 可用 | 顶部栏/登录页语言选择器；`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt-BR`、`ru`、`it`、`ar` | `core:i18n locales`；`packages/core/src/i18n.ts` | 扩大覆盖包并接入翻译平台 |
+| 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树与屏幕阅读器实测 |
+| 协作、权限、多 view、冲突处理 | 可用（协议层） | 共享/权限/只读横幅、WebDAV 冲突对话框 | `server:view-api collaboration`、`core:sync conflict` | 真实多端 presence 与 LOK tile 渲染 |
+| 对话式 AI 整篇文档编辑与内容署名 | 可用 | 右侧 AI 侧栏（英雄头部、上下文/字数/署名状态、快捷操作、洞察、消息气泡、设置分段）；`attribution=user|ai` | `core:ai agent`、`core:ai full command catalog`、`server:ai attribution` | 流式响应与更多模型工具 |
+| 扩展、宏、脚本 | 后续版本 | 扩展 manifest/broker 原型 | `ext:broker permission denied`、`core:ext manifest` | Wasmtime/WasmEdge ABI 与 Basic/Python 宏兼容策略 |
+| 联机更新、账户/云连接器 | 后续版本 | 账号、OIDC、Nextcloud/WebDAV 最小实现 | `server:auth dual session`、`server:connectors` | WOPI 端点与完整 OIDC |
+
+## 2. Writer
+
+| LibreOffice Writer 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
+| --- | --- | --- | --- | --- |
+| 文本输入、删除、段落/标题/列表块 | 可用（参考引擎） | `text.insert`、`text.delete`、`writer.addBlock`、`writer.insertBlock`、`writer.deleteBlock`、`format.block`；Ribbon 段落与样式组 | `core:document applyCommand text`、`conformance/view-api-v0.cases.json` | LOK 文本/段落模型与输入法代理 |
+| 字符格式：字体、字号、加粗、斜体、下划线、删除线、上下标、颜色、高亮 | 可用（参考引擎） | `format.block`（`fontFamily`/`fontSize`/`bold`/`italic`/`underline`/`strike`/`superscript`/`subscript`/`color`/`highlight`）；Ribbon 字体组与清除格式 | `core:writer tables block movement page setup` | 局部选区内联样式（当前为块级） |
+| 段落格式：对齐、缩进、行距、段前段后、项目符号/编号列表 | 可用（参考引擎） | `format.block`（`align`/`indent`/`lineSpacing`/`spaceBefore`/`spaceAfter`/`listStyle`）；Ribbon 段落组 | 同上 | LOK 段落属性与多级列表 |
+| 表格：插入、单元格编辑、增删行列 | 可用（参考引擎） | `writer.insertTable`、`table.setCell`、`table.addRow`、`table.deleteRow`、`table.addColumn`、`table.deleteColumn`；Ribbon 表格组 | `core:writer tables block movement page setup` | LOK 表格边框/合并单元格/列宽 |
+| 块移动、复制、删除 | 可用（参考引擎） | `writer.moveBlock`、`writer.insertBlock`、`writer.deleteBlock`；Ribbon/命令面板 | 同上 | LOK 拖放与结构树 |
+| 页面设置：纸张、方向、边距、页眉页脚 | 可用（参考引擎） | `writer.setPageSetup`；布局 Ribbon | 同上；`packages/editor/src/DocumentSurface.tsx` 分页与页眉页脚渲染 | LOK 页面样式、分节、页码字段 |
+| 分页、字数统计、大纲导航 | 可用（参考引擎） | 分页算法、左侧导航、审阅 Ribbon | `packages/editor/src/DocumentSurface.tsx`、`EditorWorkspace.tsx` | LOK 真实分页与目录/大纲 |
+| 内嵌图片、图表、文本框、绘图对象 | 后续版本 | 无 | — | 需 LOK 对象模型与二进制资源上传协议 |
+| 批注、修订/跟踪更改、拼写检查、邮件合并 | 后续版本 | 无 | — | 需新增语义命令与协议版本扩展 |
+
+## 3. Calc
+
+| LibreOffice Calc 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
+| --- | --- | --- | --- | --- |
+| 单元格编辑与清除 | 可用（参考引擎） | `calc.set`、`clearCell`；表格/公式栏输入、键盘导航 | `core:document applyCommand calc`、`core:a11y grid` | LOK 单元格输入与范围选择 |
+| 公式与常用函数（引用、区域、算术、比较、SUM/AVERAGE/ROUND 等） | 可用（参考引擎） | `=...` 输入；clean-room 求值器；公式栏显示结果 | `core:calc formats row/column commands`；`packages/core/src/calc.ts` | 接入 LOK 公式引擎与完整函数库 |
+| 自动求和 | 可用（参考引擎） | `autoSumFormula`；Ribbon/命令面板 | 同上 | LOK AutoSum |
+| 单元格格式：加粗/斜体/下划线/对齐/颜色/填充/字号 | 可用（参考引擎） | `calc.format`；Ribbon 字体组与颜色控件 | 同上；`DocumentSurface.tsx` | LOK 单元格样式与条件格式 |
+| 数字格式：常规/数字/货币/百分比/日期/文本 | 可用（参考引擎） | `calc.format.numberFormat`；Ribbon 数字格式下拉 | 同上；`formatCellDisplay` 本地化 | LOK 数字格式代码与区域设置 |
+| 插入/删除行与列 | 可用（参考引擎） | `calc.insertRows`、`calc.deleteRows`、`calc.insertCols`、`calc.deleteCols`；Ribbon 单元格组 | 同上；撤销恢复被删内容 | LOK 行列操作与公式引用重算（当前公式按字面保存） |
+| 多工作表、排序/筛选、透视表、图表、条件格式 | 后续版本 | 仅单工作表原型 | — | 扩展 Calc 数据模型与 LOK 适配 |
+
+## 4. Impress
+
+| LibreOffice Impress 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
+| --- | --- | --- | --- | --- |
+| 新建/新增/插入/删除/复制/移动幻灯片 | 可用（参考引擎） | `impress.addSlide`、`impress.insertSlide`、`impress.deleteSlide`、`impress.duplicateSlide`、`impress.moveSlide`；Ribbon 幻灯片组、左侧缩略图 | `core:impress layout/move/duplicate` | LOK 幻灯片管理与母版 |
+| 标题/正文/备注编辑 | 可用（参考引擎） | `slide.update`、`text.insert`/`text.delete`（标题/正文经表面编辑走语义命令）；备注面板 | 同上；`DocumentSurface.tsx` | LOK 占位符与富文本 |
+| 版式与背景 | 可用（参考引擎） | `slide.update.layout`（`title`/`title-content`/`section`/`blank`）、`slide.update.background`；Ribbon 布局组 | 同上 | LOK 母版版式与填充/图片背景 |
+| 演示模式 | 可用（参考引擎） | 全屏演示 overlay、方向键/PageUp/PageDown/Space/Esc 导航、备注 | `EditorWorkspace.tsx`、`editor.css` | LOK slideshow 与多屏演示 |
+| 形状、图片、图表、动画、切换效果 | 后续版本 | 无 | — | LOK DrawingLayer 与动画模型 |
+
+## 5. PDF
+
+| LibreOffice/PDF 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
+| --- | --- | --- | --- | --- |
+| 页面文本查看与编辑 | 可用（参考引擎） | `text.insert`/`text.delete` 作用于 PDF page；页面表面、导航缩略图 | `core:document pdf` | PDFium 文本层定位与重排 |
+| 页面新增/插入/删除/重排 | 可用（参考引擎） | `pdf.addPage`、`pdf.insertPage`、`pdf.deletePage`、`pdf.movePage`；Ribbon/导航按钮 | `core:pdf page operations` | QPDF/PDFium 手术层（见 `docs/architecture/pdf.md`） |
+| 查找/替换、导出 TXT/MD/HTML | 可用（参考引擎） | 查找栏替换；文件菜单导出 | `core:clean-room exports` | 保留原 PDF 版式的导出管线 |
+| 注释/签名/表单/OCR、PDF 转 Office | 后续版本 | 无 | — | 0041 4 周 spike 与独立 worker 契约 |
+
+## 6. Draw / Base / Math
+
+| 模块 | 状态 | 说明 |
+| --- | --- | --- |
+| Draw 矢量绘图 | 后续版本 | 当前仅以 Impress 幻灯片承载演示内容；绘图对象模型、LOK DrawingLayer 与插件契约待后续阶段 |
+| Base 数据库 | 后续版本 | 不在 v0 文档编辑范围；需要独立数据源/表单/报表协议与连接器 |
+| Math 公式编辑 | 后续版本 | 当前仅支持 Calc 公式求值；Writer 内嵌 Math 对象需扩展 ODF/OOXML 适配与 LOK 对象模型 |
+
+## 7. 审计结论与下一步
+
+1. v0 已把「用户可编辑语义命令集」扩展为 33 项并作为单一事实来源；AI 白名单、
+   View API Schema、规范、一致性用例与核心测试同步。
+2. Writer/Calc/Impress/PDF 的常用编辑、格式、结构、查找替换、导出与演示能力已
+   在合成参考引擎中端到端可用；但所有「可用（参考引擎）」能力的生产状态仍是
+   **可适配**，不得在 capabilities 中标记为真实 LOK「可用」。
+3. 下一步优先级：
+   - 在 GitHub Actions 接入 LOK 构建，按 `docs/architecture/engine-adapter.md`
+     将 33 项命令映射到 `EnginePort`/`KitSession`；
+   - Qt6/Android Host 与原生剪贴板、打印、文件选择；
+   - Writer 内联图片/批注/修订、Calc 多工作表/完整公式、Impress 形状/母版、
+     PDF 手术层；
+   - 扩展插件协议与 Draw/Base/Math 的版本化接口。

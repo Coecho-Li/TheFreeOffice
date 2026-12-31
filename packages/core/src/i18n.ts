@@ -4,9 +4,44 @@
  */
 import { createIntl, createIntlCache, type IntlShape } from "@formatjs/intl";
 
-export type Locale = "zh-CN" | "en";
+export type Locale =
+  | "zh-CN"
+  | "zh-TW"
+  | "en"
+  | "ja"
+  | "ko"
+  | "fr"
+  | "de"
+  | "es"
+  | "pt-BR"
+  | "ru"
+  | "it"
+  | "ar";
 
-export const messages = {
+export interface LocaleOption {
+  code: Locale;
+  nativeName: string;
+  englishName: string;
+  dir: "ltr" | "rtl";
+}
+
+/** Supported interface languages. Arabic is rendered right-to-left. */
+export const LOCALE_OPTIONS: LocaleOption[] = [
+  { code: "zh-CN", nativeName: "简体中文", englishName: "Chinese (Simplified)", dir: "ltr" },
+  { code: "zh-TW", nativeName: "繁體中文", englishName: "Chinese (Traditional)", dir: "ltr" },
+  { code: "en", nativeName: "English", englishName: "English", dir: "ltr" },
+  { code: "ja", nativeName: "日本語", englishName: "Japanese", dir: "ltr" },
+  { code: "ko", nativeName: "한국어", englishName: "Korean", dir: "ltr" },
+  { code: "fr", nativeName: "Français", englishName: "French", dir: "ltr" },
+  { code: "de", nativeName: "Deutsch", englishName: "German", dir: "ltr" },
+  { code: "es", nativeName: "Español", englishName: "Spanish", dir: "ltr" },
+  { code: "pt-BR", nativeName: "Português (Brasil)", englishName: "Portuguese (Brazil)", dir: "ltr" },
+  { code: "ru", nativeName: "Русский", englishName: "Russian", dir: "ltr" },
+  { code: "it", nativeName: "Italiano", englishName: "Italian", dir: "ltr" },
+  { code: "ar", nativeName: "العربية", englishName: "Arabic", dir: "rtl" }
+];
+
+const baseMessages = {
   "zh-CN": {
     appName: "TheFreeOffice",
     tagline: "自由的办公套件",
@@ -281,6 +316,89 @@ export const messages = {
     pasted: "已粘贴",
     delete: "删除",
     authHeroSubtitle: "一个自由、离线优先、可扩展的办公空间。文档属于你，而不是平台。",
+    language: "界面语言",
+    aiAgentTagline: "整篇文档编辑 Agent",
+    aiWholeDocCapability: "直接编辑整篇文档",
+    aiContextLabel: "上下文",
+    aiQuickActions: "快捷操作",
+    aiWelcomeTitle: "想让我改什么？",
+    aiWelcomeBody: "描述你的需求，我会直接修改当前文档；也可以从下面的快捷操作开始。",
+    aiRewriteDesc: "润色选中内容或全文",
+    aiTranslateDesc: "翻译为 {language}",
+    aiSummarizeDesc: "总结整篇文档",
+    aiStructureDesc: "优化标题层级与段落结构",
+    aiPromptStructure: "优化整篇文档的标题层级、段落顺序和格式，直接修改文档。",
+    aiStructureAction: "优化结构",
+    aiEndpointInvalid: "端点必须为 HTTPS，或本地 Ollama 使用的回环 HTTP。",
+    aiReady: "就绪",
+    aiLocalOnly: "仅本机配置",
+    aiSettingsModel: "模型与端点",
+    aiSettingsIdentity: "身份与署名",
+    aiCommandsApplied: "执行的命令",
+    aiEntireDocScope: "整篇文档",
+    aiSelectionScope: "选中内容",
+    pageSetup: "页面设置",
+    pageSize: "纸张大小",
+    paperA4: "A4",
+    paperLetter: "Letter",
+    orientation: "纸张方向",
+    portrait: "纵向",
+    landscape: "横向",
+    margins: "页边距（毫米）",
+    headerText: "页眉",
+    footerText: "页脚",
+    indentIncrease: "增加缩进",
+    indentDecrease: "减少缩进",
+    lineSpacing: "行距",
+    superscript: "上标",
+    subscript: "下标",
+    moveUp: "上移",
+    moveDown: "下移",
+    duplicate: "创建副本",
+    addTableRow: "加一行",
+    deleteTableRow: "删除行",
+    addTableColumn: "加一列",
+    deleteTableColumn: "删除列",
+    tableHeaderRow: "标题行",
+    numberFormat: "数字格式",
+    formatGeneral: "常规",
+    formatNumber: "数值",
+    formatCurrency: "货币",
+    formatPercent: "百分比",
+    formatDate: "日期",
+    formatText: "文本",
+    insertRows: "插入行",
+    deleteRows: "删除行",
+    insertCols: "插入列",
+    deleteCols: "删除列",
+    fillColor: "填充颜色",
+    slideLayout: "幻灯片版式",
+    layoutTitle: "标题幻灯片",
+    layoutTitleContent: "标题和内容",
+    layoutSection: "节标题",
+    layoutBlank: "空白",
+    slideBackground: "幻灯片背景",
+    moveSlideUp: "幻灯片上移",
+    moveSlideDown: "幻灯片下移",
+    present: "演示",
+    exitPresent: "退出演示",
+    nextSlide: "下一页",
+    prevSlide: "上一页",
+    addPage: "新建页面",
+    deletePage: "删除页面",
+    movePageUp: "页面上移",
+    movePageDown: "页面下移",
+    replacePlaceholder: "替换为…",
+    replaceOne: "替换",
+    replaceAll: "全部替换",
+    replaceDone: "已替换 {count} 处",
+    toggleReplace: "替换",
+    exportMarkdown: "导出为 Markdown",
+    exportHtml: "导出为 HTML",
+    exportCsv: "导出为 CSV",
+    wholeDocument: "整篇文档",
+    selection: "选中内容",
+    closeDocumentShort: "关闭",
   },
   en: {
     appName: "TheFreeOffice",
@@ -555,23 +673,369 @@ export const messages = {
     pasted: "Pasted",
     delete: "Delete",
     authHeroSubtitle: "A free, offline-first and extensible office workspace. Your documents belong to you, not a platform.",
+    language: "Interface language",
+    aiAgentTagline: "Whole-document editing agent",
+    aiWholeDocCapability: "Edits the entire document",
+    aiContextLabel: "Context",
+    aiQuickActions: "Quick actions",
+    aiWelcomeTitle: "What should we edit?",
+    aiWelcomeBody: "Describe the change and I will edit the current document directly, or start with a quick action below.",
+    aiRewriteDesc: "Polish the selection or full text",
+    aiTranslateDesc: "Translate into {language}",
+    aiSummarizeDesc: "Summarize the whole document",
+    aiStructureDesc: "Improve headings and paragraph flow",
+    aiPromptStructure: "Improve the heading hierarchy, paragraph order and formatting of the document. Edit it directly.",
+    aiStructureAction: "Improve structure",
+    aiEndpointInvalid: "Endpoint must be HTTPS, or loopback HTTP for Ollama.",
+    aiReady: "Ready",
+    aiLocalOnly: "Local config only",
+    aiSettingsModel: "Model & endpoint",
+    aiSettingsIdentity: "Identity & attribution",
+    aiCommandsApplied: "Commands applied",
+    aiEntireDocScope: "Entire document",
+    aiSelectionScope: "Selection",
+    pageSetup: "Page setup",
+    pageSize: "Page size",
+    paperA4: "A4",
+    paperLetter: "Letter",
+    orientation: "Orientation",
+    portrait: "Portrait",
+    landscape: "Landscape",
+    margins: "Margins (mm)",
+    headerText: "Header",
+    footerText: "Footer",
+    indentIncrease: "Increase indent",
+    indentDecrease: "Decrease indent",
+    lineSpacing: "Line spacing",
+    superscript: "Superscript",
+    subscript: "Subscript",
+    moveUp: "Move up",
+    moveDown: "Move down",
+    duplicate: "Duplicate",
+    addTableRow: "Add row",
+    deleteTableRow: "Delete row",
+    addTableColumn: "Add column",
+    deleteTableColumn: "Delete column",
+    tableHeaderRow: "Header row",
+    numberFormat: "Number format",
+    formatGeneral: "General",
+    formatNumber: "Number",
+    formatCurrency: "Currency",
+    formatPercent: "Percent",
+    formatDate: "Date",
+    formatText: "Text",
+    insertRows: "Insert rows",
+    deleteRows: "Delete rows",
+    insertCols: "Insert columns",
+    deleteCols: "Delete columns",
+    fillColor: "Fill color",
+    slideLayout: "Slide layout",
+    layoutTitle: "Title slide",
+    layoutTitleContent: "Title and content",
+    layoutSection: "Section header",
+    layoutBlank: "Blank",
+    slideBackground: "Slide background",
+    moveSlideUp: "Move slide up",
+    moveSlideDown: "Move slide down",
+    present: "Present",
+    exitPresent: "Exit presentation",
+    nextSlide: "Next slide",
+    prevSlide: "Previous slide",
+    addPage: "Add page",
+    deletePage: "Delete page",
+    movePageUp: "Move page up",
+    movePageDown: "Move page down",
+    replacePlaceholder: "Replace with…",
+    replaceOne: "Replace",
+    replaceAll: "Replace all",
+    replaceDone: "Replaced {count} occurrence(s)",
+    toggleReplace: "Replace",
+    exportMarkdown: "Export as Markdown",
+    exportHtml: "Export as HTML",
+    exportCsv: "Export as CSV",
+    wholeDocument: "Whole document",
+    selection: "Selection",
+    closeDocumentShort: "Close",
+    deleteBlock: "Delete block",
   }
 } as const;
 
-export type MessageKey = keyof (typeof messages)["en"];
+export type MessageKey = keyof typeof baseMessages.en;
+type PartialMessages = Partial<Record<MessageKey, string>>;
+
+/**
+ * Additional language bundles. Missing keys fall back to English so a partial
+ * translation never renders raw message IDs or breaks the UI.
+ */
+const extraMessages: Record<Exclude<Locale, "zh-CN" | "en">, PartialMessages> = {
+  "zh-TW": {
+    appName: "TheFreeOffice", tagline: "自由的辦公套件", signIn: "登入", register: "註冊", username: "使用者名稱", password: "密碼", logout: "登出",
+    files: "檔案", newDocument: "新增文件", open: "開啟", save: "儲存", saved: "已儲存", writer: "Writer 文件", calc: "Calc 試算表", impress: "Impress 簡報", pdf: "PDF 文件",
+    share: "分享", history: "版本記錄", home: "開始", insert: "插入", layout: "版面配置", review: "校閱", viewTab: "檢視", fileTab: "檔案", help: "說明",
+    theme: "主題", light: "淺色", dark: "深色", system: "跟隨系統", language: "介面語言", connected: "已連線", readonly: "離線唯讀", reconnecting: "重新連線中", disconnected: "已中斷",
+    aiAssistant: "AI 助手", aiAgentTagline: "整篇文件編輯 Agent", aiWholeDocCapability: "直接編輯整篇文件", aiSettings: "AI 設定", aiAttribution: "AI 內容署名",
+    aiAttributionUser: "以目前使用者身分編輯", aiAttributionAi: "獨立 AI 身分（{name}）", aiAttributionNote: "僅能由你在本機設定中切換，AI 無法修改此開關。",
+    aiPrivacyNote: "傳送訊息時，目前文件內容會傳送給你設定的 AI 服務商；伺服器不儲存金鑰。", aiChatLabel: "向 AI 提問", aiChatPlaceholder: "讓 AI 直接編輯整篇文件，例如：新增目錄、改寫全文、調整格式…",
+    aiSend: "傳送", aiIntro: "告訴我你想怎麼修改文件，我會直接套用變更。", aiWorking: "AI 正在思考並準備文件修改…", aiNoChanges: "沒有需要執行的文件修改。",
+    aiWelcomeTitle: "想讓我改什麼？", aiWelcomeBody: "描述你的需求，我會直接修改目前文件；也可以從下方快捷操作開始。", aiQuickActions: "快捷操作",
+    aiRewriteDesc: "潤飾選取內容或全文", aiTranslateDesc: "翻譯為 {language}", aiSummarizeDesc: "總結整篇文件", aiStructureDesc: "改善標題層級與段落結構",
+    quickRewrite: "潤飾文字", quickTranslate: "翻譯", quickSummarize: "總結", aiClearChat: "清除對話", aiEndpoint: "端點", aiKey: "API 金鑰（僅存於本機）", aiModel: "模型", aiLanguage: "輸出語言",
+    aiNotConfigured: "AI 尚未設定", aiConfigure: "設定 AI", aiReady: "就緒", aiLocalOnly: "僅本機設定", aiSettingsModel: "模型與端點", aiSettingsIdentity: "身分與署名",
+    bold: "粗體", italic: "斜體", underline: "底線", alignLeft: "靠左對齊", alignCenter: "置中", alignRight: "靠右對齊", alignJustify: "左右對齊", bulletList: "項目符號", numberedList: "編號清單",
+    undo: "復原", redo: "重做", searchDoc: "尋找", findPlaceholder: "在文件中尋找…", replacePlaceholder: "取代為…", replaceOne: "取代", replaceAll: "全部取代",
+    addParagraph: "新段落", addHeading: "新標題", addSlide: "新增投影片", deleteSlide: "刪除投影片", duplicateSlide: "複製投影片", present: "播放", insertTable: "插入表格",
+    exportTxt: "匯出純文字", exportMarkdown: "匯出 Markdown", exportHtml: "匯出 HTML", exportCsv: "匯出 CSV", print: "列印", closeDocument: "關閉文件",
+    pageSetup: "頁面設定", pageSize: "紙張大小", orientation: "紙張方向", portrait: "直向", landscape: "橫向", headerText: "頁首", footerText: "頁尾", numberFormat: "數字格式", fillColor: "填滿色彩",
+    insertRows: "插入列", deleteRows: "刪除列", insertCols: "插入欄", deleteCols: "刪除欄", autoSum: "自動加總", addPage: "新增頁面", deletePage: "刪除頁面", movePageUp: "頁面上移", movePageDown: "頁面下移",
+    words: "字", charsLabel: "字元", loadingDocument: "正在開啟文件…", selectDocument: "請選擇或新增文件", noDocuments: "尚無文件，從上方範本開始建立", copied: "已複製到剪貼簿", pasted: "已貼上", delete: "刪除"
+  },
+  ja: {
+    appName: "TheFreeOffice", tagline: "自由なオフィススイート", signIn: "サインイン", register: "登録", username: "ユーザー名", password: "パスワード", logout: "サインアウト",
+    files: "ファイル", newDocument: "新規文書", open: "開く", save: "保存", saved: "保存済み", writer: "Writer 文書", calc: "Calc 表計算", impress: "Impress プレゼン", pdf: "PDF 文書",
+    share: "共有", history: "履歴", home: "ホーム", insert: "挿入", layout: "レイアウト", review: "レビュー", viewTab: "表示", fileTab: "ファイル", help: "ヘルプ",
+    theme: "テーマ", light: "ライト", dark: "ダーク", system: "システム", language: "表示言語", connected: "接続済み", readonly: "オフライン閲覧専用", reconnecting: "再接続中", disconnected: "切断",
+    aiAssistant: "AI アシスタント", aiAgentTagline: "文書全体を編集するエージェント", aiWholeDocCapability: "文書全体を直接編集", aiSettings: "AI 設定", aiAttribution: "AI コンテンツの表示名",
+    aiAttributionUser: "現在のユーザーとして編集", aiAttributionAi: "独立した AI 名義（{name}）", aiAttributionNote: "この切り替えは端末上でのみ変更でき、AI は変更できません。",
+    aiPrivacyNote: "メッセージ送信時、現在の文書内容が設定した AI プロバイダーに送信されます。サーバーは鍵を保存しません。", aiChatLabel: "AI に質問", aiChatPlaceholder: "文書全体の編集を依頼できます。例：目次を追加、全文を書き直す、書式を整える…",
+    aiSend: "送信", aiIntro: "変更内容を伝えると、文書へ直接適用します。", aiWorking: "AI が考えて文書の変更を準備しています…", aiNoChanges: "必要な文書変更はありませんでした。",
+    aiWelcomeTitle: "何を編集しますか？", aiWelcomeBody: "要望を入力すると現在の文書を直接編集します。下のクイック操作から始めることもできます。", aiQuickActions: "クイック操作",
+    aiRewriteDesc: "選択範囲または全文を整える", aiTranslateDesc: "{language} に翻訳", aiSummarizeDesc: "文書全体を要約", aiStructureDesc: "見出し階層と段落構成を改善",
+    quickRewrite: "文章を整える", quickTranslate: "翻訳", quickSummarize: "要約", aiClearChat: "会話を消去", aiEndpoint: "エンドポイント", aiKey: "API キー（端末内のみ保存）", aiModel: "モデル", aiLanguage: "出力言語",
+    aiNotConfigured: "AI 未設定", aiConfigure: "AI を設定", aiReady: "準備完了", aiLocalOnly: "端末内設定のみ", aiSettingsModel: "モデルとエンドポイント", aiSettingsIdentity: "ID と表示名",
+    bold: "太字", italic: "斜体", underline: "下線", alignLeft: "左揃え", alignCenter: "中央揃え", alignRight: "右揃え", alignJustify: "両端揃え", bulletList: "箇条書き", numberedList: "番号付きリスト",
+    undo: "元に戻す", redo: "やり直す", searchDoc: "検索", findPlaceholder: "文書内を検索…", replacePlaceholder: "置換文字列…", replaceOne: "置換", replaceAll: "すべて置換",
+    addParagraph: "新しい段落", addHeading: "新しい見出し", addSlide: "新しいスライド", deleteSlide: "スライドを削除", duplicateSlide: "スライドを複製", present: "スライドショー", insertTable: "表を挿入",
+    exportTxt: "テキストとして書き出し", exportMarkdown: "Markdown として書き出し", exportHtml: "HTML として書き出し", exportCsv: "CSV として書き出し", print: "印刷", closeDocument: "文書を閉じる",
+    pageSetup: "ページ設定", pageSize: "用紙サイズ", orientation: "向き", portrait: "縦", landscape: "横", headerText: "ヘッダー", footerText: "フッター", numberFormat: "表示形式", fillColor: "塗りつぶし",
+    insertRows: "行を挿入", deleteRows: "行を削除", insertCols: "列を挿入", deleteCols: "列を削除", autoSum: "オート SUM", addPage: "ページを追加", deletePage: "ページを削除", movePageUp: "ページを上へ", movePageDown: "ページを下へ",
+    words: "語", charsLabel: "文字", loadingDocument: "文書を開いています…", selectDocument: "文書を選択または作成してください", noDocuments: "文書はまだありません。上のテンプレートから作成してください", copied: "クリップボードにコピーしました", pasted: "貼り付けました", delete: "削除"
+  },
+  ko: {
+    appName: "TheFreeOffice", tagline: "자유로운 오피스 제품군", signIn: "로그인", register: "가입", username: "사용자 이름", password: "비밀번호", logout: "로그아웃",
+    files: "파일", newDocument: "새 문서", open: "열기", save: "저장", saved: "저장됨", writer: "Writer 문서", calc: "Calc 스프레드시트", impress: "Impress 프레젠테이션", pdf: "PDF 문서",
+    share: "공유", history: "기록", home: "홈", insert: "삽입", layout: "레이아웃", review: "검토", viewTab: "보기", fileTab: "파일", help: "도움말",
+    theme: "테마", light: "라이트", dark: "다크", system: "시스템", language: "인터페이스 언어", connected: "연결됨", readonly: "오프라인 읽기 전용", reconnecting: "다시 연결 중", disconnected: "연결 끊김",
+    aiAssistant: "AI 도우미", aiAgentTagline: "전체 문서 편집 에이전트", aiWholeDocCapability: "전체 문서를 직접 편집", aiSettings: "AI 설정", aiAttribution: "AI 콘텐츠 서명",
+    aiAttributionUser: "현재 사용자로 편집", aiAttributionAi: "별도 AI 신원({name})", aiAttributionNote: "이 스위치는 기기 설정에서만 변경할 수 있으며 AI는 변경할 수 없습니다.",
+    aiPrivacyNote: "메시지를 보내면 현재 문서 내용이 설정한 AI 제공자에게 전송됩니다. 서버는 키를 저장하지 않습니다.", aiChatLabel: "AI에게 묻기", aiChatPlaceholder: "AI가 전체 문서를 직접 편집하도록 요청하세요. 예: 목차 추가, 전체 다시 쓰기, 서식 조정…",
+    aiSend: "보내기", aiIntro: "문서 변경 방법을 알려주면 바로 적용합니다.", aiWorking: "AI가 생각하고 문서 수정을 준비하는 중…", aiNoChanges: "필요한 문서 변경이 없습니다.",
+    aiWelcomeTitle: "무엇을 편집할까요?", aiWelcomeBody: "요청을 입력하면 현재 문서를 직접 편집합니다. 아래 빠른 작업으로 시작할 수도 있습니다.", aiQuickActions: "빠른 작업",
+    aiRewriteDesc: "선택 영역 또는 전체 다듬기", aiTranslateDesc: "{language}(으)로 번역", aiSummarizeDesc: "전체 문서 요약", aiStructureDesc: "제목 계층과 단락 구조 개선",
+    quickRewrite: "문장 다듬기", quickTranslate: "번역", quickSummarize: "요약", aiClearChat: "대화 지우기", aiEndpoint: "엔드포인트", aiKey: "API 키(기기에만 저장)", aiModel: "모델", aiLanguage: "출력 언어",
+    aiNotConfigured: "AI 미설정", aiConfigure: "AI 설정", aiReady: "준비됨", aiLocalOnly: "기기 내 설정만", aiSettingsModel: "모델 및 엔드포인트", aiSettingsIdentity: "신원 및 서명",
+    bold: "굵게", italic: "기울임꼴", underline: "밑줄", alignLeft: "왼쪽 정렬", alignCenter: "가운데 정렬", alignRight: "오른쪽 정렬", alignJustify: "양쪽 정렬", bulletList: "글머리 기호", numberedList: "번호 목록",
+    undo: "실행 취소", redo: "다시 실행", searchDoc: "찾기", findPlaceholder: "문서에서 찾기…", replacePlaceholder: "바꿀 내용…", replaceOne: "바꾸기", replaceAll: "모두 바꾸기",
+    addParagraph: "새 문단", addHeading: "새 제목", addSlide: "새 슬라이드", deleteSlide: "슬라이드 삭제", duplicateSlide: "슬라이드 복제", present: "발표", insertTable: "표 삽입",
+    exportTxt: "텍스트로 내보내기", exportMarkdown: "Markdown으로 내보내기", exportHtml: "HTML로 내보내기", exportCsv: "CSV로 내보내기", print: "인쇄", closeDocument: "문서 닫기",
+    pageSetup: "페이지 설정", pageSize: "용지 크기", orientation: "방향", portrait: "세로", landscape: "가로", headerText: "머리글", footerText: "바닥글", numberFormat: "숫자 형식", fillColor: "채우기 색",
+    insertRows: "행 삽입", deleteRows: "행 삭제", insertCols: "열 삽입", deleteCols: "열 삭제", autoSum: "자동 합계", addPage: "페이지 추가", deletePage: "페이지 삭제", movePageUp: "페이지 위로", movePageDown: "페이지 아래로",
+    words: "단어", charsLabel: "문자", loadingDocument: "문서를 여는 중…", selectDocument: "문서를 선택하거나 새로 만드세요", noDocuments: "문서가 없습니다. 위 템플릿에서 시작하세요", copied: "클립보드에 복사됨", pasted: "붙여넣음", delete: "삭제"
+  },
+  fr: {
+    appName: "TheFreeOffice", tagline: "Suite bureautique libre", signIn: "Se connecter", register: "S'inscrire", username: "Nom d'utilisateur", password: "Mot de passe", logout: "Se déconnecter",
+    files: "Fichiers", newDocument: "Nouveau document", open: "Ouvrir", save: "Enregistrer", saved: "Enregistré", writer: "Document Writer", calc: "Feuille Calc", impress: "Présentation Impress", pdf: "Document PDF",
+    share: "Partager", history: "Historique", home: "Accueil", insert: "Insertion", layout: "Mise en page", review: "Révision", viewTab: "Affichage", fileTab: "Fichier", help: "Aide",
+    theme: "Thème", light: "Clair", dark: "Sombre", system: "Système", language: "Langue de l'interface", connected: "Connecté", readonly: "Lecture seule hors ligne", reconnecting: "Reconnexion", disconnected: "Déconnecté",
+    aiAssistant: "Assistant IA", aiAgentTagline: "Agent d'édition du document entier", aiWholeDocCapability: "Modifie le document entier", aiSettings: "Paramètres IA", aiAttribution: "Attribution du contenu IA",
+    aiAttributionUser: "Modifier en tant qu'utilisateur", aiAttributionAi: "Identité IA distincte ({name})", aiAttributionNote: "Vous seul pouvez modifier ce réglage local ; l'IA ne peut pas y accéder.",
+    aiPrivacyNote: "Lorsque vous envoyez un message, le contenu du document est transmis au fournisseur IA configuré ; le serveur ne conserve jamais votre clé.", aiChatLabel: "Demander à l'IA", aiChatPlaceholder: "Demandez à l'IA de modifier tout le document : ajouter un sommaire, réécrire, ajuster la mise en forme…",
+    aiSend: "Envoyer", aiIntro: "Dites-moi quoi modifier et j'appliquerai les changements directement.", aiWorking: "L'IA réfléchit et prépare les modifications…", aiNoChanges: "Aucune modification du document n'était nécessaire.",
+    aiWelcomeTitle: "Que devons-nous modifier ?", aiWelcomeBody: "Décrivez votre demande : j'appliquerai directement les changements au document, ou commencez par une action rapide.", aiQuickActions: "Actions rapides",
+    aiRewriteDesc: "Polir la sélection ou tout le texte", aiTranslateDesc: "Traduire en {language}", aiSummarizeDesc: "Résumer tout le document", aiStructureDesc: "Améliorer titres et structure",
+    quickRewrite: "Reformuler", quickTranslate: "Traduire", quickSummarize: "Résumer", aiClearChat: "Effacer la conversation", aiEndpoint: "Point de terminaison", aiKey: "Clé API (stockée localement)", aiModel: "Modèle", aiLanguage: "Langue de sortie",
+    aiNotConfigured: "IA non configurée", aiConfigure: "Configurer l'IA", aiReady: "Prêt", aiLocalOnly: "Configuration locale uniquement", aiSettingsModel: "Modèle et point de terminaison", aiSettingsIdentity: "Identité et attribution",
+    bold: "Gras", italic: "Italique", underline: "Souligné", alignLeft: "Aligner à gauche", alignCenter: "Centrer", alignRight: "Aligner à droite", alignJustify: "Justifier", bulletList: "Liste à puces", numberedList: "Liste numérotée",
+    undo: "Annuler", redo: "Rétablir", searchDoc: "Rechercher", findPlaceholder: "Rechercher dans le document…", replacePlaceholder: "Remplacer par…", replaceOne: "Remplacer", replaceAll: "Tout remplacer",
+    addParagraph: "Nouveau paragraphe", addHeading: "Nouveau titre", addSlide: "Nouvelle diapositive", deleteSlide: "Supprimer la diapositive", duplicateSlide: "Dupliquer la diapositive", present: "Présenter", insertTable: "Insérer un tableau",
+    exportTxt: "Exporter en texte brut", exportMarkdown: "Exporter en Markdown", exportHtml: "Exporter en HTML", exportCsv: "Exporter en CSV", print: "Imprimer", closeDocument: "Fermer le document",
+    pageSetup: "Mise en page", pageSize: "Format du papier", orientation: "Orientation", portrait: "Portrait", landscape: "Paysage", headerText: "En-tête", footerText: "Pied de page", numberFormat: "Format numérique", fillColor: "Couleur de remplissage",
+    insertRows: "Insérer des lignes", deleteRows: "Supprimer des lignes", insertCols: "Insérer des colonnes", deleteCols: "Supprimer des colonnes", autoSum: "Somme automatique", addPage: "Ajouter une page", deletePage: "Supprimer la page", movePageUp: "Page vers le haut", movePageDown: "Page vers le bas",
+    words: "mots", charsLabel: "caractères", loadingDocument: "Ouverture du document…", selectDocument: "Sélectionnez ou créez un document", noDocuments: "Aucun document. Commencez par un modèle ci-dessus.", copied: "Copié dans le presse-papiers", pasted: "Collé", delete: "Supprimer"
+  },
+  de: {
+    appName: "TheFreeOffice", tagline: "Freie Office-Suite", signIn: "Anmelden", register: "Registrieren", username: "Benutzername", password: "Passwort", logout: "Abmelden",
+    files: "Dateien", newDocument: "Neues Dokument", open: "Öffnen", save: "Speichern", saved: "Gespeichert", writer: "Writer-Dokument", calc: "Calc-Tabelle", impress: "Impress-Präsentation", pdf: "PDF-Dokument",
+    share: "Teilen", history: "Verlauf", home: "Start", insert: "Einfügen", layout: "Layout", review: "Überprüfen", viewTab: "Ansicht", fileTab: "Datei", help: "Hilfe",
+    theme: "Design", light: "Hell", dark: "Dunkel", system: "System", language: "Oberflächensprache", connected: "Verbunden", readonly: "Offline schreibgeschützt", reconnecting: "Verbinde neu", disconnected: "Getrennt",
+    aiAssistant: "KI-Assistent", aiAgentTagline: "Agent für das gesamte Dokument", aiWholeDocCapability: "Bearbeitet das gesamte Dokument", aiSettings: "KI-Einstellungen", aiAttribution: "KI-Inhaltszuordnung",
+    aiAttributionUser: "Als aktueller Benutzer bearbeiten", aiAttributionAi: "Eigene KI-Identität ({name})", aiAttributionNote: "Nur Sie können diese lokale Einstellung ändern; die KI kann sie nicht ändern.",
+    aiPrivacyNote: "Beim Senden wird der aktuelle Dokumentinhalt an Ihren KI-Anbieter übertragen; der Server speichert niemals Ihren Schlüssel.", aiChatLabel: "KI fragen", aiChatPlaceholder: "Lassen Sie die KI das ganze Dokument bearbeiten, z. B. Inhaltsverzeichnis, umschreiben, formatieren…",
+    aiSend: "Senden", aiIntro: "Beschreiben Sie die Änderung – ich wende sie direkt auf das Dokument an.", aiWorking: "KI denkt nach und bereitet Änderungen vor…", aiNoChanges: "Es waren keine Dokumentänderungen nötig.",
+    aiWelcomeTitle: "Was sollen wir bearbeiten?", aiWelcomeBody: "Beschreiben Sie Ihren Wunsch und ich bearbeite das Dokument direkt – oder starten Sie mit einer Schnellaktion.", aiQuickActions: "Schnellaktionen",
+    aiRewriteDesc: "Auswahl oder Volltext verbessern", aiTranslateDesc: "Nach {language} übersetzen", aiSummarizeDesc: "Gesamtes Dokument zusammenfassen", aiStructureDesc: "Überschriften und Absätze verbessern",
+    quickRewrite: "Text verbessern", quickTranslate: "Übersetzen", quickSummarize: "Zusammenfassen", aiClearChat: "Chat leeren", aiEndpoint: "Endpunkt", aiKey: "API-Schlüssel (nur lokal)", aiModel: "Modell", aiLanguage: "Ausgabesprache",
+    aiNotConfigured: "KI nicht konfiguriert", aiConfigure: "KI einrichten", aiReady: "Bereit", aiLocalOnly: "Nur lokale Konfiguration", aiSettingsModel: "Modell und Endpunkt", aiSettingsIdentity: "Identität und Zuordnung",
+    bold: "Fett", italic: "Kursiv", underline: "Unterstrichen", alignLeft: "Linksbündig", alignCenter: "Zentriert", alignRight: "Rechtsbündig", alignJustify: "Blocksatz", bulletList: "Aufzählung", numberedList: "Nummerierte Liste",
+    undo: "Rückgängig", redo: "Wiederholen", searchDoc: "Suchen", findPlaceholder: "Im Dokument suchen…", replacePlaceholder: "Ersetzen durch…", replaceOne: "Ersetzen", replaceAll: "Alle ersetzen",
+    addParagraph: "Neuer Absatz", addHeading: "Neue Überschrift", addSlide: "Neue Folie", deleteSlide: "Folie löschen", duplicateSlide: "Folie duplizieren", present: "Präsentieren", insertTable: "Tabelle einfügen",
+    exportTxt: "Als reine Textdatei exportieren", exportMarkdown: "Als Markdown exportieren", exportHtml: "Als HTML exportieren", exportCsv: "Als CSV exportieren", print: "Drucken", closeDocument: "Dokument schließen",
+    pageSetup: "Seiteneinrichtung", pageSize: "Papierformat", orientation: "Ausrichtung", portrait: "Hochformat", landscape: "Querformat", headerText: "Kopfzeile", footerText: "Fußzeile", numberFormat: "Zahlenformat", fillColor: "Füllfarbe",
+    insertRows: "Zeilen einfügen", deleteRows: "Zeilen löschen", insertCols: "Spalten einfügen", deleteCols: "Spalten löschen", autoSum: "AutoSumme", addPage: "Seite hinzufügen", deletePage: "Seite löschen", movePageUp: "Seite nach oben", movePageDown: "Seite nach unten",
+    words: "Wörter", charsLabel: "Zeichen", loadingDocument: "Dokument wird geöffnet…", selectDocument: "Dokument auswählen oder erstellen", noDocuments: "Noch keine Dokumente. Starten Sie mit einer Vorlage oben.", copied: "In die Zwischenablage kopiert", pasted: "Eingefügt", delete: "Löschen"
+  },
+  es: {
+    appName: "TheFreeOffice", tagline: "Suite ofimática libre", signIn: "Iniciar sesión", register: "Registrarse", username: "Usuario", password: "Contraseña", logout: "Cerrar sesión",
+    files: "Archivos", newDocument: "Nuevo documento", open: "Abrir", save: "Guardar", saved: "Guardado", writer: "Documento Writer", calc: "Hoja Calc", impress: "Presentación Impress", pdf: "Documento PDF",
+    share: "Compartir", history: "Historial", home: "Inicio", insert: "Insertar", layout: "Diseño", review: "Revisar", viewTab: "Ver", fileTab: "Archivo", help: "Ayuda",
+    theme: "Tema", light: "Claro", dark: "Oscuro", system: "Sistema", language: "Idioma de la interfaz", connected: "Conectado", readonly: "Solo lectura sin conexión", reconnecting: "Reconectando", disconnected: "Desconectado",
+    aiAssistant: "Asistente de IA", aiAgentTagline: "Agente de edición de todo el documento", aiWholeDocCapability: "Edita todo el documento", aiSettings: "Ajustes de IA", aiAttribution: "Atribución de contenido IA",
+    aiAttributionUser: "Editar como usuario actual", aiAttributionAi: "Identidad de IA independiente ({name})", aiAttributionNote: "Solo tú puedes cambiar este ajuste local; la IA no puede modificarlo.",
+    aiPrivacyNote: "Al enviar un mensaje, el contenido del documento se envía a tu proveedor de IA configurado; el servidor nunca guarda tu clave.", aiChatLabel: "Preguntar a la IA", aiChatPlaceholder: "Pide a la IA que edite todo el documento: añadir índice, reescribir, ajustar formato…",
+    aiSend: "Enviar", aiIntro: "Dime qué cambiar y aplicaré las ediciones directamente.", aiWorking: "La IA está pensando y preparando cambios…", aiNoChanges: "No se necesitaban cambios en el documento.",
+    aiWelcomeTitle: "¿Qué editamos?", aiWelcomeBody: "Describe el cambio y editaré el documento directamente, o empieza con una acción rápida.", aiQuickActions: "Acciones rápidas",
+    aiRewriteDesc: "Pulir la selección o todo el texto", aiTranslateDesc: "Traducir a {language}", aiSummarizeDesc: "Resumir todo el documento", aiStructureDesc: "Mejorar títulos y estructura",
+    quickRewrite: "Pulir texto", quickTranslate: "Traducir", quickSummarize: "Resumir", aiClearChat: "Borrar conversación", aiEndpoint: "Punto de conexión", aiKey: "Clave API (solo local)", aiModel: "Modelo", aiLanguage: "Idioma de salida",
+    aiNotConfigured: "IA no configurada", aiConfigure: "Configurar IA", aiReady: "Listo", aiLocalOnly: "Solo configuración local", aiSettingsModel: "Modelo y punto de conexión", aiSettingsIdentity: "Identidad y atribución",
+    bold: "Negrita", italic: "Cursiva", underline: "Subrayado", alignLeft: "Alinear a la izquierda", alignCenter: "Centrar", alignRight: "Alinear a la derecha", alignJustify: "Justificar", bulletList: "Lista con viñetas", numberedList: "Lista numerada",
+    undo: "Deshacer", redo: "Rehacer", searchDoc: "Buscar", findPlaceholder: "Buscar en el documento…", replacePlaceholder: "Reemplazar por…", replaceOne: "Reemplazar", replaceAll: "Reemplazar todo",
+    addParagraph: "Nuevo párrafo", addHeading: "Nuevo título", addSlide: "Nueva diapositiva", deleteSlide: "Eliminar diapositiva", duplicateSlide: "Duplicar diapositiva", present: "Presentar", insertTable: "Insertar tabla",
+    exportTxt: "Exportar como texto", exportMarkdown: "Exportar como Markdown", exportHtml: "Exportar como HTML", exportCsv: "Exportar como CSV", print: "Imprimir", closeDocument: "Cerrar documento",
+    pageSetup: "Configuración de página", pageSize: "Tamaño de papel", orientation: "Orientación", portrait: "Vertical", landscape: "Horizontal", headerText: "Encabezado", footerText: "Pie de página", numberFormat: "Formato numérico", fillColor: "Color de relleno",
+    insertRows: "Insertar filas", deleteRows: "Eliminar filas", insertCols: "Insertar columnas", deleteCols: "Eliminar columnas", autoSum: "Autosuma", addPage: "Añadir página", deletePage: "Eliminar página", movePageUp: "Subir página", movePageDown: "Bajar página",
+    words: "palabras", charsLabel: "caracteres", loadingDocument: "Abriendo documento…", selectDocument: "Selecciona o crea un documento", noDocuments: "Aún no hay documentos. Empieza con una plantilla.", copied: "Copiado al portapapeles", pasted: "Pegado", delete: "Eliminar"
+  },
+  "pt-BR": {
+    appName: "TheFreeOffice", tagline: "Suíte de escritório livre", signIn: "Entrar", register: "Cadastrar", username: "Usuário", password: "Senha", logout: "Sair",
+    files: "Arquivos", newDocument: "Novo documento", open: "Abrir", save: "Salvar", saved: "Salvo", writer: "Documento Writer", calc: "Planilha Calc", impress: "Apresentação Impress", pdf: "Documento PDF",
+    share: "Compartilhar", history: "Histórico", home: "Início", insert: "Inserir", layout: "Layout", review: "Revisão", viewTab: "Exibir", fileTab: "Arquivo", help: "Ajuda",
+    theme: "Tema", light: "Claro", dark: "Escuro", system: "Sistema", language: "Idioma da interface", connected: "Conectado", readonly: "Somente leitura offline", reconnecting: "Reconectando", disconnected: "Desconectado",
+    aiAssistant: "Assistente de IA", aiAgentTagline: "Agente de edição do documento inteiro", aiWholeDocCapability: "Edita o documento inteiro", aiSettings: "Configurações de IA", aiAttribution: "Atribuição de conteúdo IA",
+    aiAttributionUser: "Editar como usuário atual", aiAttributionAi: "Identidade de IA separada ({name})", aiAttributionNote: "Somente você pode alterar esta opção local; a IA não pode modificá-la.",
+    aiPrivacyNote: "Ao enviar uma mensagem, o conteúdo atual do documento é enviado ao provedor de IA configurado; o servidor nunca armazena sua chave.", aiChatLabel: "Perguntar à IA", aiChatPlaceholder: "Peça à IA para editar todo o documento: adicionar sumário, reescrever, ajustar formatação…",
+    aiSend: "Enviar", aiIntro: "Diga o que mudar e eu aplicarei as edições diretamente.", aiWorking: "A IA está pensando e preparando alterações…", aiNoChanges: "Nenhuma alteração no documento era necessária.",
+    aiWelcomeTitle: "O que vamos editar?", aiWelcomeBody: "Descreva a mudança e eu editarei o documento diretamente, ou comece por uma ação rápida.", aiQuickActions: "Ações rápidas",
+    aiRewriteDesc: "Polir a seleção ou todo o texto", aiTranslateDesc: "Traduzir para {language}", aiSummarizeDesc: "Resumir todo o documento", aiStructureDesc: "Melhorar títulos e estrutura",
+    quickRewrite: "Polir texto", quickTranslate: "Traduzir", quickSummarize: "Resumir", aiClearChat: "Limpar conversa", aiEndpoint: "Endpoint", aiKey: "Chave de API (somente local)", aiModel: "Modelo", aiLanguage: "Idioma de saída",
+    aiNotConfigured: "IA não configurada", aiConfigure: "Configurar IA", aiReady: "Pronto", aiLocalOnly: "Somente configuração local", aiSettingsModel: "Modelo e endpoint", aiSettingsIdentity: "Identidade e atribuição",
+    bold: "Negrito", italic: "Itálico", underline: "Sublinhado", alignLeft: "Alinhar à esquerda", alignCenter: "Centralizar", alignRight: "Alinhar à direita", alignJustify: "Justificar", bulletList: "Lista com marcadores", numberedList: "Lista numerada",
+    undo: "Desfazer", redo: "Refazer", searchDoc: "Localizar", findPlaceholder: "Localizar no documento…", replacePlaceholder: "Substituir por…", replaceOne: "Substituir", replaceAll: "Substituir tudo",
+    addParagraph: "Novo parágrafo", addHeading: "Novo título", addSlide: "Novo slide", deleteSlide: "Excluir slide", duplicateSlide: "Duplicar slide", present: "Apresentar", insertTable: "Inserir tabela",
+    exportTxt: "Exportar como texto", exportMarkdown: "Exportar como Markdown", exportHtml: "Exportar como HTML", exportCsv: "Exportar como CSV", print: "Imprimir", closeDocument: "Fechar documento",
+    pageSetup: "Configuração da página", pageSize: "Tamanho do papel", orientation: "Orientação", portrait: "Retrato", landscape: "Paisagem", headerText: "Cabeçalho", footerText: "Rodapé", numberFormat: "Formato numérico", fillColor: "Cor de preenchimento",
+    insertRows: "Inserir linhas", deleteRows: "Excluir linhas", insertCols: "Inserir colunas", deleteCols: "Excluir colunas", autoSum: "Soma automática", addPage: "Adicionar página", deletePage: "Excluir página", movePageUp: "Mover página para cima", movePageDown: "Mover página para baixo",
+    words: "palavras", charsLabel: "caracteres", loadingDocument: "Abrindo documento…", selectDocument: "Selecione ou crie um documento", noDocuments: "Nenhum documento ainda. Comece por um modelo acima.", copied: "Copiado para a área de transferência", pasted: "Colado", delete: "Excluir"
+  },
+  ru: {
+    appName: "TheFreeOffice", tagline: "Свободный офисный пакет", signIn: "Войти", register: "Регистрация", username: "Имя пользователя", password: "Пароль", logout: "Выйти",
+    files: "Файлы", newDocument: "Новый документ", open: "Открыть", save: "Сохранить", saved: "Сохранено", writer: "Документ Writer", calc: "Таблица Calc", impress: "Презентация Impress", pdf: "Документ PDF",
+    share: "Поделиться", history: "История", home: "Главная", insert: "Вставка", layout: "Макет", review: "Рецензирование", viewTab: "Вид", fileTab: "Файл", help: "Справка",
+    theme: "Тема", light: "Светлая", dark: "Тёмная", system: "Системная", language: "Язык интерфейса", connected: "Подключено", readonly: "Только чтение офлайн", reconnecting: "Переподключение", disconnected: "Отключено",
+    aiAssistant: "ИИ-помощник", aiAgentTagline: "Агент для редактирования всего документа", aiWholeDocCapability: "Редактирует весь документ", aiSettings: "Настройки ИИ", aiAttribution: "Атрибуция ИИ-контента",
+    aiAttributionUser: "Редактировать от имени пользователя", aiAttributionAi: "Отдельная личность ИИ ({name})", aiAttributionNote: "Переключать этот параметр можете только вы локально; ИИ не может его изменить.",
+    aiPrivacyNote: "При отправке сообщения содержимое документа передаётся выбранному поставщику ИИ; сервер не хранит ключ.", aiChatLabel: "Спросить ИИ", aiChatPlaceholder: "Попросите ИИ изменить весь документ: добавить оглавление, переписать, настроить форматирование…",
+    aiSend: "Отправить", aiIntro: "Опишите изменения, и я применю их к документу напрямую.", aiWorking: "ИИ думает и готовит правки…", aiNoChanges: "Изменения документа не требовались.",
+    aiWelcomeTitle: "Что будем редактировать?", aiWelcomeBody: "Опишите задачу — я напрямую изменю документ, или начните с быстрого действия.", aiQuickActions: "Быстрые действия",
+    aiRewriteDesc: "Улучшить выделение или весь текст", aiTranslateDesc: "Перевести на {language}", aiSummarizeDesc: "Кратко изложить документ", aiStructureDesc: "Улучшить заголовки и структуру",
+    quickRewrite: "Улучшить текст", quickTranslate: "Перевести", quickSummarize: "Кратко", aiClearChat: "Очистить диалог", aiEndpoint: "Конечная точка", aiKey: "API-ключ (только локально)", aiModel: "Модель", aiLanguage: "Язык ответа",
+    aiNotConfigured: "ИИ не настроен", aiConfigure: "Настроить ИИ", aiReady: "Готово", aiLocalOnly: "Только локальная настройка", aiSettingsModel: "Модель и конечная точка", aiSettingsIdentity: "Личность и атрибуция",
+    bold: "Жирный", italic: "Курсив", underline: "Подчёркнутый", alignLeft: "По левому краю", alignCenter: "По центру", alignRight: "По правому краю", alignJustify: "По ширине", bulletList: "Маркированный список", numberedList: "Нумерованный список",
+    undo: "Отменить", redo: "Повторить", searchDoc: "Найти", findPlaceholder: "Найти в документе…", replacePlaceholder: "Заменить на…", replaceOne: "Заменить", replaceAll: "Заменить все",
+    addParagraph: "Новый абзац", addHeading: "Новый заголовок", addSlide: "Новый слайд", deleteSlide: "Удалить слайд", duplicateSlide: "Дублировать слайд", present: "Показ", insertTable: "Вставить таблицу",
+    exportTxt: "Экспорт в текст", exportMarkdown: "Экспорт в Markdown", exportHtml: "Экспорт в HTML", exportCsv: "Экспорт в CSV", print: "Печать", closeDocument: "Закрыть документ",
+    pageSetup: "Параметры страницы", pageSize: "Размер бумаги", orientation: "Ориентация", portrait: "Книжная", landscape: "Альбомная", headerText: "Верхний колонтитул", footerText: "Нижний колонтитул", numberFormat: "Числовой формат", fillColor: "Цвет заливки",
+    insertRows: "Вставить строки", deleteRows: "Удалить строки", insertCols: "Вставить столбцы", deleteCols: "Удалить столбцы", autoSum: "Автосумма", addPage: "Добавить страницу", deletePage: "Удалить страницу", movePageUp: "Страницу вверх", movePageDown: "Страницу вниз",
+    words: "слов", charsLabel: "символов", loadingDocument: "Открытие документа…", selectDocument: "Выберите или создайте документ", noDocuments: "Документов пока нет. Начните с шаблона выше.", copied: "Скопировано в буфер обмена", pasted: "Вставлено", delete: "Удалить"
+  },
+  it: {
+    appName: "TheFreeOffice", tagline: "Suite per ufficio libera", signIn: "Accedi", register: "Registrati", username: "Nome utente", password: "Password", logout: "Esci",
+    files: "File", newDocument: "Nuovo documento", open: "Apri", save: "Salva", saved: "Salvato", writer: "Documento Writer", calc: "Foglio Calc", impress: "Presentazione Impress", pdf: "Documento PDF",
+    share: "Condividi", history: "Cronologia", home: "Home", insert: "Inserisci", layout: "Layout", review: "Revisione", viewTab: "Visualizza", fileTab: "File", help: "Aiuto",
+    theme: "Tema", light: "Chiaro", dark: "Scuro", system: "Sistema", language: "Lingua dell'interfaccia", connected: "Connesso", readonly: "Sola lettura offline", reconnecting: "Riconnessione", disconnected: "Disconnesso",
+    aiAssistant: "Assistente IA", aiAgentTagline: "Agente di modifica dell'intero documento", aiWholeDocCapability: "Modifica l'intero documento", aiSettings: "Impostazioni IA", aiAttribution: "Attribuzione contenuti IA",
+    aiAttributionUser: "Modifica come utente corrente", aiAttributionAi: "Identità IA separata ({name})", aiAttributionNote: "Solo tu puoi cambiare questa impostazione locale; l'IA non può modificarla.",
+    aiPrivacyNote: "Inviando un messaggio, il contenuto del documento viene inviato al provider IA configurato; il server non memorizza mai la chiave.", aiChatLabel: "Chiedi all'IA", aiChatPlaceholder: "Chiedi all'IA di modificare l'intero documento: aggiungi indice, riscrivi, sistema la formattazione…",
+    aiSend: "Invia", aiIntro: "Dimmi cosa cambiare e applicherò le modifiche direttamente.", aiWorking: "L'IA sta pensando e preparando le modifiche…", aiNoChanges: "Non erano necessarie modifiche al documento.",
+    aiWelcomeTitle: "Cosa modifichiamo?", aiWelcomeBody: "Descrivi la modifica e modificherò direttamente il documento, oppure inizia con un'azione rapida.", aiQuickActions: "Azioni rapide",
+    aiRewriteDesc: "Rifinisci selezione o tutto il testo", aiTranslateDesc: "Traduci in {language}", aiSummarizeDesc: "Riassumi l'intero documento", aiStructureDesc: "Migliora titoli e struttura",
+    quickRewrite: "Rifinisci testo", quickTranslate: "Traduci", quickSummarize: "Riassumi", aiClearChat: "Svuota conversazione", aiEndpoint: "Endpoint", aiKey: "Chiave API (solo locale)", aiModel: "Modello", aiLanguage: "Lingua di output",
+    aiNotConfigured: "IA non configurata", aiConfigure: "Configura IA", aiReady: "Pronto", aiLocalOnly: "Solo configurazione locale", aiSettingsModel: "Modello ed endpoint", aiSettingsIdentity: "Identità e attribuzione",
+    bold: "Grassetto", italic: "Corsivo", underline: "Sottolineato", alignLeft: "Allinea a sinistra", alignCenter: "Centra", alignRight: "Allinea a destra", alignJustify: "Giustifica", bulletList: "Elenco puntato", numberedList: "Elenco numerato",
+    undo: "Annulla", redo: "Ripeti", searchDoc: "Trova", findPlaceholder: "Trova nel documento…", replacePlaceholder: "Sostituisci con…", replaceOne: "Sostituisci", replaceAll: "Sostituisci tutto",
+    addParagraph: "Nuovo paragrafo", addHeading: "Nuovo titolo", addSlide: "Nuova diapositiva", deleteSlide: "Elimina diapositiva", duplicateSlide: "Duplica diapositiva", present: "Presenta", insertTable: "Inserisci tabella",
+    exportTxt: "Esporta come testo", exportMarkdown: "Esporta come Markdown", exportHtml: "Esporta come HTML", exportCsv: "Esporta come CSV", print: "Stampa", closeDocument: "Chiudi documento",
+    pageSetup: "Impostazioni pagina", pageSize: "Formato carta", orientation: "Orientamento", portrait: "Verticale", landscape: "Orizzontale", headerText: "Intestazione", footerText: "Piè di pagina", numberFormat: "Formato numerico", fillColor: "Colore di riempimento",
+    insertRows: "Inserisci righe", deleteRows: "Elimina righe", insertCols: "Inserisci colonne", deleteCols: "Elimina colonne", autoSum: "Somma automatica", addPage: "Aggiungi pagina", deletePage: "Elimina pagina", movePageUp: "Sposta pagina su", movePageDown: "Sposta pagina giù",
+    words: "parole", charsLabel: "caratteri", loadingDocument: "Apertura documento…", selectDocument: "Seleziona o crea un documento", noDocuments: "Nessun documento. Inizia da un modello qui sopra.", copied: "Copiato negli appunti", pasted: "Incollato", delete: "Elimina"
+  },
+  ar: {
+    appName: "TheFreeOffice", tagline: "حزمة مكتبية حرة", signIn: "تسجيل الدخول", register: "إنشاء حساب", username: "اسم المستخدم", password: "كلمة المرور", logout: "تسجيل الخروج",
+    files: "الملفات", newDocument: "مستند جديد", open: "فتح", save: "حفظ", saved: "تم الحفظ", writer: "مستند Writer", calc: "جدول Calc", impress: "عرض Impress", pdf: "مستند PDF",
+    share: "مشاركة", history: "السجل", home: "الصفحة الرئيسية", insert: "إدراج", layout: "التخطيط", review: "مراجعة", viewTab: "عرض", fileTab: "ملف", help: "مساعدة",
+    theme: "السمة", light: "فاتح", dark: "داكن", system: "النظام", language: "لغة الواجهة", connected: "متصل", readonly: "للقراءة فقط دون اتصال", reconnecting: "إعادة الاتصال", disconnected: "غير متصل",
+    aiAssistant: "مساعد الذكاء الاصطناعي", aiAgentTagline: "وكيل لتعديل المستند بالكامل", aiWholeDocCapability: "يعدّل المستند بالكامل", aiSettings: "إعدادات الذكاء الاصطناعي", aiAttribution: "إسناد محتوى الذكاء الاصطناعي",
+    aiAttributionUser: "التحرير باسم المستخدم الحالي", aiAttributionAi: "هوية مستقلة للذكاء الاصطناعي ({name})", aiAttributionNote: "يمكنك وحدك تغيير هذا الإعداد محليًا؛ لا يستطيع الذكاء الاصطناعي تعديله.",
+    aiPrivacyNote: "عند إرسال رسالة يُرسَل محتوى المستند إلى مزوّد الذكاء الاصطناعي الذي ضبطته؛ لا يخزّن الخادم المفتاح أبدًا.", aiChatLabel: "اسأل الذكاء الاصطناعي", aiChatPlaceholder: "اطلب تعديل المستند بالكامل: إضافة فهرس، إعادة صياغة، ضبط التنسيق…",
+    aiSend: "إرسال", aiIntro: "أخبرني بما تريد تغييره وسأطبّق التعديلات مباشرة.", aiWorking: "يفكّر الذكاء الاصطناعي ويجهّز التعديلات…", aiNoChanges: "لم تكن هناك تغييرات مطلوبة في المستند.",
+    aiWelcomeTitle: "ماذا نعدّل؟", aiWelcomeBody: "صف التغيير وسأعدّل المستند مباشرة، أو ابدأ بإجراء سريع أدناه.", aiQuickActions: "إجراءات سريعة",
+    aiRewriteDesc: "تحسين التحديد أو النص كله", aiTranslateDesc: "الترجمة إلى {language}", aiSummarizeDesc: "تلخيص المستند بالكامل", aiStructureDesc: "تحسين العناوين وبنية الفقرات",
+    quickRewrite: "تحسين النص", quickTranslate: "ترجمة", quickSummarize: "تلخيص", aiClearChat: "مسح المحادثة", aiEndpoint: "نقطة النهاية", aiKey: "مفتاح API (محلي فقط)", aiModel: "النموذج", aiLanguage: "لغة الإخراج",
+    aiNotConfigured: "الذكاء الاصطناعي غير مُهيّأ", aiConfigure: "إعداد الذكاء الاصطناعي", aiReady: "جاهز", aiLocalOnly: "إعداد محلي فقط", aiSettingsModel: "النموذج ونقطة النهاية", aiSettingsIdentity: "الهوية والإسناد",
+    bold: "غامق", italic: "مائل", underline: "تسطير", alignLeft: "محاذاة لليسار", alignCenter: "توسيط", alignRight: "محاذاة لليمين", alignJustify: "ضبط", bulletList: "قائمة نقطية", numberedList: "قائمة مرقمة",
+    undo: "تراجع", redo: "إعادة", searchDoc: "بحث", findPlaceholder: "ابحث في المستند…", replacePlaceholder: "استبدال بـ…", replaceOne: "استبدال", replaceAll: "استبدال الكل",
+    addParagraph: "فقرة جديدة", addHeading: "عنوان جديد", addSlide: "شريحة جديدة", deleteSlide: "حذف الشريحة", duplicateSlide: "تكرار الشريحة", present: "عرض تقديمي", insertTable: "إدراج جدول",
+    exportTxt: "تصدير كنص", exportMarkdown: "تصدير بصيغة Markdown", exportHtml: "تصدير بصيغة HTML", exportCsv: "تصدير بصيغة CSV", print: "طباعة", closeDocument: "إغلاق المستند",
+    pageSetup: "إعداد الصفحة", pageSize: "حجم الورق", orientation: "الاتجاه", portrait: "عمودي", landscape: "أفقي", headerText: "رأس الصفحة", footerText: "تذييل الصفحة", numberFormat: "تنسيق الأرقام", fillColor: "لون التعبئة",
+    insertRows: "إدراج صفوف", deleteRows: "حذف صفوف", insertCols: "إدراج أعمدة", deleteCols: "حذف أعمدة", autoSum: "جمع تلقائي", addPage: "إضافة صفحة", deletePage: "حذف صفحة", movePageUp: "نقل الصفحة لأعلى", movePageDown: "نقل الصفحة لأسفل",
+    words: "كلمة", charsLabel: "حرف", loadingDocument: "جارٍ فتح المستند…", selectDocument: "اختر مستندًا أو أنشئ واحدًا", noDocuments: "لا توجد مستندات بعد. ابدأ من قالب أعلاه.", copied: "تم النسخ إلى الحافظة", pasted: "تم اللصق", delete: "حذف"
+  }
+};
 
 const cache = createIntlCache();
 
+/** Full message catalogs with English fallback for untranslated keys. */
+export const messages: Record<Locale, Record<MessageKey, string>> = Object.fromEntries(
+  LOCALE_OPTIONS.map(({ code }): [Locale, Record<MessageKey, string>] => {
+    if (code === "en") return [code, baseMessages.en];
+    if (code === "zh-CN") return [code, baseMessages["zh-CN"]];
+    const extra = extraMessages[code as Exclude<Locale, "zh-CN" | "en">];
+    return [code, { ...baseMessages.en, ...extra }];
+  })
+) as Record<Locale, Record<MessageKey, string>>;
+
+export function isLocale(value: unknown): value is Locale {
+  return typeof value === "string" && LOCALE_OPTIONS.some((option) => option.code === value);
+}
+
+export function localeDir(locale: Locale): "ltr" | "rtl" {
+  return locale === "ar" ? "rtl" : "ltr";
+}
+
+export function localeOption(locale: Locale): LocaleOption {
+  return LOCALE_OPTIONS.find((option) => option.code === locale) ?? LOCALE_OPTIONS[2]!;
+}
+
+/** Normalize a BCP-47 language tag to one of the supported interface locales. */
+export function normalizeLocale(lang?: string): Locale {
+  const raw = String(lang ?? (typeof navigator !== "undefined" ? navigator.language : "en")).trim().replace(/_/g, "-").toLowerCase();
+  if (!raw) return "en";
+  if (raw.startsWith("zh")) {
+    if (/(tw|hk|mo|hant)/.test(raw)) return "zh-TW";
+    return "zh-CN";
+  }
+  if (raw.startsWith("pt")) return "pt-BR";
+  if (raw.startsWith("ja")) return "ja";
+  if (raw.startsWith("ko")) return "ko";
+  if (raw.startsWith("fr")) return "fr";
+  if (raw.startsWith("de")) return "de";
+  if (raw.startsWith("es")) return "es";
+  if (raw.startsWith("ru")) return "ru";
+  if (raw.startsWith("it")) return "it";
+  if (raw.startsWith("ar")) return "ar";
+  if (raw.startsWith("en")) return "en";
+  return "en";
+}
+
 export function detectLocale(lang?: string): Locale {
-  return (lang ?? (typeof navigator !== "undefined" ? navigator.language : "en")).toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  return normalizeLocale(lang);
 }
 
-export function createI18n(locale: Locale = "en"): IntlShape {
-  return createIntl({ locale, messages: messages[locale] }, cache);
+export function createI18n(locale: Locale = "en", cacheInstance = cache): IntlShape {
+  return createIntl({ locale, messages: messages[locale] ?? messages.en }, cacheInstance ?? cache);
 }
 
-export function t(locale: Locale, key: MessageKey, values?: Record<string, string | number>): string {
+export function t(locale: Locale, key: MessageKey | string, values?: Record<string, string | number>): string {
   const intl = createI18n(locale);
-  const msg = messages[locale][key] ?? messages.en[key] ?? key;
+  const catalog = messages[locale] ?? messages.en;
+  const msg = catalog[key as MessageKey] ?? messages.en[key as MessageKey] ?? key;
   return intl.formatMessage({ id: key, defaultMessage: msg }, values);
 }

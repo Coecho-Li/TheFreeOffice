@@ -4,12 +4,31 @@
   "title": "TheFreeOffice View API v0 input.command",
   "description": "Semantic document mutation command. AI edits use the same envelope and command set as user edits; attribution is optional metadata and the server derives the actual author from the authenticated account.",
   "type": "object",
-  "required": ["view_id", "txn_id", "seq", "kind", "payload"],
+  "required": [
+    "view_id",
+    "txn_id",
+    "seq",
+    "kind",
+    "payload"
+  ],
   "properties": {
-    "type": { "const": "input.command" },
-    "view_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-    "txn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "seq": { "type": "integer", "minimum": 0 },
+    "type": {
+      "const": "input.command"
+    },
+    "view_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "txn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
     "kind": {
       "type": "string",
       "enum": [
@@ -19,20 +38,44 @@
         "writer.addBlock",
         "writer.deleteBlock",
         "writer.insertBlock",
+        "writer.moveBlock",
+        "writer.insertTable",
+        "writer.setPageSetup",
+        "table.setCell",
+        "table.addRow",
+        "table.deleteRow",
+        "table.addColumn",
+        "table.deleteColumn",
         "calc.set",
+        "calc.format",
+        "calc.insertRows",
+        "calc.deleteRows",
+        "calc.insertCols",
+        "calc.deleteCols",
         "slide.update",
         "impress.addSlide",
         "impress.deleteSlide",
         "impress.insertSlide",
+        "impress.moveSlide",
+        "impress.duplicateSlide",
+        "pdf.addPage",
+        "pdf.insertPage",
+        "pdf.deletePage",
+        "pdf.movePage",
         "doc.setTitle",
         "undo",
         "redo"
       ]
     },
-    "payload": { "type": "object" },
+    "payload": {
+      "type": "object"
+    },
     "attribution": {
       "description": "Content attribution requested by the client. \"user\" (default) records the editing account; \"ai\" records the non-account pseudo identity ${username}_AI. Clients may only select this for the authenticated user; AI model output cannot change the user's local attribution setting.",
-      "enum": ["user", "ai"],
+      "enum": [
+        "user",
+        "ai"
+      ],
       "default": "user"
     }
   },

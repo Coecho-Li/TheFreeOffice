@@ -3,7 +3,8 @@
  * The same code drives server authoritative state and the local engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { TfoError, type AiAttribution, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type StoredSnapshot, type TextAlign, type WriterBlock } from "./types.ts";
+import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterPageSetup } from "./types.ts";
+import { evaluatedCellText } from "./calc.ts";
 import { aiIdentityUsername } from "./identity.ts";
 
 let idCounter = 0;
@@ -67,6 +68,256 @@ export interface ApplyResult {
   changed: ChangedRange;
 }
 
+const WRITER_BLOCK_TYPES: WriterBlockType[] = ["paragraph", "heading", "list", "table"];
+const ALIGN_VALUES: TextAlign[] = ["left", "center", "right", "justify"];
+const CALC_NUMBER_FORMATS: CalcNumberFormat[] = ["general", "number", "currency", "percent", "date", "text"];
+const SLIDE_LAYOUTS: SlideLayout[] = ["title", "title-content", "section", "blank"];
+const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
+
+function validColor(value: unknown): value is string {
+  return typeof value === "string" && HEX_COLOR.test(value);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function defaultPageSetup(): WriterPageSetup {
+  return { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" };
+}
+
+function normalizeTableRows(raw: unknown): { rows: string[][]; headerRow: boolean } {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) throw new TfoError("E_INVALID_PAYLOAD", "rows must be a non-empty array (max 100)");
+  const rows: string[][] = [];
+  let width = 0;
+  for (const row of raw.slice(0, 100)) {
+    if (!Array.isArray(row)) throw new TfoError("E_INVALID_PAYLOAD", "Each table row must be an array");
+    const cells = row.slice(0, 30).map((cell) => String(cell ?? "").slice(0, 2000));
+    width = Math.max(width, cells.length);
+    rows.push(cells);
+  }
+  if (width === 0 || width > 30) throw new TfoError("E_INVALID_PAYLOAD", "Table must have 1..30 columns");
+  for (const row of rows) {
+    while (row.length < width) row.push("");
+  }
+  return { rows, headerRow: true };
+}
+
+function findTableBlock(doc: DocData, targetId: string): WriterBlock {
+  if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "Table commands require writer");
+  const block = doc.writer.blocks.find((b) => b.id === targetId);
+  if (!block) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+  if (block.type !== "table" || !Array.isArray(block.rows)) throw new TfoError("E_INVALID_PAYLOAD", "Target block is not a table");
+  return block;
+}
+
+function sanitizeWriterBlock(raw: Record<string, unknown>): WriterBlock {
+  const rawType = String(raw.type ?? "paragraph");
+  if (!WRITER_BLOCK_TYPES.includes(rawType as WriterBlockType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
+  const type = rawType as WriterBlockType;
+  if (typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "block id required");
+  if (raw.id.length > 128) throw new TfoError("E_INVALID_PAYLOAD", "block id too long");
+  const block: WriterBlock = { id: raw.id, type, text: String(raw.text ?? "").slice(0, 100_000) };
+  if (type === "heading") block.level = clamp(Number(raw.level ?? 1), 1, 6);
+  if (type === "list") block.listStyle = raw.listStyle === "number" ? "number" : "bullet";
+  if (type === "table") {
+    const table = normalizeTableRows(raw.rows);
+    block.rows = table.rows;
+    block.headerRow = raw.headerRow === false ? false : table.headerRow;
+    block.text = "";
+    return block;
+  }
+  for (const key of ["bold", "italic", "underline", "strike", "superscript", "subscript"] as const) {
+    if (typeof raw[key] === "boolean") block[key] = raw[key] as boolean;
+  }
+  if (raw.align !== undefined && ALIGN_VALUES.includes(raw.align as TextAlign)) block.align = raw.align as TextAlign;
+  if (raw.fontSize !== undefined && Number.isFinite(Number(raw.fontSize))) block.fontSize = clamp(Number(raw.fontSize), 8, 96);
+  if (typeof raw.fontFamily === "string" && raw.fontFamily) block.fontFamily = raw.fontFamily.slice(0, 80);
+  if (validColor(raw.color)) block.color = raw.color;
+  if (validColor(raw.highlight)) block.highlight = raw.highlight;
+  if (raw.indent !== undefined) block.indent = clamp(Number(raw.indent), 0, 8);
+  if (raw.lineSpacing !== undefined) block.lineSpacing = Math.max(1, Math.min(3, Number(raw.lineSpacing) || 1));
+  if (raw.spaceBefore !== undefined) block.spaceBefore = clamp(Number(raw.spaceBefore), 0, 96);
+  if (raw.spaceAfter !== undefined) block.spaceAfter = clamp(Number(raw.spaceAfter), 0, 96);
+  return block;
+}
+
+function sanitizeSlide(raw: Record<string, unknown>, fallbackId?: string): Slide {
+  const id = typeof raw.id === "string" && raw.id ? raw.id : fallbackId;
+  if (!id) throw new TfoError("E_INVALID_PAYLOAD", "slide id required");
+  if (id.length > 128) throw new TfoError("E_INVALID_PAYLOAD", "slide id too long");
+  const slide: Slide = { id, title: String(raw.title ?? "").slice(0, 2000), body: String(raw.body ?? "").slice(0, 100_000), notes: String(raw.notes ?? "").slice(0, 100_000) };
+  if (typeof raw.layout === "string" && SLIDE_LAYOUTS.includes(raw.layout as SlideLayout)) slide.layout = raw.layout as SlideLayout;
+  if (validColor(raw.background)) slide.background = raw.background;
+  return slide;
+}
+
+function calcStyleFromPayload(payload: Record<string, unknown>, current: CalcCellStyle | undefined): CalcCellStyle {
+  const style: CalcCellStyle = { ...(current ?? {}) };
+  for (const key of ["bold", "italic", "underline"] as const) {
+    if (payload[key] === null) delete style[key];
+    else if (typeof payload[key] === "boolean") style[key] = payload[key] as boolean;
+  }
+  if (payload.align === null || payload.align === "") delete style.align;
+  else if (payload.align !== undefined) {
+    if (!ALIGN_VALUES.includes(payload.align as TextAlign)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid align");
+    style.align = payload.align as TextAlign;
+  }
+  for (const key of ["color", "background"] as const) {
+    if (payload[key] === null || payload[key] === "") delete style[key];
+    else if (payload[key] !== undefined) {
+      if (!validColor(payload[key])) throw new TfoError("E_INVALID_PAYLOAD", `Invalid ${key}`);
+      style[key] = payload[key] as string;
+    }
+  }
+  if (payload.fontSize === null) delete style.fontSize;
+  else if (payload.fontSize !== undefined) {
+    const size = Number(payload.fontSize);
+    if (!Number.isFinite(size)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid fontSize");
+    style.fontSize = clamp(size, 6, 72);
+  }
+  if (payload.numberFormat === null || payload.numberFormat === "") delete style.numberFormat;
+  else if (payload.numberFormat !== undefined) {
+    if (!CALC_NUMBER_FORMATS.includes(payload.numberFormat as CalcNumberFormat)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid numberFormat");
+    style.numberFormat = payload.numberFormat as CalcNumberFormat;
+  }
+  return style;
+}
+
+function inverseCalcStylePayload(row: number, col: number, previous: CalcCellStyle | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = { row, col };
+  for (const key of ["bold", "italic", "underline", "align", "color", "background", "fontSize", "numberFormat"] as const) {
+    out[key] = previous?.[key] ?? null;
+  }
+  return out;
+}
+
+function calcCellMap(src: Record<string, string>): Record<string, string> {
+  return { ...src };
+}
+
+function calcStyleMap(src: Record<string, CalcCellStyle> | undefined): Record<string, CalcCellStyle> {
+  return { ...(src ?? {}) };
+}
+
+function rebuildCalcRows(
+  sheet: { rows: number; cols: number; cells: Record<string, string>; styles?: Record<string, CalcCellStyle> },
+  index: number,
+  count: number,
+  mode: "insert" | "delete",
+  insertCells?: Record<string, string>,
+  insertStyles?: Record<string, CalcCellStyle>
+): { cells: Record<string, string>; styles: Record<string, CalcCellStyle> } {
+  const cells: Record<string, string> = {};
+  const styles: Record<string, CalcCellStyle> = {};
+  for (const [key, value] of Object.entries(sheet.cells)) {
+    const [rs, cs] = key.split(",");
+    const r = Number(rs);
+    const c = Number(cs);
+    if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+    if (mode === "insert") {
+      const nr = r >= index ? r + count : r;
+      if (nr < sheet.rows) cells[`${nr},${c}`] = value;
+    } else if (r < index) {
+      cells[key] = value;
+    } else if (r >= index + count) {
+      const nr = r - count;
+      if (nr >= 0) cells[`${nr},${c}`] = value;
+    }
+  }
+  for (const [key, style] of Object.entries(sheet.styles ?? {})) {
+    const [rs, cs] = key.split(",");
+    const r = Number(rs);
+    const c = Number(cs);
+    if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+    if (mode === "insert") {
+      const nr = r >= index ? r + count : r;
+      if (nr < sheet.rows) styles[`${nr},${c}`] = { ...style };
+    } else if (r < index) {
+      styles[key] = { ...style };
+    } else if (r >= index + count) {
+      const nr = r - count;
+      if (nr >= 0) styles[`${nr},${c}`] = { ...style };
+    }
+  }
+  if (mode === "insert") {
+    for (const [key, value] of Object.entries(insertCells ?? {})) {
+      const [rs, cs] = key.split(",");
+      const rel = Number(rs);
+      const c = Number(cs);
+      if (!Number.isFinite(rel) || !Number.isFinite(c) || rel < 0 || rel >= count || c < 0 || c >= sheet.cols) continue;
+      cells[`${index + rel},${c}`] = String(value).slice(0, 32767);
+    }
+    for (const [key, style] of Object.entries(insertStyles ?? {})) {
+      const [rs, cs] = key.split(",");
+      const rel = Number(rs);
+      const c = Number(cs);
+      if (!Number.isFinite(rel) || !Number.isFinite(c) || rel < 0 || rel >= count || c < 0 || c >= sheet.cols) continue;
+      styles[`${index + rel},${c}`] = { ...style };
+    }
+  }
+  return { cells, styles };
+}
+
+function rebuildCalcCols(
+  sheet: { rows: number; cols: number; cells: Record<string, string>; styles?: Record<string, CalcCellStyle> },
+  index: number,
+  count: number,
+  mode: "insert" | "delete",
+  insertCells?: Record<string, string>,
+  insertStyles?: Record<string, CalcCellStyle>
+): { cells: Record<string, string>; styles: Record<string, CalcCellStyle> } {
+  const cells: Record<string, string> = {};
+  const styles: Record<string, CalcCellStyle> = {};
+  for (const [key, value] of Object.entries(sheet.cells)) {
+    const [rs, cs] = key.split(",");
+    const r = Number(rs);
+    const c = Number(cs);
+    if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+    if (mode === "insert") {
+      const nc = c >= index ? c + count : c;
+      if (nc < sheet.cols) cells[`${r},${nc}`] = value;
+    } else if (c < index) {
+      cells[key] = value;
+    } else if (c >= index + count) {
+      const nc = c - count;
+      if (nc >= 0) cells[`${r},${nc}`] = value;
+    }
+  }
+  for (const [key, style] of Object.entries(sheet.styles ?? {})) {
+    const [rs, cs] = key.split(",");
+    const r = Number(rs);
+    const c = Number(cs);
+    if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+    if (mode === "insert") {
+      const nc = c >= index ? c + count : c;
+      if (nc < sheet.cols) styles[`${r},${nc}`] = { ...style };
+    } else if (c < index) {
+      styles[key] = { ...style };
+    } else if (c >= index + count) {
+      const nc = c - count;
+      if (nc >= 0) styles[`${r},${nc}`] = { ...style };
+    }
+  }
+  if (mode === "insert") {
+    for (const [key, value] of Object.entries(insertCells ?? {})) {
+      const [rs, cs] = key.split(",");
+      const r = Number(rs);
+      const rel = Number(cs);
+      if (!Number.isFinite(r) || !Number.isFinite(rel) || rel < 0 || rel >= count || r < 0 || r >= sheet.rows) continue;
+      cells[`${r},${index + rel}`] = String(value).slice(0, 32767);
+    }
+    for (const [key, style] of Object.entries(insertStyles ?? {})) {
+      const [rs, cs] = key.split(",");
+      const r = Number(rs);
+      const rel = Number(cs);
+      if (!Number.isFinite(r) || !Number.isFinite(rel) || rel < 0 || rel >= count || r < 0 || r >= sheet.rows) continue;
+      styles[`${r},${index + rel}`] = { ...style };
+    }
+  }
+  return { cells, styles };
+}
+
 export function applyCommand(input: DocData, kind: InputKind | string, payload: Record<string, unknown>): ApplyResult {
   const doc = cloneDoc(input);
   switch (kind) {
@@ -95,42 +346,65 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const targetId = String(payload.targetId ?? "");
       const block = doc.writer.blocks.find((b) => b.id === targetId);
       if (!block) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      if (block.type === "table") throw new TfoError("E_INVALID_PAYLOAD", "Table blocks use table.* commands");
       const previous: WriterBlock = { ...block };
       if (payload.blockType !== undefined) {
-        const type = String(payload.blockType) as "paragraph" | "heading" | "list";
+        const type = String(payload.blockType) as WriterBlockType;
         if (!["paragraph", "heading", "list"].includes(type)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
         block.type = type;
         block.level = type === "heading" ? clamp(Number(payload.level ?? block.level ?? 1), 1, 6) : undefined;
+        if (type === "list" && !block.listStyle) block.listStyle = "bullet";
       } else if (payload.level !== undefined && block.type === "heading") {
         block.level = clamp(Number(payload.level), 1, 6);
       }
-      for (const key of ["bold", "italic", "underline", "strike"] as const) {
-        if (typeof payload[key] === "boolean") block[key] = payload[key] as boolean;
+      for (const key of ["bold", "italic", "underline", "strike", "superscript", "subscript"] as const) {
+        if (payload[key] === null) delete block[key];
+        else if (typeof payload[key] === "boolean") {
+          block[key] = payload[key] as boolean;
+          if (key === "superscript" && payload[key]) block.subscript = false;
+          if (key === "subscript" && payload[key]) block.superscript = false;
+        }
       }
-      if (payload.align !== undefined) {
+      if (payload.align === null) delete block.align;
+      else if (payload.align !== undefined) {
         const align = String(payload.align) as TextAlign;
-        if (!["left", "center", "right", "justify"].includes(align)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid align");
+        if (!ALIGN_VALUES.includes(align)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid align");
         block.align = align;
       }
-      if (payload.fontSize !== undefined) {
+      if (payload.fontSize === null) delete block.fontSize;
+      else if (payload.fontSize !== undefined) {
         const size = Number(payload.fontSize);
         if (!Number.isFinite(size)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid fontSize");
         block.fontSize = clamp(size, 8, 96);
       }
-      if (payload.fontFamily !== undefined) {
-        const family = String(payload.fontFamily).slice(0, 80);
-        if (!family) delete block.fontFamily;
-        else block.fontFamily = family;
+      for (const key of ["fontFamily", "color", "highlight"] as const) {
+        if (payload[key] === null || payload[key] === "") delete block[key];
+        else if (payload[key] !== undefined) {
+          const value = String(payload[key]).slice(0, key === "fontFamily" ? 80 : 32);
+          if (key !== "fontFamily" && !validColor(value)) throw new TfoError("E_INVALID_PAYLOAD", `Invalid ${key}`);
+          block[key] = value;
+        }
       }
-      if (payload.color !== undefined) {
-        const color = String(payload.color).slice(0, 32);
-        if (!/^#[0-9a-fA-F]{3,8}$/.test(color)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid color");
-        block.color = color;
+      if (payload.indent === null) delete block.indent;
+      else if (payload.indent !== undefined) block.indent = clamp(Number(payload.indent), 0, 8);
+      if (payload.lineSpacing === null) delete block.lineSpacing;
+      else if (payload.lineSpacing !== undefined) block.lineSpacing = Math.max(1, Math.min(3, Number(payload.lineSpacing) || 1));
+      if (payload.spaceBefore === null) delete block.spaceBefore;
+      else if (payload.spaceBefore !== undefined) block.spaceBefore = clamp(Number(payload.spaceBefore), 0, 96);
+      if (payload.spaceAfter === null) delete block.spaceAfter;
+      else if (payload.spaceAfter !== undefined) block.spaceAfter = clamp(Number(payload.spaceAfter), 0, 96);
+      if (payload.listStyle === null || payload.listStyle === "") delete block.listStyle;
+      else if (payload.listStyle !== undefined) {
+        if (payload.listStyle !== "bullet" && payload.listStyle !== "number") throw new TfoError("E_INVALID_PAYLOAD", "Invalid listStyle");
+        block.listStyle = payload.listStyle;
       }
-      const inversePayload: Record<string, unknown> = { targetId };
-      for (const key of ["type", "level", "bold", "italic", "underline", "strike", "align", "fontSize", "fontFamily", "color"] as const) {
-        if (key === "type") inversePayload.blockType = previous.type;
-        else if (previous[key] !== undefined) inversePayload[key] = previous[key];
+      const inversePayload: Record<string, unknown> = {
+        targetId,
+        blockType: previous.type,
+        level: previous.type === "heading" ? previous.level ?? 1 : null
+      };
+      for (const key of ["bold", "italic", "underline", "strike", "superscript", "subscript", "align", "fontSize", "fontFamily", "color", "highlight", "indent", "lineSpacing", "spaceBefore", "spaceAfter", "listStyle"] as const) {
+        inversePayload[key] = previous[key] ?? null;
       }
       return { doc, inverse: "format.block", inversePayload, changed: { targetId } };
     }
@@ -138,7 +412,7 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.addBlock requires writer");
       const rawType = String(payload.blockType ?? "paragraph");
       if (!["paragraph", "heading", "list"].includes(rawType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
-      const type = rawType as "paragraph" | "heading" | "list";
+      const type = rawType as WriterBlockType;
       const afterId = payload.afterId === undefined ? undefined : String(payload.afterId);
       const index = afterId ? doc.writer.blocks.findIndex((b) => b.id === afterId) + 1 : doc.writer.blocks.length;
       if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${afterId}`);
@@ -146,6 +420,7 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       if (explicitId && doc.writer.blocks.some((b) => b.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
       const block: WriterBlock = { id: explicitId ?? newId("b"), type, text: String(payload.text ?? "").slice(0, 100_000) };
       if (type === "heading") block.level = clamp(Number(payload.level ?? 1), 1, 6);
+      if (type === "list") block.listStyle = payload.listStyle === "number" ? "number" : "bullet";
       doc.writer.blocks.splice(Math.max(0, index), 0, block);
       return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
     }
@@ -160,21 +435,123 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
     }
     case "writer.insertBlock": {
       if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.insertBlock requires writer");
-      const raw = payload.block as Partial<WriterBlock> | undefined;
-      if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "block required");
-      const type = String(raw.type ?? "paragraph");
-      if (!["paragraph", "heading", "list"].includes(type)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
-      const block: WriterBlock = { ...raw, id: raw.id, type: type as WriterBlock["type"], text: String(raw.text ?? "") };
+      const raw = payload.block;
+      if (!isPlainObject(raw)) throw new TfoError("E_INVALID_PAYLOAD", "block required");
+      const block = sanitizeWriterBlock(raw);
       const index = clamp(Number(payload.index ?? doc.writer.blocks.length), 0, doc.writer.blocks.length);
       if (doc.writer.blocks.some((b) => b.id === block.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
       doc.writer.blocks.splice(index, 0, block);
       return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
     }
+    case "writer.moveBlock": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.moveBlock requires writer");
+      const targetId = String(payload.targetId ?? "");
+      const index = doc.writer.blocks.findIndex((b) => b.id === targetId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      const direction = payload.direction === "up" ? "up" : payload.direction === "down" ? "down" : "";
+      if (!direction) throw new TfoError("E_INVALID_PAYLOAD", "direction must be up or down");
+      const next = direction === "up" ? index - 1 : index + 1;
+      if (next < 0 || next >= doc.writer.blocks.length) throw new TfoError("E_INVALID_PAYLOAD", "Block cannot move further");
+      const [block] = doc.writer.blocks.splice(index, 1);
+      doc.writer.blocks.splice(next, 0, block!);
+      return { doc, inverse: "writer.moveBlock", inversePayload: { targetId, direction: direction === "up" ? "down" : "up" }, changed: { targetId } };
+    }
+    case "writer.insertTable": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.insertTable requires writer");
+      const afterId = payload.afterId === undefined || payload.afterId === null ? undefined : String(payload.afterId);
+      const index = afterId ? doc.writer.blocks.findIndex((b) => b.id === afterId) + 1 : doc.writer.blocks.length;
+      if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${afterId}`);
+      const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
+      if (explicitId && doc.writer.blocks.some((b) => b.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
+      const rawRows = payload.rows ?? [["", "", ""], ["", "", ""], ["", "", ""]];
+      const table = normalizeTableRows(rawRows);
+      const block: WriterBlock = {
+        id: explicitId ?? newId("b"),
+        type: "table",
+        text: "",
+        rows: table.rows,
+        headerRow: payload.headerRow === false ? false : table.headerRow
+      };
+      doc.writer.blocks.splice(Math.max(0, index), 0, block);
+      return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
+    }
+    case "writer.setPageSetup": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.setPageSetup requires writer");
+      const previous: WriterPageSetup = { ...(doc.writer.page ?? defaultPageSetup()) };
+      const next: WriterPageSetup = { ...previous };
+      if (payload.size !== undefined) {
+        if (payload.size !== "a4" && payload.size !== "letter") throw new TfoError("E_INVALID_PAYLOAD", "size must be a4 or letter");
+        next.size = payload.size;
+      }
+      if (payload.orientation !== undefined) {
+        if (payload.orientation !== "portrait" && payload.orientation !== "landscape") throw new TfoError("E_INVALID_PAYLOAD", "orientation must be portrait or landscape");
+        next.orientation = payload.orientation;
+      }
+      if (payload.margin !== undefined) {
+        const margin = Number(payload.margin);
+        if (!Number.isFinite(margin)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid margin");
+        next.margin = Math.max(5, Math.min(40, margin));
+      }
+      if (payload.header !== undefined) next.header = String(payload.header).slice(0, 200);
+      if (payload.footer !== undefined) next.footer = String(payload.footer).slice(0, 200);
+      doc.writer.page = next;
+      return { doc, inverse: "writer.setPageSetup", inversePayload: { ...previous }, changed: { targetId: "page" } };
+    }
+    case "table.setCell": {
+      const block = findTableBlock(doc, String(payload.targetId ?? ""));
+      const row = Math.trunc(Number(payload.row));
+      const col = Math.trunc(Number(payload.col));
+      if (!Number.isFinite(row) || !Number.isFinite(col) || !block.rows || row < 0 || col < 0 || row >= block.rows.length || col >= (block.rows[0]?.length ?? 0)) {
+        throw new TfoError("E_TARGET_NOT_FOUND", "Table cell out of range");
+      }
+      const prev = block.rows[row]![col] ?? "";
+      block.rows[row]![col] = String(payload.value ?? "").slice(0, 2000);
+      return { doc, inverse: "table.setCell", inversePayload: { targetId: block.id, row, col, value: prev }, changed: { targetId: block.id, offset: row, length: col } };
+    }
+    case "table.addRow": {
+      const block = findTableBlock(doc, String(payload.targetId ?? ""));
+      const rows = block.rows!;
+      const width = rows[0]?.length ?? 0;
+      const index = clamp(Number(payload.index ?? rows.length), 0, rows.length);
+      const rawCells = Array.isArray(payload.cells) ? payload.cells : [];
+      const cells = Array.from({ length: width }, (_, i) => String(rawCells[i] ?? "").slice(0, 2000));
+      rows.splice(index, 0, cells);
+      return { doc, inverse: "table.deleteRow", inversePayload: { targetId: block.id, row: index }, changed: { targetId: block.id } };
+    }
+    case "table.deleteRow": {
+      const block = findTableBlock(doc, String(payload.targetId ?? ""));
+      const rows = block.rows!;
+      const row = Math.trunc(Number(payload.row));
+      if (!Number.isFinite(row) || row < 0 || row >= rows.length) throw new TfoError("E_TARGET_NOT_FOUND", "Table row out of range");
+      if (rows.length <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A table needs at least one row");
+      const [removed] = rows.splice(row, 1);
+      return { doc, inverse: "table.addRow", inversePayload: { targetId: block.id, index: row, cells: removed ?? [] }, changed: { targetId: block.id } };
+    }
+    case "table.addColumn": {
+      const block = findTableBlock(doc, String(payload.targetId ?? ""));
+      const rows = block.rows!;
+      const width = rows[0]?.length ?? 0;
+      if (width >= 30) throw new TfoError("E_INVALID_PAYLOAD", "Table cannot exceed 30 columns");
+      const index = clamp(Number(payload.index ?? width), 0, width);
+      const rawCells = Array.isArray(payload.cells) ? payload.cells : [];
+      rows.forEach((row, i) => row.splice(index, 0, String(rawCells[i] ?? "").slice(0, 2000)));
+      return { doc, inverse: "table.deleteColumn", inversePayload: { targetId: block.id, col: index }, changed: { targetId: block.id } };
+    }
+    case "table.deleteColumn": {
+      const block = findTableBlock(doc, String(payload.targetId ?? ""));
+      const rows = block.rows!;
+      const width = rows[0]?.length ?? 0;
+      const col = Math.trunc(Number(payload.col));
+      if (!Number.isFinite(col) || col < 0 || col >= width) throw new TfoError("E_TARGET_NOT_FOUND", "Table column out of range");
+      if (width <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A table needs at least one column");
+      const removed = rows.map((row) => row.splice(col, 1)[0] ?? "");
+      return { doc, inverse: "table.addColumn", inversePayload: { targetId: block.id, index: col, cells: removed }, changed: { targetId: block.id } };
+    }
     case "calc.set": {
       if (doc.kind !== "calc" || !doc.calc) throw new TfoError("E_TARGET_NOT_FOUND", "calc.set requires calc");
+      if (!Number.isFinite(Number(payload.row)) || !Number.isFinite(Number(payload.col))) throw new TfoError("E_INVALID_PAYLOAD", "row/col required");
       const row = clamp(Number(payload.row ?? 0), 0, doc.calc.sheet.rows - 1);
       const col = clamp(Number(payload.col ?? 0), 0, doc.calc.sheet.cols - 1);
-      if (!Number.isFinite(Number(payload.row)) || !Number.isFinite(Number(payload.col))) throw new TfoError("E_INVALID_PAYLOAD", "row/col required");
       const key = `${row},${col}`;
       const prev = doc.calc.sheet.cells[key] ?? "";
       const value = String(payload.value ?? "").slice(0, 32767);
@@ -182,25 +559,126 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       else doc.calc.sheet.cells[key] = value;
       return { doc, inverse: "calc.set", inversePayload: { row, col, value: prev }, changed: { targetId: key } };
     }
+    case "calc.format": {
+      if (doc.kind !== "calc" || !doc.calc) throw new TfoError("E_TARGET_NOT_FOUND", "calc.format requires calc");
+      if (!Number.isFinite(Number(payload.row)) || !Number.isFinite(Number(payload.col))) throw new TfoError("E_INVALID_PAYLOAD", "row/col required");
+      const row = clamp(Number(payload.row ?? 0), 0, doc.calc.sheet.rows - 1);
+      const col = clamp(Number(payload.col ?? 0), 0, doc.calc.sheet.cols - 1);
+      const key = `${row},${col}`;
+      const styles = (doc.calc.sheet.styles ??= {});
+      const previous = styles[key];
+      const next = calcStyleFromPayload(payload, previous);
+      if (Object.keys(next).length === 0) delete styles[key];
+      else styles[key] = next;
+      if (Object.keys(styles).length === 0) delete doc.calc.sheet.styles;
+      return { doc, inverse: "calc.format", inversePayload: inverseCalcStylePayload(row, col, previous), changed: { targetId: key } };
+    }
+    case "calc.insertRows":
+    case "calc.deleteRows": {
+      if (doc.kind !== "calc" || !doc.calc) throw new TfoError("E_TARGET_NOT_FOUND", `${kind} requires calc`);
+      const sheet = doc.calc.sheet;
+      const index = Math.trunc(Number(payload.index));
+      const count = Math.max(1, Math.min(100, Math.trunc(Number(payload.count ?? 1)) || 1));
+      if (!Number.isFinite(index) || index < 0 || index >= sheet.rows) throw new TfoError("E_TARGET_NOT_FOUND", "Row index out of range");
+      if (kind === "calc.insertRows") {
+        if (index + count > sheet.rows) throw new TfoError("E_INVALID_PAYLOAD", "Insert exceeds sheet row limit");
+        const result = rebuildCalcRows(sheet, index, count, "insert", isPlainObject(payload.cells) ? (payload.cells as Record<string, string>) : undefined, isPlainObject(payload.styles) ? (payload.styles as Record<string, CalcCellStyle>) : undefined);
+        sheet.cells = result.cells;
+        if (Object.keys(result.styles).length) sheet.styles = result.styles;
+        else delete sheet.styles;
+        return { doc, inverse: "calc.deleteRows", inversePayload: { index, count }, changed: { targetId: `${index},0` } };
+      }
+      if (index + count > sheet.rows) throw new TfoError("E_INVALID_PAYLOAD", "Delete exceeds sheet row limit");
+      const removedCells: Record<string, string> = {};
+      const removedStyles: Record<string, CalcCellStyle> = {};
+      for (let r = index; r < index + count; r++) {
+        for (let c = 0; c < sheet.cols; c++) {
+          const key = `${r},${c}`;
+          if (sheet.cells[key] !== undefined) removedCells[`${r - index},${c}`] = sheet.cells[key]!;
+          const st = sheet.styles?.[key];
+          if (st) removedStyles[`${r - index},${c}`] = { ...st };
+        }
+      }
+      const result = rebuildCalcRows(sheet, index, count, "delete");
+      sheet.cells = result.cells;
+      if (Object.keys(result.styles).length) sheet.styles = result.styles;
+      else delete sheet.styles;
+      return { doc, inverse: "calc.insertRows", inversePayload: { index, count, ...(Object.keys(removedCells).length ? { cells: removedCells } : {}), ...(Object.keys(removedStyles).length ? { styles: removedStyles } : {}) }, changed: { targetId: `${index},0` } };
+    }
+    case "calc.insertCols":
+    case "calc.deleteCols": {
+      if (doc.kind !== "calc" || !doc.calc) throw new TfoError("E_TARGET_NOT_FOUND", `${kind} requires calc`);
+      const sheet = doc.calc.sheet;
+      const index = Math.trunc(Number(payload.index));
+      const count = Math.max(1, Math.min(100, Math.trunc(Number(payload.count ?? 1)) || 1));
+      if (!Number.isFinite(index) || index < 0 || index >= sheet.cols) throw new TfoError("E_TARGET_NOT_FOUND", "Column index out of range");
+      if (kind === "calc.insertCols") {
+        if (index + count > sheet.cols) throw new TfoError("E_INVALID_PAYLOAD", "Insert exceeds sheet column limit");
+        const result = rebuildCalcCols(sheet, index, count, "insert", isPlainObject(payload.cells) ? (payload.cells as Record<string, string>) : undefined, isPlainObject(payload.styles) ? (payload.styles as Record<string, CalcCellStyle>) : undefined);
+        sheet.cells = result.cells;
+        if (Object.keys(result.styles).length) sheet.styles = result.styles;
+        else delete sheet.styles;
+        return { doc, inverse: "calc.deleteCols", inversePayload: { index, count }, changed: { targetId: `0,${index}` } };
+      }
+      if (index + count > sheet.cols) throw new TfoError("E_INVALID_PAYLOAD", "Delete exceeds sheet column limit");
+      const removedCells: Record<string, string> = {};
+      const removedStyles: Record<string, CalcCellStyle> = {};
+      for (let c = index; c < index + count; c++) {
+        for (let r = 0; r < sheet.rows; r++) {
+          const key = `${r},${c}`;
+          if (sheet.cells[key] !== undefined) removedCells[`${r},${c - index}`] = sheet.cells[key]!;
+          const st = sheet.styles?.[key];
+          if (st) removedStyles[`${r},${c - index}`] = { ...st };
+        }
+      }
+      const result = rebuildCalcCols(sheet, index, count, "delete");
+      sheet.cells = result.cells;
+      if (Object.keys(result.styles).length) sheet.styles = result.styles;
+      else delete sheet.styles;
+      return { doc, inverse: "calc.insertCols", inversePayload: { index, count, ...(Object.keys(removedCells).length ? { cells: removedCells } : {}), ...(Object.keys(removedStyles).length ? { styles: removedStyles } : {}) }, changed: { targetId: `0,${index}` } };
+    }
     case "slide.update": {
       if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "slide.update requires impress");
       const slideId = String(payload.slideId ?? "");
       const slide = doc.impress.slides.find((s) => s.id === slideId);
       if (!slide) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
-      const prev = { title: slide.title, body: slide.body, notes: slide.notes };
-      if (typeof payload.title === "string") slide.title = payload.title;
-      if (typeof payload.body === "string") slide.body = payload.body;
-      if (typeof payload.notes === "string") slide.notes = payload.notes;
-      return { doc, inverse: "slide.update", inversePayload: { slideId, ...prev }, changed: { targetId: slideId } };
+      const previous: Slide = { ...slide };
+      if (typeof payload.title === "string") slide.title = payload.title.slice(0, 2000);
+      if (typeof payload.body === "string") slide.body = payload.body.slice(0, 100_000);
+      if (typeof payload.notes === "string") slide.notes = payload.notes.slice(0, 100_000);
+      if (payload.layout === null || payload.layout === "") delete slide.layout;
+      else if (payload.layout !== undefined) {
+        if (!SLIDE_LAYOUTS.includes(payload.layout as SlideLayout)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid slide layout");
+        slide.layout = payload.layout as SlideLayout;
+      }
+      if (payload.background === null || payload.background === "") delete slide.background;
+      else if (payload.background !== undefined) {
+        if (!validColor(payload.background)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid background color");
+        slide.background = payload.background;
+      }
+      const inversePayload: Record<string, unknown> = { slideId, title: previous.title, body: previous.body, notes: previous.notes ?? "" };
+      inversePayload.layout = previous.layout ?? null;
+      inversePayload.background = previous.background ?? null;
+      return { doc, inverse: "slide.update", inversePayload, changed: { targetId: slideId } };
     }
     case "impress.addSlide": {
       if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.addSlide requires impress");
-      const afterId = payload.afterId === undefined ? undefined : String(payload.afterId);
+      const afterId = payload.afterId === undefined || payload.afterId === null ? undefined : String(payload.afterId);
       const index = afterId ? doc.impress.slides.findIndex((s) => s.id === afterId) + 1 : doc.impress.slides.length;
       if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${afterId}`);
       const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
       if (explicitId && doc.impress.slides.some((s) => s.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
-      const slide = { id: explicitId ?? newId("s"), title: String(payload.title ?? "New slide"), body: String(payload.body ?? ""), notes: "" };
+      const slide = sanitizeSlide(
+        {
+          id: explicitId ?? newId("s"),
+          title: payload.title ?? "New slide",
+          body: payload.body ?? "",
+          notes: payload.notes ?? "",
+          layout: payload.layout,
+          background: payload.background
+        },
+        explicitId ?? newId("s")
+      );
       doc.impress.slides.splice(Math.max(0, index), 0, slide);
       return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: slide.id }, changed: { targetId: slide.id } };
     }
@@ -215,13 +693,82 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
     }
     case "impress.insertSlide": {
       if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.insertSlide requires impress");
-      const raw = payload.slide as { id?: string; title?: string; body?: string; notes?: string } | undefined;
-      if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "slide required");
+      const raw = payload.slide;
+      if (!isPlainObject(raw) || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "slide required");
       if (doc.impress.slides.some((s) => s.id === raw.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
-      const slide = { id: raw.id, title: String(raw.title ?? ""), body: String(raw.body ?? ""), notes: String(raw.notes ?? "") };
+      const slide = sanitizeSlide(raw);
       const index = clamp(Number(payload.index ?? doc.impress.slides.length), 0, doc.impress.slides.length);
       doc.impress.slides.splice(index, 0, slide);
       return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: slide.id }, changed: { targetId: slide.id } };
+    }
+    case "impress.moveSlide": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.moveSlide requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const index = doc.impress.slides.findIndex((s) => s.id === slideId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      const direction = payload.direction === "up" ? "up" : payload.direction === "down" ? "down" : "";
+      if (!direction) throw new TfoError("E_INVALID_PAYLOAD", "direction must be up or down");
+      const next = direction === "up" ? index - 1 : index + 1;
+      if (next < 0 || next >= doc.impress.slides.length) throw new TfoError("E_INVALID_PAYLOAD", "Slide cannot move further");
+      const [slide] = doc.impress.slides.splice(index, 1);
+      doc.impress.slides.splice(next, 0, slide!);
+      return { doc, inverse: "impress.moveSlide", inversePayload: { slideId, direction: direction === "up" ? "down" : "up" }, changed: { targetId: slideId } };
+    }
+    case "impress.duplicateSlide": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.duplicateSlide requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const index = doc.impress.slides.findIndex((s) => s.id === slideId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
+      if (explicitId && doc.impress.slides.some((s) => s.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
+      const copy = structuredClone(doc.impress.slides[index]!);
+      copy.id = explicitId ?? newId("s");
+      doc.impress.slides.splice(index + 1, 0, copy);
+      return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: copy.id }, changed: { targetId: copy.id } };
+    }
+    case "pdf.addPage": {
+      if (doc.kind !== "pdf" || !doc.pdf) throw new TfoError("E_TARGET_NOT_FOUND", "pdf.addPage requires pdf");
+      const afterId = payload.afterId === undefined || payload.afterId === null ? undefined : String(payload.afterId);
+      const index = afterId ? doc.pdf.pages.findIndex((p) => p.id === afterId) + 1 : doc.pdf.pages.length;
+      if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `PDF page not found: ${afterId}`);
+      const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
+      if (explicitId && doc.pdf.pages.some((p) => p.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate page id");
+      const page = { id: explicitId ?? newId("p"), text: String(payload.text ?? "").slice(0, 100_000) };
+      doc.pdf.pages.splice(Math.max(0, index), 0, page);
+      return { doc, inverse: "pdf.deletePage", inversePayload: { pageId: page.id }, changed: { targetId: page.id } };
+    }
+    case "pdf.insertPage": {
+      if (doc.kind !== "pdf" || !doc.pdf) throw new TfoError("E_TARGET_NOT_FOUND", "pdf.insertPage requires pdf");
+      const raw = payload.page;
+      if (!isPlainObject(raw) || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "page required");
+      if (raw.id.length > 128) throw new TfoError("E_INVALID_PAYLOAD", "page id too long");
+      if (doc.pdf.pages.some((p) => p.id === raw.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate page id");
+      const page = { id: raw.id, text: String(raw.text ?? "").slice(0, 100_000) };
+      const index = clamp(Number(payload.index ?? doc.pdf.pages.length), 0, doc.pdf.pages.length);
+      doc.pdf.pages.splice(index, 0, page);
+      return { doc, inverse: "pdf.deletePage", inversePayload: { pageId: page.id }, changed: { targetId: page.id } };
+    }
+    case "pdf.deletePage": {
+      if (doc.kind !== "pdf" || !doc.pdf) throw new TfoError("E_TARGET_NOT_FOUND", "pdf.deletePage requires pdf");
+      const pageId = String(payload.pageId ?? "");
+      const index = doc.pdf.pages.findIndex((p) => p.id === pageId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `PDF page not found: ${pageId}`);
+      if (doc.pdf.pages.length <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A PDF needs at least one page");
+      const [removed] = doc.pdf.pages.splice(index, 1);
+      return { doc, inverse: "pdf.insertPage", inversePayload: { index, page: removed }, changed: { targetId: pageId } };
+    }
+    case "pdf.movePage": {
+      if (doc.kind !== "pdf" || !doc.pdf) throw new TfoError("E_TARGET_NOT_FOUND", "pdf.movePage requires pdf");
+      const pageId = String(payload.pageId ?? "");
+      const index = doc.pdf.pages.findIndex((p) => p.id === pageId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `PDF page not found: ${pageId}`);
+      const direction = payload.direction === "up" ? "up" : payload.direction === "down" ? "down" : "";
+      if (!direction) throw new TfoError("E_INVALID_PAYLOAD", "direction must be up or down");
+      const next = direction === "up" ? index - 1 : index + 1;
+      if (next < 0 || next >= doc.pdf.pages.length) throw new TfoError("E_INVALID_PAYLOAD", "Page cannot move further");
+      const [page] = doc.pdf.pages.splice(index, 1);
+      doc.pdf.pages.splice(next, 0, page!);
+      return { doc, inverse: "pdf.movePage", inversePayload: { pageId, direction: direction === "up" ? "down" : "up" }, changed: { targetId: pageId } };
     }
     case "doc.setTitle": {
       const prev = doc.title;
@@ -238,12 +785,21 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
 export function plainText(doc: DocData): string {
   switch (doc.kind) {
     case "writer":
-      return (doc.writer?.blocks ?? []).map((b) => b.text).join("\n");
+      return (doc.writer?.blocks ?? [])
+        .map((b) => {
+          if (b.type === "table" && b.rows) return b.rows.map((row) => row.join("\t")).join("\n");
+          return b.text;
+        })
+        .join("\n");
     case "calc": {
-      const cells = doc.calc?.sheet.cells ?? {};
-      return Object.entries(cells)
+      const sheet = doc.calc!.sheet;
+      return Object.entries(sheet.cells)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => `${k}: ${v}`)
+        .map(([k, v]) => {
+          const [r, c] = k.split(",").map(Number);
+          const display = r !== undefined && c !== undefined && Number.isFinite(r) && Number.isFinite(c) ? evaluatedCellText(sheet, r, c) : v;
+          return `${k}: ${display}`;
+        })
         .join("\n");
     }
     case "impress":

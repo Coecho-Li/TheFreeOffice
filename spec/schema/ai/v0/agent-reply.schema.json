@@ -4,15 +4,23 @@
   "title": "TheFreeOffice AI document agent reply v0",
   "description": "Structured reply expected from the user-configured chat model. Unknown fields are ignored by the host; commands outside the user-editable View API command allowlist are discarded and can never modify AI settings, accounts, permissions or sharing.",
   "type": "object",
-  "required": ["message", "commands"],
+  "required": [
+    "message",
+    "commands"
+  ],
   "properties": {
-    "message": { "type": "string" },
+    "message": {
+      "type": "string"
+    },
     "commands": {
       "type": "array",
       "maxItems": 200,
       "items": {
         "type": "object",
-        "required": ["kind", "payload"],
+        "required": [
+          "kind",
+          "payload"
+        ],
         "properties": {
           "kind": {
             "type": "string",
@@ -23,17 +31,38 @@
               "writer.addBlock",
               "writer.deleteBlock",
               "writer.insertBlock",
+              "writer.moveBlock",
+              "writer.insertTable",
+              "writer.setPageSetup",
+              "table.setCell",
+              "table.addRow",
+              "table.deleteRow",
+              "table.addColumn",
+              "table.deleteColumn",
               "calc.set",
+              "calc.format",
+              "calc.insertRows",
+              "calc.deleteRows",
+              "calc.insertCols",
+              "calc.deleteCols",
               "slide.update",
               "impress.addSlide",
               "impress.deleteSlide",
               "impress.insertSlide",
+              "impress.moveSlide",
+              "impress.duplicateSlide",
+              "pdf.addPage",
+              "pdf.insertPage",
+              "pdf.deletePage",
+              "pdf.movePage",
               "doc.setTitle",
               "undo",
               "redo"
             ]
           },
-          "payload": { "type": "object" }
+          "payload": {
+            "type": "object"
+          }
         },
         "additionalProperties": false
       }

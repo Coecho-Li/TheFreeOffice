@@ -91,6 +91,41 @@
       "id": "ai.agent-direct-editing",
       "expected": "AI agent reply commands are filtered to the user-editable semantic command set and applied through input.command",
       "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "writer.table-structure",
+      "expected": "writer.insertTable/table.setCell/addRow/deleteRow/addColumn/deleteColumn apply with inverse payloads",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "writer.block-page-setup",
+      "expected": "writer.moveBlock and writer.setPageSetup apply, reject invalid moves and invert",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "calc.structure-and-format",
+      "expected": "calc.format and insert/delete row/column shift cells and restore deleted content on undo",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "calc.formula-and-export",
+      "expected": "Clean-room formula evaluation, AutoSum and display formatting; exports render txt/md/html/csv",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "impress.layout-move-duplicate",
+      "expected": "slide.update layout/background, moveSlide and duplicateSlide apply with inverses",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "pdf.page-operations",
+      "expected": "pdf.addPage/insertPage/deletePage/movePage apply with inverse restoration",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "i18n.locales-and-fallback",
+      "expected": "12 locales registered, zh-CN/en complete, English fallback for missing keys, ar is RTL, locales normalized",
+      "evidence": "packages/core/test/core.test.ts"
     }
   ]
 }

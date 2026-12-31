@@ -8,8 +8,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AI_DOCUMENT_COMMAND_KINDS,
+  DOCUMENT_COMMAND_KINDS,
+  LOCALE_OPTIONS,
   aiIdentityUsername,
   applyCommand,
+  autoSumFormula,
   buildA11yMirror,
   buildMessages,
   can,
@@ -20,8 +23,14 @@ import {
   DocSession,
   docHash,
   encodeFrame,
+  evaluateCellValue,
+  exportDocument,
+  formatCellDisplay,
   FRAME_TYPE_TILE_PNG,
+  localeDir,
   makeTilePng,
+  messages,
+  normalizeLocale,
   isValidUsername,
   negotiateCapabilities,
   parseAiAgentReply,
@@ -200,10 +209,15 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
   assert.throws(() => aiIdentityUsername("alice_1"));
   const allKinds = [
     "text.insert", "text.delete", "format.block", "writer.addBlock", "writer.deleteBlock", "writer.insertBlock",
-    "calc.set", "slide.update", "impress.addSlide", "impress.deleteSlide", "impress.insertSlide",
-    "doc.setTitle", "undo", "redo"
+    "writer.moveBlock", "writer.insertTable", "writer.setPageSetup", "table.setCell", "table.addRow", "table.deleteRow",
+    "table.addColumn", "table.deleteColumn", "calc.set", "calc.format", "calc.insertRows", "calc.deleteRows",
+    "calc.insertCols", "calc.deleteCols", "slide.update", "impress.addSlide", "impress.deleteSlide",
+    "impress.insertSlide", "impress.moveSlide", "impress.duplicateSlide", "pdf.addPage", "pdf.insertPage",
+    "pdf.deletePage", "pdf.movePage", "doc.setTitle", "undo", "redo"
   ];
-  assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 33);
+  assert.deepEqual([...DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
+  assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
 
   const doc = createDocData("writer", "Agent");
   const blockId = doc.writer!.blocks[1]!.id;
@@ -256,4 +270,175 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
   assert.equal(agent.commands.length, 1);
   assert.match(requestBody, /user-only settings/);
   assert.match(requestBody, /Current document JSON/);
+});
+
+
+test("writer tables, block movement and page setup commands apply and invert", () => {
+  const base = createDocData("writer", "Report");
+  const firstId = base.writer!.blocks[0]!.id;
+  const inserted = applyCommand(base, "writer.insertTable", {
+    id: "tbl-1",
+    afterId: firstId,
+    rows: [["Name", "Qty"], ["Pen", "2"]],
+    headerRow: true
+  });
+  const table = inserted.doc.writer!.blocks[1]!;
+  assert.equal(table.type, "table");
+  assert.deepEqual(table.rows, [["Name", "Qty"], ["Pen", "2"]]);
+  assert.equal(table.headerRow, true);
+  assert.equal(inserted.inverse, "writer.deleteBlock");
+  assert.equal(applyCommand(inserted.doc, inserted.inverse, inserted.inversePayload).doc.writer!.blocks.some((b) => b.id === "tbl-1"), false);
+
+  const cell = applyCommand(inserted.doc, "table.setCell", { targetId: "tbl-1", row: 1, col: 1, value: "5" });
+  assert.equal(cell.doc.writer!.blocks[1]!.rows![1]![1], "5");
+  const cellUndone = applyCommand(cell.doc, cell.inverse, cell.inversePayload);
+  assert.equal(cellUndone.doc.writer!.blocks[1]!.rows![1]![1], "2");
+
+  const rowAdded = applyCommand(cell.doc, "table.addRow", { targetId: "tbl-1", index: 2, cells: ["Ink", "1"] });
+  assert.deepEqual(rowAdded.doc.writer!.blocks[1]!.rows![2], ["Ink", "1"]);
+  const rowRemoved = applyCommand(rowAdded.doc, "table.deleteRow", { targetId: "tbl-1", row: 2 });
+  assert.equal(rowRemoved.doc.writer!.blocks[1]!.rows!.length, 2);
+  const rowRestored = applyCommand(rowRemoved.doc, rowRemoved.inverse, rowRemoved.inversePayload);
+  assert.deepEqual(rowRestored.doc.writer!.blocks[1]!.rows![2], ["Ink", "1"]);
+
+  const colAdded = applyCommand(cell.doc, "table.addColumn", { targetId: "tbl-1", index: 1, cells: ["Unit", "pcs"] });
+  assert.equal(colAdded.doc.writer!.blocks[1]!.rows![0]![1], "Unit");
+  const colRemoved = applyCommand(colAdded.doc, "table.deleteColumn", { targetId: "tbl-1", col: 1 });
+  const colRestored = applyCommand(colRemoved.doc, colRemoved.inverse, colRemoved.inversePayload);
+  assert.equal(colRestored.doc.writer!.blocks[1]!.rows![0]![1], "Unit");
+
+  const moved = applyCommand(inserted.doc, "writer.moveBlock", { targetId: "tbl-1", direction: "down" });
+  assert.equal(moved.doc.writer!.blocks[2]!.id, "tbl-1");
+  assert.equal(moved.inverse, "writer.moveBlock");
+  const movedBack = applyCommand(moved.doc, moved.inverse, moved.inversePayload);
+  assert.equal(movedBack.doc.writer!.blocks[1]!.id, "tbl-1");
+  assert.throws(() => applyCommand(inserted.doc, "writer.moveBlock", { targetId: firstId, direction: "up" }), TfoError);
+
+  const page = applyCommand(base, "writer.setPageSetup", { size: "letter", orientation: "landscape", margin: 12, header: "H", footer: "F" });
+  assert.equal(page.doc.writer!.page!.orientation, "landscape");
+  assert.equal(page.doc.writer!.page!.header, "H");
+  const pageUndone = applyCommand(page.doc, page.inverse, page.inversePayload);
+  assert.equal(pageUndone.doc.writer!.page!.orientation, "portrait");
+  assert.equal(pageUndone.doc.writer!.page!.header, "");
+});
+
+test("calc formats, row/column structure commands and inverse restoration", () => {
+  let doc = createDocData("calc", "Budget");
+  doc = applyCommand(doc, "calc.set", { row: 1, col: 0, value: "10" }).doc;
+  doc = applyCommand(doc, "calc.set", { row: 2, col: 0, value: "20" }).doc;
+  doc = applyCommand(doc, "calc.set", { row: 3, col: 0, value: "=SUM(A2:A3)" }).doc;
+  assert.equal(evaluateCellValue(doc.calc!.sheet, 3, 0), 30);
+
+  const formatted = applyCommand(doc, "calc.format", { row: 3, col: 0, bold: true, numberFormat: "currency", align: "right", background: "#ffeeaa" });
+  const style = formatted.doc.calc!.sheet.styles!["3,0"]!;
+  assert.equal(style.bold, true);
+  assert.equal(style.numberFormat, "currency");
+  assert.equal(style.align, "right");
+  assert.equal(formatCellDisplay(formatted.doc.calc!.sheet, 3, 0, style, "en").includes("30"), true);
+  const styleUndone = applyCommand(formatted.doc, formatted.inverse, formatted.inversePayload);
+  assert.equal(styleUndone.doc.calc!.sheet.styles, undefined);
+
+  const rowInserted = applyCommand(formatted.doc, "calc.insertRows", { index: 1, count: 1, cells: { "0,0": "inserted" } });
+  assert.equal(rowInserted.doc.calc!.sheet.cells["1,0"], "inserted");
+  assert.equal(rowInserted.doc.calc!.sheet.cells["2,0"], "10");
+  const rowDeleted = applyCommand(rowInserted.doc, "calc.deleteRows", { index: 1, count: 1 });
+  assert.equal(rowDeleted.doc.calc!.sheet.cells["1,0"], "10");
+  const rowRestored = applyCommand(rowDeleted.doc, rowDeleted.inverse, rowDeleted.inversePayload);
+  assert.equal(rowRestored.doc.calc!.sheet.cells["1,0"], "inserted");
+
+  const colInserted = applyCommand(formatted.doc, "calc.insertCols", { index: 0, count: 1, cells: { "0,0": "left" } });
+  assert.equal(colInserted.doc.calc!.sheet.cells["0,0"], "left");
+  assert.equal(colInserted.doc.calc!.sheet.cells["0,1"], "A1");
+  const colDeleted = applyCommand(colInserted.doc, "calc.deleteCols", { index: 0, count: 1 });
+  assert.equal(colDeleted.doc.calc!.sheet.cells["0,0"], "A1");
+  const colRestored = applyCommand(colDeleted.doc, colDeleted.inverse, colDeleted.inversePayload);
+  assert.equal(colRestored.doc.calc!.sheet.cells["0,0"], "left");
+
+  const numeric = createDocData("calc", "Numbers");
+  let sheetDoc = applyCommand(numeric, "calc.set", { row: 0, col: 0, value: "4" }).doc;
+  sheetDoc = applyCommand(sheetDoc, "calc.set", { row: 1, col: 0, value: "6" }).doc;
+  assert.equal(autoSumFormula(sheetDoc.calc!.sheet, 2, 0), "=SUM(A1:A2)");
+  const sumDoc = applyCommand(sheetDoc, "calc.set", { row: 2, col: 0, value: "=SUM(A1:A2)" }).doc;
+  assert.equal(evaluateCellValue(sumDoc.calc!.sheet, 2, 0), 10);
+  assert.equal(evaluateCellValue(applyCommand(sumDoc, "calc.set", { row: 0, col: 1, value: "=ROUND(10/3,2)" }).doc.calc!.sheet, 0, 1), 3.33);
+});
+
+test("impress layout/move/duplicate and PDF page commands apply with inverses", () => {
+  const deck = createDocData("impress", "Deck");
+  const sid = deck.impress!.slides[0]!.id;
+  const updated = applyCommand(deck, "slide.update", { slideId: sid, layout: "section", background: "#112233" });
+  assert.equal(updated.doc.impress!.slides[0]!.layout, "section");
+  assert.equal(updated.doc.impress!.slides[0]!.background, "#112233");
+  const updatedUndo = applyCommand(updated.doc, updated.inverse, updated.inversePayload);
+  assert.equal(updatedUndo.doc.impress!.slides[0]!.layout, undefined);
+
+  const added = applyCommand(updated.doc, "impress.addSlide", { id: "s2", title: "Two", body: "B", layout: "title" });
+  assert.equal(added.doc.impress!.slides[1]!.layout, "title");
+  const duplicated = applyCommand(added.doc, "impress.duplicateSlide", { slideId: "s2", id: "s3" });
+  assert.equal(duplicated.doc.impress!.slides[2]!.id, "s3");
+  assert.equal(duplicated.doc.impress!.slides[2]!.title, "Two");
+  const moved = applyCommand(duplicated.doc, "impress.moveSlide", { slideId: "s3", direction: "up" });
+  assert.equal(moved.doc.impress!.slides[1]!.id, "s3");
+  assert.equal(applyCommand(moved.doc, moved.inverse, moved.inversePayload).doc.impress!.slides[2]!.id, "s3");
+
+  let pdf = createDocData("pdf", "Paper");
+  const p1 = pdf.pdf!.pages[0]!.id;
+  pdf = applyCommand(pdf, "pdf.addPage", { id: "p2", afterId: p1, text: "Second" }).doc;
+  pdf = applyCommand(pdf, "pdf.insertPage", { index: 1, page: { id: "p-mid", text: "Middle" } }).doc;
+  assert.deepEqual(pdf.pdf!.pages.map((p) => p.id), [p1, "p-mid", "p2"]);
+  const pdfMoved = applyCommand(pdf, "pdf.movePage", { pageId: "p2", direction: "up" });
+  assert.deepEqual(pdfMoved.doc.pdf!.pages.map((p) => p.id), [p1, "p2", "p-mid"]);
+  assert.equal(applyCommand(pdfMoved.doc, pdfMoved.inverse, pdfMoved.inversePayload).doc.pdf!.pages[2]!.id, "p2");
+  const pdfDeleted = applyCommand(pdf, "pdf.deletePage", { pageId: "p-mid" });
+  assert.equal(pdfDeleted.doc.pdf!.pages.length, 2);
+  const pdfRestored = applyCommand(pdfDeleted.doc, pdfDeleted.inverse, pdfDeleted.inversePayload);
+  assert.equal(pdfRestored.doc.pdf!.pages[1]!.id, "p-mid");
+  assert.throws(() => applyCommand(pdf, "pdf.deletePage", { pageId: "missing" }), TfoError);
+});
+
+test("clean-room exports render text, Markdown, HTML and CSV snapshots", () => {
+  let writer = createDocData("writer", "Memo");
+  const first = writer.writer!.blocks[0]!.id;
+  writer = applyCommand(writer, "format.block", { targetId: first, bold: true, highlight: "#fff59d" }).doc;
+  writer = applyCommand(writer, "writer.insertTable", { id: "t1", rows: [["A", "B"], ["1", "2"]] }).doc;
+  const md = exportDocument(writer, "md", "en");
+  assert.equal(md.filename, "Memo.md");
+  assert.match(md.content, /^# Memo\n\n# \*\*Memo\*\*/);
+  assert.match(md.content, /\| A \| B \|/);
+  const html = exportDocument(writer, "html", "en");
+  assert.match(html.content, /<table>/);
+  assert.match(html.content, /background:#fff59d/);
+  assert.match(exportDocument(writer, "txt", "en").content, /A\tB/);
+
+  let calc = createDocData("calc", "Numbers");
+  calc = applyCommand(calc, "calc.set", { row: 0, col: 0, value: "1" }).doc;
+  calc = applyCommand(calc, "calc.set", { row: 0, col: 1, value: "3" }).doc;
+  calc = applyCommand(calc, "calc.set", { row: 1, col: 0, value: "2" }).doc;
+  const csv = exportDocument(calc, "csv", "en");
+  assert.equal(csv.filename, "Numbers.csv");
+  assert.match(csv.content, /^1,3/);
+  assert.match(csv.content, /\r\n2,/);
+  const calcMd = exportDocument(calc, "md", "en");
+  assert.match(calcMd.content, /\| C1 \| C2 \|/);
+});
+
+test("i18n supports 12 locales with English fallback, RTL and locale normalization", () => {
+  assert.equal(LOCALE_OPTIONS.length, 12);
+  assert.deepEqual(LOCALE_OPTIONS.map((l) => l.code), ["zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "pt-BR", "ru", "it", "ar"]);
+  for (const option of LOCALE_OPTIONS) {
+    assert.ok(messages[option.code] && Object.keys(messages[option.code]).length > 100, option.code);
+    assert.equal(t(option.code, "save").length > 0, true);
+  }
+  assert.equal(localeDir("ar"), "rtl");
+  assert.equal(localeDir("en"), "ltr");
+  assert.equal(localeDir("he" as never), "ltr");
+  assert.equal(normalizeLocale("pt-PT"), "pt-BR");
+  assert.equal(normalizeLocale("zh-HK"), "zh-TW");
+  assert.equal(normalizeLocale("fr-CA"), "fr");
+  assert.equal(normalizeLocale("xx-YY"), "en");
+  // Untranslated keys fall back to the complete English catalog.
+  assert.equal(t("ja", "aiStructureAction"), "Improve structure");
+  assert.equal(t("ja", "deleteBlock"), "Delete block");
+  assert.equal(t("ar", "aiAssistant").length > 0, true);
+  assert.equal(t("de", "replaceDone", { count: 3 }).includes("3"), true);
 });

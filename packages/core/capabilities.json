@@ -5,11 +5,19 @@
     {
       "id": "writer.basic-edit",
       "matrix_ref": "Writer:基本文本编辑",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
-      "evidence": "共享语义命令 text.insert/delete/format.block + 本地 mock LOK 引擎与测试",
-      "test_ids": ["core:document applyCommand text", "server:view-api collaboration"],
+      "evidence": "共享语义命令 text.insert/delete/format.block（含高亮/上下标/缩进/行距/段前段后/编号列表）+ 块移动/复制/删除 + Writer 表格/页面设置 + 查找替换/导出；合成参考引擎与测试",
+      "test_ids": [
+        "core:document applyCommand text",
+        "core:writer tables block movement page setup",
+        "server:view-api collaboration"
+      ],
       "owner": "Writer Lead",
       "lo_baseline": "adapter-ready (LOK build pending CI)",
       "patch_link": "dev-docs/Start/decisions/0043-e4-view-api-v0.md"
@@ -17,11 +25,20 @@
     {
       "id": "calc.basic-edit",
       "matrix_ref": "Calc:单元格编辑",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
-      "evidence": "calc.set 命令、grid/gridcell 语义镜像与测试",
-      "test_ids": ["core:document applyCommand calc", "core:a11y grid"],
+      "evidence": "calc.set/format/insertRows/deleteRows/insertCols/deleteCols + clean-room 公式求值（SUM/AVERAGE/ROUND 等）、AutoSum、数字格式显示；grid/gridcell 语义镜像与测试",
+      "test_ids": [
+        "core:document applyCommand calc",
+        "core:calc formats row/column commands",
+        "core:clean-room exports",
+        "core:a11y grid"
+      ],
       "owner": "Calc Lead",
       "lo_baseline": "adapter-ready (LOK build pending CI)",
       "patch_link": "dev-docs/Start/decisions/0043-e4-view-api-v0.md"
@@ -29,11 +46,18 @@
     {
       "id": "impress.basic-edit",
       "matrix_ref": "Impress:幻灯片文本编辑",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
-      "evidence": "slide.update 命令、幻灯片语义列表与测试",
-      "test_ids": ["core:document applyCommand slide"],
+      "evidence": "slide.update（版式/背景/备注）+ add/insert/delete/move/duplicateSlide + 演示模式 + 导出；幻灯片语义列表与测试",
+      "test_ids": [
+        "core:document applyCommand slide",
+        "core:impress layout/move/duplicate"
+      ],
       "owner": "Impress Lead",
       "lo_baseline": "adapter-ready (LOK build pending CI)",
       "patch_link": "dev-docs/Start/decisions/0043-e4-view-api-v0.md"
@@ -41,11 +65,18 @@
     {
       "id": "pdf.view-edit-basic",
       "matrix_ref": "PDF:查看与基础编辑",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
-      "evidence": "PDF 页文本模型、语义镜像；QPDF/PDFium 手术层需按 0041 4 周 spike",
-      "test_ids": ["core:document pdf"],
+      "evidence": "PDF 页文本模型、语义镜像、pdf.addPage/insertPage/deletePage/movePage、替换与导出；QPDF/PDFium 手术层需按 0041 4 周 spike",
+      "test_ids": [
+        "core:document pdf",
+        "core:pdf page operations"
+      ],
       "owner": "PDF Lead",
       "lo_baseline": "adapter-ready (spike pending)",
       "patch_link": "dev-docs/Start/decisions/0041-e2-pdf-hybrid-route.md"
@@ -53,11 +84,18 @@
     {
       "id": "collab.multi-view",
       "matrix_ref": "协作:多用户多 view",
-      "apps": ["server", "browser", "client"],
+      "apps": [
+        "server",
+        "browser",
+        "client"
+      ],
       "path": "View API",
       "status": "可用",
       "evidence": "WSS 多路复用、票据单次消费、rev 递增、每用户 undo/redo 集成测试",
-      "test_ids": ["server:view-api collaboration", "core:document per-user undo"],
+      "test_ids": [
+        "server:view-api collaboration",
+        "core:document per-user undo"
+      ],
       "owner": "Collab Lead",
       "lo_baseline": "n/a (protocol layer)",
       "patch_link": "dev-docs/Start/decisions/0043-e4-view-api-v0.md"
@@ -65,11 +103,16 @@
     {
       "id": "collab.per-user-undo",
       "matrix_ref": "协作:每用户独立 undo/redo",
-      "apps": ["server", "client"],
+      "apps": [
+        "server",
+        "client"
+      ],
       "path": "View API",
       "status": "可用",
       "evidence": "DocSession 按 user_id 维护独立 undo/redo 栈",
-      "test_ids": ["core:document per-user undo"],
+      "test_ids": [
+        "core:document per-user undo"
+      ],
       "owner": "Collab Lead",
       "lo_baseline": "n/a (protocol layer)",
       "patch_link": "dev-docs/Start/decisions/0038-schemes-f2-f8-f10.md"
@@ -77,11 +120,16 @@
     {
       "id": "storage.webdav",
       "matrix_ref": "云存储:内置 WebDAV",
-      "apps": ["server", "client"],
+      "apps": [
+        "server",
+        "client"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "PROPFIND/GET/PUT/DELETE/MKCOL/MOVE/COPY/LOCK/UNLOCK + ETag/mtime 冲突检测",
-      "test_ids": ["server:webdav lifecycle"],
+      "test_ids": [
+        "server:webdav lifecycle"
+      ],
       "owner": "Storage Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0038-schemes-f2-f8-f10.md"
@@ -89,11 +137,17 @@
     {
       "id": "auth.dual-session",
       "matrix_ref": "安全:顶级 Cookie+CSRF / iframe 一次性票据→内存 Bearer",
-      "apps": ["server", "browser"],
+      "apps": [
+        "server",
+        "browser"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "Argon2id 密码、HttpOnly Lax Cookie + CSRF、PAT 哈希、嵌入票据单次消费与短期 Bearer",
-      "test_ids": ["server:auth dual session", "server:embed ticket single use"],
+      "test_ids": [
+        "server:auth dual session",
+        "server:embed ticket single use"
+      ],
       "owner": "Security Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0049-f3-server-auth-session-security.md"
@@ -101,11 +155,16 @@
     {
       "id": "local.offline-host",
       "matrix_ref": "客户端:本地离线编辑",
-      "apps": ["client", "server"],
+      "apps": [
+        "client",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
       "evidence": "loopback Host 网关 + UDS 独立本地引擎进程 + 原子保存；Qt/Kotlin 原生壳与真实 LOK 需 CI 构建",
-      "test_ids": ["host:gateway local view api"],
+      "test_ids": [
+        "host:gateway local view api"
+      ],
       "owner": "Client Lead",
       "lo_baseline": "adapter-ready (LOK build pending CI)",
       "patch_link": "dev-docs/Start/decisions/0024-ui-core-windows-m0-ipc.md"
@@ -113,11 +172,17 @@
     {
       "id": "ui.two-shells",
       "matrix_ref": "UI:桌面/手机两套壳共享核心",
-      "apps": ["client", "browser"],
+      "apps": [
+        "client",
+        "browser"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "packages/core + packages/editor 共享，apps/ui-desktop 与 apps/ui-mobile 独立壳层",
-      "test_ids": ["build:vite desktop+mobile", "core:a11y mirror"],
+      "test_ids": [
+        "build:vite desktop+mobile",
+        "core:a11y mirror"
+      ],
       "owner": "UI Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0048-f13-shared-kernel-runtime-matrix.md"
@@ -125,11 +190,16 @@
     {
       "id": "a11y.semantic-mirror",
       "matrix_ref": "无障碍:Canvas+语义镜像/隐藏输入代理",
-      "apps": ["client", "browser"],
+      "apps": [
+        "client",
+        "browser"
+      ],
       "path": "Host/UI + View API",
       "status": "可适配",
       "evidence": "aria-hidden Canvas + 视觉隐藏语义 DOM 镜像 + IME compositionend 输入代理；XAccessible/LOK 树需 spike",
-      "test_ids": ["core:a11y mirror"],
+      "test_ids": [
+        "core:a11y mirror"
+      ],
       "owner": "A11y Lead",
       "lo_baseline": "adapter-ready (XAccessible spike pending)",
       "patch_link": "dev-docs/Start/decisions/0042-e3-accessibility-architecture.md"
@@ -137,11 +207,16 @@
     {
       "id": "sync.conflict-policy",
       "matrix_ref": "云存储:WebDAV 冲突处理",
-      "apps": ["client", "browser"],
+      "apps": [
+        "client",
+        "browser"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "ETag+mtime 检测、默认询问且默认按钮为搁置、冲突单文件暂停、状态优先级",
-      "test_ids": ["core:sync conflict"],
+      "test_ids": [
+        "core:sync conflict"
+      ],
       "owner": "Storage Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0022-webdav-default-cancel-and-web-viewapi.md"
@@ -149,11 +224,20 @@
     {
       "id": "ai.sidebar",
       "matrix_ref": "AI:用户自配密钥 Sidebar 对话式整篇文档 Agent",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可用",
-      "evidence": "客户端直连 OpenAI 兼容/本地 Ollama，无全局密钥；对话式 Agent 输出结构化命令经白名单过滤后直接修改整篇文档；规范 spec/ai-agent-v0.md + JSON Schema",
-      "test_ids": ["core:ai agent", "core:ai endpoint validation", "server:view-api collaboration"],
+      "evidence": "客户端直连 OpenAI 兼容/本地 Ollama，无全局密钥；对话式 Agent 输出结构化命令经白名单过滤后直接修改整篇文档；侧栏采用英雄头部/上下文状态/快捷操作/设置分段/消息气泡与 composer 新界面；规范 spec/ai-agent-v0.md + JSON Schema",
+      "test_ids": [
+        "core:ai agent",
+        "core:ai full command catalog",
+        "core:ai endpoint validation",
+        "server:view-api collaboration"
+      ],
       "owner": "AI Lead",
       "lo_baseline": "n/a",
       "patch_link": "spec/ai-agent-v0.md"
@@ -161,11 +245,19 @@
     {
       "id": "ai.attribution",
       "matrix_ref": "AI:AI 内容署名开关（username_AI 伪身份 / 用户身份）",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI + View API",
       "status": "可用",
       "evidence": "用户本地开关 attribution=user|ai；服务端/本地引擎派生 ${username}_AI 非账号伪身份并写入 rev.committed/快照/审计；AI 无法修改开关；用户名禁止下划线",
-      "test_ids": ["core:ai identity", "server:ai attribution", "host:ai attribution"],
+      "test_ids": [
+        "core:ai identity",
+        "server:ai attribution",
+        "host:ai attribution"
+      ],
       "owner": "AI Lead",
       "lo_baseline": "n/a",
       "patch_link": "spec/ai-agent-v0.md"
@@ -173,11 +265,17 @@
     {
       "id": "extensions.mvp",
       "matrix_ref": "扩展:离线安装/默认禁用/manifest 权限 broker",
-      "apps": ["client", "server"],
+      "apps": [
+        "client",
+        "server"
+      ],
       "path": "Host/UI",
       "status": "可适配",
       "evidence": "manifest 校验、权限 broker、越权结构化错误与审计；Wasmtime worker 适配层",
-      "test_ids": ["ext:broker permission denied", "ext:manifest validation"],
+      "test_ids": [
+        "ext:broker permission denied",
+        "ext:manifest validation"
+      ],
       "owner": "Extension Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0044-e9-extension-host-mvp.md"
@@ -185,11 +283,17 @@
     {
       "id": "fonts.substitution",
       "matrix_ref": "字体:自由字体清单/替换/缺字体提示",
-      "apps": ["client", "browser", "server"],
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
       "path": "Host/UI",
       "status": "可适配",
       "evidence": "统一替换表、缺失字体检测、本地打包 webfont/token；实际字体二进制需按 manifest 下载并校验哈希",
-      "test_ids": ["core:fonts substitution"],
+      "test_ids": [
+        "core:fonts substitution"
+      ],
       "owner": "Fonts Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0050-f5-fonts-language-resources.md"
@@ -197,11 +301,17 @@
     {
       "id": "design.tokens",
       "matrix_ref": "设计系统:DTCG tokens/浅深主题/可访问原语",
-      "apps": ["client", "browser"],
+      "apps": [
+        "client",
+        "browser"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "tokens DTCG JSON 单一来源生成 CSS 变量，浅/深/系统主题与对比度单元测试",
-      "test_ids": ["core:design contrast", "build:tokens"],
+      "test_ids": [
+        "core:design contrast",
+        "build:tokens"
+      ],
       "owner": "Design Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0045-e12-design-system-budgets-webview.md"
@@ -209,11 +319,16 @@
     {
       "id": "runtime.webview-guard",
       "matrix_ref": "运行时:能力探测与低版本阻止编辑",
-      "apps": ["client", "browser"],
+      "apps": [
+        "client",
+        "browser"
+      ],
       "path": "Host/UI",
       "status": "可用",
       "evidence": "Capability 探测 Canvas2D/WebSocket ArrayBuffer/CSS 变量，缺失显示不支持页",
-      "test_ids": ["core:runtime capability probe"],
+      "test_ids": [
+        "core:runtime capability probe"
+      ],
       "owner": "UI Lead",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0048-f13-shared-kernel-runtime-matrix.md"
@@ -221,14 +336,125 @@
     {
       "id": "crdt.reserved",
       "matrix_ref": "CRDT:预留接口",
-      "apps": ["server", "client"],
+      "apps": [
+        "server",
+        "client"
+      ],
       "path": "View API",
       "status": "版本外",
       "evidence": "v1 不实现；下一大版本在至少 5 个 issue/PR 后规划（0033）",
-      "test_ids": ["core:protocol unknown capability ignored"],
+      "test_ids": [
+        "core:protocol unknown capability ignored"
+      ],
       "owner": "Architecture",
       "lo_baseline": "n/a",
       "patch_link": "dev-docs/Start/decisions/0033-crdt-interface-next-major.md"
+    },
+    {
+      "id": "writer.tables-page-setup",
+      "matrix_ref": "Writer:表格、页面设置、块结构编辑",
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
+      "path": "Host/UI + View API",
+      "status": "可适配",
+      "evidence": "writer.insertTable/table.setCell/addRow/deleteRow/addColumn/deleteColumn、writer.moveBlock、writer.setPageSetup 及逆操作；Ribbon 表格/页面设置/块操作；合成引擎测试",
+      "test_ids": [
+        "core:writer tables block movement page setup"
+      ],
+      "owner": "Writer Lead",
+      "lo_baseline": "adapter-ready (LOK table/page services pending CI)",
+      "patch_link": "spec/view-api-v0.md"
+    },
+    {
+      "id": "calc.formulas-format",
+      "matrix_ref": "Calc:公式求值、数字格式、行列结构编辑",
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
+      "path": "Host/UI + View API",
+      "status": "可适配",
+      "evidence": "clean-room 公式求值（引用/区域/算术/比较/SUM/AVERAGE/ROUND 等）、calc.format 样式与数字格式、AutoSum、插删行列及撤销恢复；LOK 公式引擎适配待 CI",
+      "test_ids": [
+        "core:calc formats row/column commands"
+      ],
+      "owner": "Calc Lead",
+      "lo_baseline": "adapter-ready (LOK formula engine pending CI)",
+      "patch_link": "spec/view-api-v0.md"
+    },
+    {
+      "id": "impress.layout-present",
+      "matrix_ref": "Impress:版式/背景/复制移动/演示模式",
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
+      "path": "Host/UI + View API",
+      "status": "可适配",
+      "evidence": "slide.update layout/background、moveSlide、duplicateSlide、演示 overlay 与键盘导航；LOK 幻灯片渲染适配待 CI",
+      "test_ids": [
+        "core:impress layout/move/duplicate"
+      ],
+      "owner": "Impress Lead",
+      "lo_baseline": "adapter-ready (LOK slideshow pending CI)",
+      "patch_link": "spec/view-api-v0.md"
+    },
+    {
+      "id": "pdf.page-edit",
+      "matrix_ref": "PDF:页面增删/重排与文本层编辑",
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
+      "path": "Host/UI + View API",
+      "status": "可适配",
+      "evidence": "pdf.addPage/insertPage/deletePage/movePage、文本层查找替换与导出；真实 PDF 手术层待 0041 spike",
+      "test_ids": [
+        "core:pdf page operations"
+      ],
+      "owner": "PDF Lead",
+      "lo_baseline": "adapter-ready (PDF surgery spike pending)",
+      "patch_link": "docs/architecture/pdf.md"
+    },
+    {
+      "id": "editor.export-formats",
+      "matrix_ref": "通用:导出 TXT/Markdown/HTML/CSV 与打印",
+      "apps": [
+        "client",
+        "browser"
+      ],
+      "path": "Host/UI",
+      "status": "可用",
+      "evidence": "exportDocument 对 Writer/Calc/Impress/PDF 生成 txt/md/html/csv（含表格、格式、公式显示与转义）；File 菜单/命令面板导出与打印",
+      "test_ids": [
+        "core:clean-room exports"
+      ],
+      "owner": "Editor Lead",
+      "lo_baseline": "n/a (reference exporter; native ODF/OOXML/PDF export via LOK later)",
+      "patch_link": "spec/view-api-v0.md"
+    },
+    {
+      "id": "ui.i18n-locales",
+      "matrix_ref": "界面语言:12 种语言与 RTL",
+      "apps": [
+        "client",
+        "browser"
+      ],
+      "path": "Host/UI",
+      "status": "可用",
+      "evidence": "zh-CN/zh-TW/en/ja/ko/fr/de/es/pt-BR/ru/it/ar；英文回退、locale 规范化、localStorage 持久化、html lang/dir 同步；顶部栏与登录页选择器",
+      "test_ids": [
+        "core:i18n locales"
+      ],
+      "owner": "UI Lead",
+      "lo_baseline": "n/a",
+      "patch_link": "spec/README.md"
     }
   ]
 }

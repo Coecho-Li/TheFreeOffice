@@ -1,16 +1,70 @@
 {
   "suite": "tfo-ai-provider-v0",
   "version": "0.1.0",
-  "protocol": { "name": "tfo-ai-provider", "major": 0 },
+  "protocol": {
+    "name": "tfo-ai-provider",
+    "major": 0
+  },
   "cases": [
-    { "id": "agent.reply-schema", "expected": "Structured {message, commands[]} reply parsed from plain text, fence or prose; only allowlisted document command kinds kept", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "agent.command-allowlist", "expected": "Settings/account/permission commands such as ai.setConfig are discarded; all user-editable semantic commands incl. undo/redo are allowed", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "agent.whole-document-context", "expected": "Prompt contains current document JSON, command reference and states provider/key/attribution settings are user-only", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "agent.endpoint-validation", "expected": "HTTPS only, loopback HTTP allowed for local Ollama; file/plain remote HTTP rejected", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "attribution.ai-pseudo-identity", "expected": "AI-attributed command records author ${username}_AI and attribution=ai without creating an account", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "attribution.user-default", "expected": "Default attribution records the authenticated account and attribution=user", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "attribution.invalid-rejected", "expected": "Unknown attribution value rejected with E_INVALID_MESSAGE", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "identity.username-rules", "expected": "Real usernames allow '-' and reject '_'; underscore reserved for system identity extensions such as username_AI", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "attribution.local-and-server-parity", "expected": "Host local gateway and server both pass AI attribution through to committed events", "evidence": "apps/host-gateway/test/gateway.test.ts" }
+    {
+      "id": "agent.reply-schema",
+      "expected": "Structured {message, commands[]} reply parsed from plain text, fence or prose; only allowlisted document command kinds kept",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "agent.command-allowlist",
+      "expected": "Settings/account/permission commands such as ai.setConfig are discarded; all user-editable semantic commands incl. undo/redo are allowed",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "agent.whole-document-context",
+      "expected": "Prompt contains current document JSON, command reference and states provider/key/attribution settings are user-only",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "agent.endpoint-validation",
+      "expected": "HTTPS only, loopback HTTP allowed for local Ollama; file/plain remote HTTP rejected",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "attribution.ai-pseudo-identity",
+      "expected": "AI-attributed command records author ${username}_AI and attribution=ai without creating an account",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "attribution.user-default",
+      "expected": "Default attribution records the authenticated account and attribution=user",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "attribution.invalid-rejected",
+      "expected": "Unknown attribution value rejected with E_INVALID_MESSAGE",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "identity.username-rules",
+      "expected": "Real usernames allow '-' and reject '_'; underscore reserved for system identity extensions such as username_AI",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "attribution.local-and-server-parity",
+      "expected": "Host local gateway and server both pass AI attribution through to committed events",
+      "evidence": "apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "agent.full-command-catalog",
+      "expected": "AI allowlist equals DOCUMENT_COMMAND_KINDS (33 commands) including table/page/calc/impress/pdf operations",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "ui.ai-sidebar-redesign",
+      "expected": "AI sidebar hero, status badges, settings segmented control, quick actions, insight list, message bubbles and composer use i18n keys",
+      "evidence": "packages/editor/src/AiSidebar.tsx"
+    },
+    {
+      "id": "ui.locale-switcher",
+      "expected": "Top bar and login expose 12-locale selector, persist tfo-locale and sync html lang/dir incl. RTL",
+      "evidence": "packages/editor/src/hooks.ts, packages/editor/src/OfficeApp.tsx"
+    }
   ]
 }

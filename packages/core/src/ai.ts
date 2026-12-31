@@ -5,7 +5,7 @@
  * endpoint, key, model or content-attribution switch.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import type { AiAttribution, DocData } from "./types.ts";
+import { DOCUMENT_COMMAND_KINDS, type AiAttribution, type DocData } from "./types.ts";
 
 export type AiAction = "rewrite" | "translate" | "summarize";
 export type AiProviderKind = "openai-compatible" | "ollama";
@@ -66,35 +66,39 @@ export interface AiAgentResponse {
 }
 
 /** Same complete document-mutating command set the user has through the View API UI. */
-export const AI_DOCUMENT_COMMAND_KINDS = [
-  "text.insert",
-  "text.delete",
-  "format.block",
-  "writer.addBlock",
-  "writer.deleteBlock",
-  "writer.insertBlock",
-  "calc.set",
-  "slide.update",
-  "impress.addSlide",
-  "impress.deleteSlide",
-  "impress.insertSlide",
-  "doc.setTitle",
-  "undo",
-  "redo"
-] as const;
+export const AI_DOCUMENT_COMMAND_KINDS = DOCUMENT_COMMAND_KINDS;
 
 export const AI_DOCUMENT_COMMAND_GUIDE = [
   "- text.insert {targetId, offset?, text}: insert into a Writer block or PDF page text.",
   "- text.delete {targetId, offset?, length}: delete text from a Writer block or PDF page text.",
-  "- format.block {targetId, blockType?: \"paragraph\"|\"heading\"|\"list\", level?: 1..6, bold?, italic?, underline?, strike?, align?: \"left\"|\"center\"|\"right\"|\"justify\", fontSize?: 8..96, fontFamily?, color?: \"#rrggbb\"}.",
-  "- writer.addBlock {id?, afterId?, blockType?: \"paragraph\"|\"heading\"|\"list\", text?, level?: 1..6}: add a Writer block; omit afterId to append.",
-  "- writer.insertBlock {index?, block: {id, type: \"paragraph\"|\"heading\"|\"list\", text, level?, ...formatting}}: insert a full Writer block at a zero-based index.",
+  "- format.block {targetId, blockType?: \"paragraph\"|\"heading\"|\"list\", level?: 1..6, bold?, italic?, underline?, strike?, superscript?, subscript?, listStyle?: \"bullet\"|\"number\", align?: \"left\"|\"center\"|\"right\"|\"justify\", fontSize?: 8..96, fontFamily?, color?: \"#rrggbb\", highlight?: \"#rrggbb\", indent?: 0..8, lineSpacing?: 1..3, spaceBefore?, spaceAfter?}. Use null to clear a field.",
+  "- writer.addBlock {id?, afterId?, blockType?: \"paragraph\"|\"heading\"|\"list\", text?, level?: 1..6, listStyle?}: add a Writer block; omit afterId to append.",
+  "- writer.insertBlock {index?, block: {id, type: \"paragraph\"|\"heading\"|\"list\"|\"table\", text?, level?, rows?, headerRow?, ...formatting}}: insert a full Writer block (table uses rows: string[][]) at a zero-based index.",
   "- writer.deleteBlock {targetId}: delete a Writer block (at least one block must remain).",
-  "- calc.set {row, col, value}: set a zero-based Calc cell; empty string clears it.",
-  "- slide.update {slideId, title?, body?, notes?}: update an Impress slide.",
-  "- impress.addSlide {id?, afterId?, title?, body?, notes?}: add an Impress slide; omit afterId to append.",
-  "- impress.insertSlide {index?, slide: {id, title, body, notes?}}: insert a full Impress slide at a zero-based index.",
+  "- writer.moveBlock {targetId, direction: \"up\"|\"down\"}: move a Writer block up or down.",
+  "- writer.insertTable {id?, afterId?, rows: string[][], headerRow?}: insert a Writer table block (1..100 rows, 1..30 columns).",
+  "- writer.setPageSetup {size?: \"a4\"|\"letter\", orientation?: \"portrait\"|\"landscape\", margin?: 5..40, header?, footer?}: update page setup.",
+  "- table.setCell {targetId, row, col, value}: edit a table cell in a Writer table block.",
+  "- table.addRow {targetId, index?, cells?: string[]}: insert a table row.",
+  "- table.deleteRow {targetId, row}: delete a table row (at least one row must remain).",
+  "- table.addColumn {targetId, index?, cells?: string[]}: insert a table column.",
+  "- table.deleteColumn {targetId, col}: delete a table column (at least one column must remain).",
+  "- calc.set {row, col, value}: set a zero-based Calc cell; values beginning with \"=\" are formulas; empty string clears it.",
+  "- calc.format {row, col, bold?, italic?, underline?, align?, color?, background?, fontSize?: 6..72, numberFormat?: \"general\"|\"number\"|\"currency\"|\"percent\"|\"date\"|\"text\"}: format a Calc cell; null clears a style field.",
+  "- calc.insertRows {index, count?: 1..100, cells?}: insert rows, shifting rows down.",
+  "- calc.deleteRows {index, count?: 1..100}: delete rows, shifting rows up.",
+  "- calc.insertCols {index, count?: 1..100, cells?}: insert columns, shifting columns right.",
+  "- calc.deleteCols {index, count?: 1..100}: delete columns, shifting columns left.",
+  "- slide.update {slideId, title?, body?, notes?, layout?: \"title\"|\"title-content\"|\"section\"|\"blank\"|\"\", background?: \"#rrggbb\"|\"\"}: update an Impress slide; empty layout/background clears them.",
+  "- impress.addSlide {id?, afterId?, title?, body?, notes?, layout?, background?}: add an Impress slide; omit afterId to append.",
+  "- impress.insertSlide {index?, slide: {id, title, body, notes?, layout?, background?}}: insert a full Impress slide at a zero-based index.",
   "- impress.deleteSlide {slideId}: delete an Impress slide (at least one slide must remain).",
+  "- impress.moveSlide {slideId, direction: \"up\"|\"down\"}: move a slide up or down.",
+  "- impress.duplicateSlide {slideId, id?}: duplicate a slide right after the original.",
+  "- pdf.addPage {id?, afterId?, text?}: add a PDF page; omit afterId to append.",
+  "- pdf.insertPage {index?, page: {id, text}}: insert a full PDF page at a zero-based index.",
+  "- pdf.deletePage {pageId}: delete a PDF page (at least one page must remain).",
+  "- pdf.movePage {pageId, direction: \"up\"|\"down\"}: move a PDF page up or down.",
   "- doc.setTitle {title}: change the document title.",
   "- undo {}: undo the current user's most recent transaction.",
   "- redo {}: redo the current user's most recently undone transaction."

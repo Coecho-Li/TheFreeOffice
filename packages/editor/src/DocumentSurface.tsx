@@ -4,8 +4,16 @@
  * paired with the hidden semantic mirror for assistive technology.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
-import type { DocData, Permission, TextAlign, WriterBlock } from "@tfo/core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  evaluateCellValue,
+  formatCellDisplay,
+  type CalcCellStyle,
+  type DocData,
+  type Permission,
+  type TextAlign,
+  type WriterBlock
+} from "@tfo/core";
 
 export interface SurfaceProps {
   doc: DocData;
@@ -17,10 +25,11 @@ export interface SurfaceProps {
   onSelect: (id: string) => void;
   replaceText: (targetId: string, next: string) => void;
   updateBlock: (targetId: string, patch: Record<string, unknown>) => void;
+  setTableCell: (targetId: string, row: number, col: number, value: string) => void;
   addBlockAfter: (afterId: string, blockType?: "paragraph" | "heading" | "list") => void;
   deleteBlock: (targetId: string) => void;
   setCell: (row: number, col: number, value: string, select?: boolean) => void;
-  updateSlide: (slideId: string, patch: { title?: string; body?: string; notes?: string }) => void;
+  updateSlide: (slideId: string, patch: { title?: string; body?: string; notes?: string; layout?: string | null; background?: string | null }) => void;
 }
 
 /* ---------------------------------- shared --------------------------------- */
@@ -82,11 +91,15 @@ function AutoTextarea({
 const PAGE_CONTENT_UNITS = 880;
 
 function blockUnits(b: WriterBlock): number {
+  if (b.type === "table") {
+    const rows = b.rows?.length ?? 1;
+    return rows * 34 + 24;
+  }
   const base = b.type === "heading" ? 44 - Math.min(b.level ?? 1, 3) * 4 : 30;
   const charsPerLine = b.fontSize && b.fontSize > 20 ? 42 : 72;
   const lines = Math.max(1, Math.ceil((b.text.length || 1) / charsPerLine));
-  const lineHeight = b.type === "heading" ? 1.32 : 1.55;
-  return lines * base * lineHeight + (b.type === "heading" ? 18 : 12);
+  const lineHeight = (b.type === "heading" ? 1.32 : 1.55) * (b.lineSpacing ?? 1);
+  return lines * base * lineHeight + (b.type === "heading" ? 18 : 12) + (b.spaceBefore ?? 0) + (b.spaceAfter ?? 0);
 }
 
 export function paginateWriter(doc: DocData): WriterBlock[][] {
@@ -120,24 +133,28 @@ const FONT_STACKS: Record<string, string> = {
 function WriterBlockView({
   block,
   index,
+  listNumber,
   selected,
   readonly,
   t,
   onSelect,
   replaceText,
   updateBlock,
+  setTableCell,
   addBlockAfter,
   deleteBlock,
   onEnterEmpty
 }: {
   block: WriterBlock;
   index: number;
+  listNumber: number;
   selected: boolean;
   readonly: boolean;
   t: SurfaceProps["t"];
   onSelect: (id: string) => void;
   replaceText: (id: string, next: string) => void;
   updateBlock: (id: string, patch: Record<string, unknown>) => void;
+  setTableCell: SurfaceProps["setTableCell"];
   addBlockAfter: (id: string, type?: "paragraph" | "heading" | "list") => void;
   deleteBlock: (id: string) => void;
   onEnterEmpty?: () => void;
@@ -150,18 +167,64 @@ function WriterBlockView({
     textDecoration: [block.underline ? "underline" : "", block.strike ? "line-through" : ""].filter(Boolean).join(" ") || "none",
     fontSize: `${block.fontSize ?? defaultSize}px`,
     fontFamily: block.fontFamily ? (FONT_STACKS[block.fontFamily] ?? block.fontFamily) : undefined,
-    color: block.color
+    color: block.color,
+    backgroundColor: block.highlight,
+    lineHeight: block.lineSpacing ?? undefined
   };
+  const blockStyle: CSSProperties = {
+    marginInlineStart: (block.indent ?? 0) * 22,
+    marginTop: block.spaceBefore ? `${block.spaceBefore}px` : undefined,
+    marginBottom: block.spaceAfter ? `${block.spaceAfter}px` : undefined
+  };
+  if (block.type === "table") {
+    const rows = block.rows ?? [];
+    return (
+      <div
+        className={`doc-block doc-block-table${selected ? " is-selected" : ""}`}
+        data-block-id={block.id}
+        style={blockStyle}
+        onClick={() => onSelect(block.id)}
+      >
+        <div className="doc-table-wrap">
+          <table className="doc-table">
+            <tbody>
+              {rows.map((row, r) => (
+                <tr key={r}>
+                  {row.map((cell, c) => {
+                    const CellTag = block.headerRow !== false && r === 0 ? "th" : "td";
+                    return (
+                      <CellTag key={c}>
+                        <input
+                          className="doc-table-cell"
+                          value={cell}
+                          readOnly={readonly}
+                          aria-label={`${t("insertTable")} ${r + 1}:${c + 1}`}
+                          onFocus={() => onSelect(block.id)}
+                          onChange={(e) => setTableCell(block.id, r, c, e.target.value)}
+                        />
+                      </CellTag>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
   const Tag = block.type === "heading" ? (`h${Math.min(Math.max(block.level ?? 1, 1), 3)}` as "h1") : "div";
+  const marker = block.type === "list" ? (block.listStyle === "number" ? `${listNumber}.` : "•") : "";
   return (
     <div
       className={`doc-block doc-block-${block.type}${selected ? " is-selected" : ""}`}
       data-block-id={block.id}
+      style={blockStyle}
       onClick={() => onSelect(block.id)}
     >
       {block.type === "list" && (
         <span className="doc-bullet" aria-hidden="true">
-          •
+          {marker}
         </span>
       )}
       <Tag className={`doc-block-tag doc-block-tag-${block.type}`}>
@@ -176,13 +239,16 @@ function WriterBlockView({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              addBlockAfter(block.id, "paragraph");
+              addBlockAfter(block.id, block.type === "list" ? "list" : "paragraph");
             } else if (e.key === "Backspace" && !e.nativeEvent.isComposing && block.text.length === 0) {
               e.preventDefault();
               onEnterEmpty ? onEnterEmpty() : deleteBlock(block.id);
             } else if (e.key === "Tab" && block.type === "list") {
               e.preventDefault();
-              updateBlock(block.id, { blockType: "paragraph" });
+              updateBlock(block.id, { indent: Math.min(8, (block.indent ?? 0) + 1) });
+            } else if (e.key === "Tab" && block.type !== "list") {
+              e.preventDefault();
+              updateBlock(block.id, { blockType: "list", listStyle: "bullet" });
             }
           }}
         />
@@ -197,28 +263,45 @@ function WriterSurface(props: SurfaceProps) {
   const pages = useMemo(() => paginateWriter(doc), [doc]);
   const dateLabel = useMemo(() => new Date().toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" }), [locale]);
   const blocks = doc.writer?.blocks ?? [];
+  const pageSetup = doc.writer?.page;
+  const margin = pageSetup?.margin ?? 20;
+  const pageStyle: CSSProperties = {
+    padding: `${Math.max(26, Math.min(64, margin * 2.4))}px ${Math.max(28, Math.min(78, margin * 3.3))}px ${Math.max(22, Math.min(48, margin * 1.8))}px`
+  };
   return (
     <div className="doc-pages" style={{ "--tfo-zoom": zoom } as CSSProperties}>
       {pages.map((pageBlocks, pageIndex) => (
-        <section key={pageIndex} className="doc-page writer-page" aria-label={`${t("page")} ${pageIndex + 1}`}>
+        <section
+          key={pageIndex}
+          className={`doc-page writer-page writer-page-${pageSetup?.orientation ?? "portrait"}`}
+          data-paper={pageSetup?.size ?? "a4"}
+          style={pageStyle}
+          aria-label={`${t("page")} ${pageIndex + 1}`}
+        >
           <div className="writer-page-meta">
-            <span>{doc.title}</span>
+            <span>{pageSetup?.header || doc.title}</span>
             <span>{dateLabel}</span>
           </div>
           <div className="writer-page-body">
             {pageBlocks.map((block) => {
               const gi = blocks.findIndex((b) => b.id === block.id);
+              let listNumber = 1;
+              if (block.type === "list" && block.listStyle === "number") {
+                for (let k = gi - 1; k >= 0 && blocks[k]?.type === "list" && blocks[k]?.listStyle === "number"; k--) listNumber++;
+              }
               return (
                 <WriterBlockView
                   key={block.id}
                   block={block}
                   index={gi}
+                  listNumber={listNumber}
                   selected={selectedId === block.id}
                   readonly={readonly}
                   t={t}
                   onSelect={props.onSelect}
                   replaceText={props.replaceText}
                   updateBlock={props.updateBlock}
+                  setTableCell={props.setTableCell}
                   addBlockAfter={props.addBlockAfter}
                   deleteBlock={props.deleteBlock}
                   onEnterEmpty={() => {
@@ -232,7 +315,7 @@ function WriterSurface(props: SurfaceProps) {
             })}
           </div>
           <div className="writer-page-meta writer-page-footer">
-            <span>{doc.title}</span>
+            <span>{pageSetup?.footer || doc.title}</span>
             <span>
               {t("page")} {pageIndex + 1} / {pages.length}
             </span>
@@ -255,6 +338,17 @@ export function colName(index: number): string {
   return out;
 }
 
+function calcTextStyle(style: CalcCellStyle | undefined): CSSProperties {
+  return {
+    fontWeight: style?.bold ? 700 : undefined,
+    fontStyle: style?.italic ? "italic" : undefined,
+    textDecoration: style?.underline ? "underline" : undefined,
+    textAlign: style?.align,
+    color: style?.color,
+    fontSize: style?.fontSize ? `${style.fontSize}px` : undefined
+  };
+}
+
 function CalcSurface(props: SurfaceProps) {
   const { doc, permission, locale, t, selectedId, onSelect, setCell } = props;
   const readonly = permission === "viewer";
@@ -266,6 +360,7 @@ function CalcSurface(props: SurfaceProps) {
     if (parts.length === 2 && parts.every(Number.isFinite)) return [parts[0]!, parts[1]!] as const;
     return [0, 0] as const;
   }, [selectedId]);
+  const [editing, setEditing] = useState<string | null>(null);
   const selKey = `${selR},${selC}`;
   const selValue = sheet.cells[selKey] ?? "";
   const formulaRef = useRef<HTMLInputElement | null>(null);
@@ -279,6 +374,7 @@ function CalcSurface(props: SurfaceProps) {
   const move = (r: number, c: number) => {
     const nr = Math.max(0, Math.min(rows - 1, r));
     const nc = Math.max(0, Math.min(cols - 1, c));
+    setEditing(null);
     onSelect(`${nr},${nc}`);
     requestAnimationFrame(() => {
       gridRef.current?.querySelector<HTMLInputElement>(`[data-cell="${nr},${nc}"]`)?.focus({ preventScroll: true });
@@ -286,10 +382,13 @@ function CalcSurface(props: SurfaceProps) {
   };
 
   const filled = Object.keys(sheet.cells).length;
-  const numericValues = Object.values(sheet.cells)
-    .map((v) => Number(v))
-    .filter((n) => Number.isFinite(n) && vNotEmpty(n));
-  const sum = numericValues.reduce((a, b) => a + b, 0);
+  let sum = 0;
+  for (const key of Object.keys(sheet.cells)) {
+    const [r, c] = key.split(",").map(Number);
+    if (r === undefined || c === undefined) continue;
+    const value = evaluateCellValue(sheet, r, c);
+    if (typeof value === "number" && Number.isFinite(value)) sum += value;
+  }
 
   return (
     <div className="calc-surface" data-testid="calc-surface">
@@ -319,7 +418,7 @@ function CalcSurface(props: SurfaceProps) {
           }}
         />
         <span className="calc-formula-hint" aria-hidden="true">
-          {t("ready")}
+          {formatCellDisplay(sheet, selR, selC, sheet.styles?.[selKey], locale) || t("ready")}
         </span>
       </div>
       <div className="calc-grid-wrap" ref={gridRef}>
@@ -343,23 +442,41 @@ function CalcSurface(props: SurfaceProps) {
                 {Array.from({ length: cols }, (_, c) => {
                   const key = `${r},${c}`;
                   const value = sheet.cells[key] ?? "";
+                  const style = sheet.styles?.[key];
+                  const display = formatCellDisplay(sheet, r, c, style, locale);
+                  const isSelected = key === selKey;
+                  const isEditing = editing === key && isSelected;
+                  const textStyle = calcTextStyle(style);
+                  const tdStyle: CSSProperties = { backgroundColor: style?.background && !isSelected ? style.background : undefined };
                   return (
-                    <td key={c} className={key === selKey ? "is-selected" : ""}>
+                    <td key={c} className={isSelected ? "is-selected" : ""} style={tdStyle}>
                       <input
                         data-cell={key}
-                        aria-label={`${colName(c)}${r + 1}`}
+                        aria-label={`${colName(c)}${r + 1}: ${display}`}
                         readOnly={readonly}
-                        value={value}
-                        onFocus={() => onSelect(key)}
+                        value={isSelected ? (isEditing ? value : display) : display}
+                        style={textStyle}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onFocus={() => {
+                          setEditing(key);
+                          onSelect(key);
+                        }}
+                        onBlur={() => {
+                          if (editing === key) setEditing(null);
+                        }}
                         onChange={(e) => setCell(r, c, e.target.value, true)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
                             move(r + 1, c);
-                          } else if (e.key === "ArrowDown" && (e.altKey || !e.currentTarget.selectionStart)) {
+                          } else if (e.key === "Tab") {
+                            e.preventDefault();
+                            move(r, c + (e.shiftKey ? -1 : 1));
+                          } else if (e.key === "ArrowDown" && e.altKey) {
                             e.preventDefault();
                             move(r + 1, c);
-                          } else if (e.key === "ArrowUp" && (e.altKey || !e.currentTarget.selectionStart)) {
+                          } else if (e.key === "ArrowUp" && e.altKey) {
                             e.preventDefault();
                             move(r - 1, c);
                           }
@@ -385,10 +502,6 @@ function CalcSurface(props: SurfaceProps) {
   );
 }
 
-function vNotEmpty(n: number): boolean {
-  return Number.isFinite(n);
-}
-
 /* --------------------------------- Impress --------------------------------- */
 
 function ImpressSurface(props: SurfaceProps) {
@@ -398,10 +511,18 @@ function ImpressSurface(props: SurfaceProps) {
   const slide = slides.find((s) => s.id === selectedId) ?? slides[0];
   if (!slide) return null;
   const slideIndex = slides.findIndex((s) => s.id === slide.id);
+  const slideStyle: CSSProperties = slide.background ? { background: slide.background } : {};
   return (
     <div className="impress-surface" data-testid="impress-surface">
       <div className="impress-stage">
-        <div className="slide-card" role="group" aria-label={`${t("slideOf", { page: slideIndex + 1, total: slides.length })}`}>
+        <div
+          className="slide-card"
+          data-slide-id={slide.id}
+          data-layout={slide.layout ?? "title-content"}
+          style={slideStyle}
+          role="group"
+          aria-label={`${t("slideOf", { page: slideIndex + 1, total: slides.length })}`}
+        >
           <div className="slide-accent" aria-hidden="true" />
           <AutoTextarea
             className="slide-title-input"
@@ -455,6 +576,7 @@ function PdfSurface(props: SurfaceProps) {
       {pages.map((page, i) => (
         <section
           key={page.id}
+          data-page-id={page.id}
           className={`doc-page pdf-page${selectedId === page.id ? " is-selected" : ""}`}
           aria-label={`${t("page")} ${i + 1}`}
           onClick={() => onSelect(page.id)}

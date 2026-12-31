@@ -324,3 +324,9 @@ export const IconFile = (p: IconProps) => (
     <path d="M14 3v4h4" />
   </Svg>
 );
+export const IconEdit = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 20h4l10-10-4-4L4 16z" />
+    <path d="M13.5 6.5l4 4M4 20l.5-4" />
+  </Svg>
+);

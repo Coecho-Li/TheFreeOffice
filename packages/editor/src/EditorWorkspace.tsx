@@ -8,12 +8,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   applyCommand,
+  autoSumFormula,
+  exportDocument,
   newId,
   plainText,
   type AiAttribution,
   type AiDocumentCommand,
+  type CalcCellStyle,
   type DocData,
   type DocKind,
+  type ExportFormat,
   type Permission,
   type Slide,
   type ViewApiClient,
@@ -37,6 +41,7 @@ import {
   IconCopy,
   IconCut,
   IconDownload,
+  IconEdit,
   IconEye,
   IconFile,
   IconFit,
@@ -49,16 +54,19 @@ import {
   IconMenu,
   IconMinus,
   IconMore,
+  IconNumberedList,
   IconPaste,
   IconPdf,
   IconPlus,
   IconPrint,
   IconRedo,
+  IconRefresh,
   IconSave,
   IconSearch,
   IconSlideAdd,
   IconSparkles,
   IconStrike,
+  IconTable,
   IconTrash,
   IconUnderline,
   IconUndo,
@@ -83,7 +91,7 @@ const TABS_BY_KIND: Record<DocKind, RibbonTab[]> = {
   writer: ["file", "home", "insert", "layout", "review", "view"],
   calc: ["file", "home", "insert", "review", "view"],
   impress: ["file", "home", "insert", "review", "view"],
-  pdf: ["file", "home", "review", "view"]
+  pdf: ["file", "home", "insert", "review", "view"]
 };
 
 const TAB_LABEL: Record<RibbonTab, string> = {
@@ -210,6 +218,36 @@ function RibbonGroup({ label, children }: { label: string; children: ReactNode }
   );
 }
 
+function RibbonColor({
+  label,
+  value,
+  onChange,
+  disabled,
+  clearable,
+  onClear
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  clearable?: boolean;
+  onClear?: () => void;
+}) {
+  return (
+    <span className="ribbon-color-wrap">
+      <label className="ribbon-color" title={label} aria-label={label}>
+        <span className="ribbon-color-swatch" style={{ background: value }} aria-hidden="true" />
+        <input type="color" value={value} disabled={disabled} aria-label={label} onChange={(e) => onChange(e.target.value)} />
+      </label>
+      {clearable && onClear && (
+        <button type="button" className="ribbon-color-clear" onClick={onClear} disabled={disabled} aria-label={`${label} · ${"✕"}`} title={label}>
+          ✕
+        </button>
+      )}
+    </span>
+  );
+}
+
 export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username }: EditorWorkspaceProps) {
   const [doc, setDoc] = useState<DocData | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -226,7 +264,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const [findIndex, setFindIndex] = useState(0);
+  const [presenting, setPresenting] = useState(false);
+  const [presentIndex, setPresentIndex] = useState(0);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
   const pendingSync = useRef<Set<string>>(new Set());
@@ -377,8 +419,149 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   );
 
   const updateSlide = useCallback(
-    (slideId: string, patch: { title?: string; body?: string; notes?: string }) => send("slide.update", { slideId, ...patch }),
+    (slideId: string, patch: { title?: string; body?: string; notes?: string; layout?: string | null; background?: string | null }) =>
+      send("slide.update", { slideId, ...patch }),
     [send]
+  );
+
+  const writerBlock: WriterBlock | undefined =
+    doc?.kind === "writer" ? doc.writer?.blocks.find((b) => b.id === selectedId) ?? doc.writer?.blocks[0] : undefined;
+  const selectedSlide: Slide | undefined =
+    doc?.kind === "impress" ? doc.impress?.slides.find((s) => s.id === selectedId) ?? doc.impress?.slides[0] : undefined;
+
+  const setTableCell = useCallback(
+    (targetId: string, row: number, col: number, value: string) => send("table.setCell", { targetId, row, col, value }),
+    [send]
+  );
+
+  const moveBlock = useCallback(
+    (direction: "up" | "down") => {
+      if (!writerBlock || readonly) return;
+      send("writer.moveBlock", { targetId: writerBlock.id, direction });
+    },
+    [readonly, send, writerBlock]
+  );
+
+  const duplicateBlock = useCallback(() => {
+    if (!doc || doc.kind !== "writer" || !writerBlock || readonly) return;
+    const blocks = doc.writer?.blocks ?? [];
+    const index = blocks.findIndex((b) => b.id === writerBlock.id);
+    const id = newId("b");
+    const clone: Record<string, unknown> = { ...writerBlock, id };
+    send("writer.insertBlock", { index: Math.max(0, index) + 1, block: clone });
+    setSelectedId(id);
+  }, [doc, readonly, send, writerBlock]);
+
+  const insertTable = useCallback(() => {
+    if (!doc || doc.kind !== "writer" || readonly) return;
+    const id = newId("b");
+    const afterId = writerBlock?.id ?? selectedId;
+    const rows = [
+      ["", "", ""],
+      ["", "", ""],
+      ["", "", ""]
+    ];
+    send("writer.insertTable", { id, afterId, rows, headerRow: true });
+    setSelectedId(id);
+  }, [doc, readonly, selectedId, send, writerBlock]);
+
+  const setPageSetup = useCallback(
+    (patch: { size?: "a4" | "letter"; orientation?: "portrait" | "landscape"; margin?: number; header?: string; footer?: string }) => {
+      send("writer.setPageSetup", patch);
+    },
+    [send]
+  );
+
+  const tableOp = useCallback(
+    (kind: "table.addRow" | "table.deleteRow" | "table.addColumn" | "table.deleteColumn") => {
+      if (!writerBlock || writerBlock.type !== "table" || readonly) return;
+      const rows = writerBlock.rows ?? [];
+      const width = rows[0]?.length ?? 0;
+      if (kind === "table.addRow") send(kind, { targetId: writerBlock.id, index: rows.length });
+      else if (kind === "table.deleteRow") {
+        if (rows.length <= 1) return;
+        send(kind, { targetId: writerBlock.id, row: rows.length - 1 });
+      } else if (kind === "table.addColumn") send(kind, { targetId: writerBlock.id, index: width });
+      else {
+        if (width <= 1) return;
+        send(kind, { targetId: writerBlock.id, col: width - 1 });
+      }
+    },
+    [readonly, send, writerBlock]
+  );
+
+  const formatCalc = useCallback(
+    (patch: Record<string, unknown>) => {
+      if (!doc || doc.kind !== "calc" || readonly) return;
+      const [r, c] = selectedId.split(",").map(Number);
+      send("calc.format", { row: r ?? 0, col: c ?? 0, ...patch });
+    },
+    [doc, readonly, selectedId, send]
+  );
+
+  const calcStructureOp = useCallback(
+    (kind: "calc.insertRows" | "calc.deleteRows" | "calc.insertCols" | "calc.deleteCols") => {
+      if (!doc || doc.kind !== "calc" || readonly) return;
+      const [r, c] = selectedId.split(",").map(Number);
+      if (kind.endsWith("Rows")) send(kind, { index: r ?? 0, count: 1 });
+      else send(kind, { index: c ?? 0, count: 1 });
+    },
+    [doc, readonly, selectedId, send]
+  );
+
+  const doAutoSum = useCallback(() => {
+    if (!doc || doc.kind !== "calc" || readonly) return;
+    const [r, c] = selectedId.split(",").map(Number);
+    const formula = autoSumFormula(doc.calc!.sheet, r ?? 0, c ?? 0);
+    setCell(r ?? 0, c ?? 0, formula, false);
+  }, [doc, readonly, selectedId, setCell]);
+
+  const duplicateSlide = useCallback(() => {
+    if (!doc || doc.kind !== "impress" || !selectedSlide || readonly) return;
+    const id = newId("s");
+    send("impress.duplicateSlide", { slideId: selectedSlide.id, id });
+    setSelectedId(id);
+  }, [doc, readonly, selectedSlide, send]);
+
+  const moveSlide = useCallback(
+    (direction: "up" | "down") => {
+      if (!doc || doc.kind !== "impress" || !selectedSlide || readonly) return;
+      send("impress.moveSlide", { slideId: selectedSlide.id, direction });
+    },
+    [doc, readonly, selectedSlide, send]
+  );
+
+  const addPdfPage = useCallback(() => {
+    if (!doc || doc.kind !== "pdf" || readonly) return;
+    const pages = doc.pdf?.pages ?? [];
+    const id = newId("p");
+    const afterId = pages.some((p) => p.id === selectedId) ? selectedId : pages.at(-1)?.id;
+    send("pdf.addPage", { id, afterId, text: "" });
+    setSelectedId(id);
+  }, [doc, readonly, selectedId, send]);
+
+  const deletePdfPage = useCallback(
+    (pageId: string) => {
+      if (!doc || doc.kind !== "pdf" || readonly) return;
+      const pages = doc.pdf?.pages ?? [];
+      if (pages.length <= 1) return;
+      const index = pages.findIndex((p) => p.id === pageId);
+      if (index < 0) return;
+      const neighbor = pages[index + 1] ?? pages[index - 1];
+      send("pdf.deletePage", { pageId });
+      if (neighbor) setSelectedId(neighbor.id);
+    },
+    [doc, readonly, send]
+  );
+
+  const movePdfPage = useCallback(
+    (direction: "up" | "down") => {
+      if (!doc || doc.kind !== "pdf" || readonly) return;
+      const pages = doc.pdf?.pages ?? [];
+      if (!pages.some((p) => p.id === selectedId)) return;
+      send("pdf.movePage", { pageId: selectedId, direction });
+    },
+    [doc, readonly, selectedId, send]
   );
 
   const addSlide = useCallback(
@@ -464,10 +647,6 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     return "";
   }, [doc, selectedId]);
 
-  const writerBlock: WriterBlock | undefined =
-    doc?.kind === "writer" ? doc.writer?.blocks.find((b) => b.id === selectedId) ?? doc.writer?.blocks[0] : undefined;
-  const selectedSlide: Slide | undefined =
-    doc?.kind === "impress" ? doc.impress?.slides.find((s) => s.id === selectedId) ?? doc.impress?.slides[0] : undefined;
   const writerPages = useMemo(() => (doc?.kind === "writer" ? paginateWriter(doc) : []), [doc]);
 
   const totalWords = useMemo(() => countWords(docPlainText(doc), locale), [doc, locale]);
@@ -513,27 +692,41 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     }
   };
 
-  const exportTxt = () => {
+  const exportAs = (format: ExportFormat) => {
     if (!doc) return;
-    const blob = new Blob([plainText(doc)], { type: "text/plain;charset=utf-8" });
+    const exported = exportDocument(doc, format, locale);
+    const blob = new Blob([exported.content], { type: exported.mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${(doc.title || "document").replace(/[\\/:*?"<>|]/g, "_")}.txt`;
+    a.download = exported.filename;
     a.click();
     URL.revokeObjectURL(url);
     setFileMenuOpen(false);
     showToast(t("exportDone"));
   };
 
+  const exportTxt = () => exportAs("txt");
+
   /* ------------------------------- find ----------------------------------- */
 
   const findMatches = useMemo(() => {
     if (!doc || !findQuery.trim()) return [] as string[];
     const q = findQuery.trim().toLowerCase();
-    if (doc.kind === "writer") return (doc.writer?.blocks ?? []).filter((b) => b.text.toLowerCase().includes(q)).map((b) => b.id);
+    if (doc.kind === "writer") {
+      return (doc.writer?.blocks ?? [])
+        .filter((b) => {
+          if (b.type === "table") return (b.rows ?? []).some((row) => row.some((cell) => cell.toLowerCase().includes(q)));
+          return b.text.toLowerCase().includes(q);
+        })
+        .map((b) => b.id);
+    }
     if (doc.kind === "pdf") return (doc.pdf?.pages ?? []).filter((p) => p.text.toLowerCase().includes(q)).map((p) => p.id);
-    if (doc.kind === "impress") return (doc.impress?.slides ?? []).filter((s) => `${s.title}\n${s.body}`.toLowerCase().includes(q)).map((s) => s.id);
+    if (doc.kind === "impress") {
+      return (doc.impress?.slides ?? [])
+        .filter((s) => `${s.title}\n${s.body}\n${s.notes ?? ""}`.toLowerCase().includes(q))
+        .map((s) => s.id);
+    }
     const cells = doc.calc?.sheet.cells ?? {};
     return Object.entries(cells)
       .filter(([, v]) => v.toLowerCase().includes(q))
@@ -573,6 +766,175 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     });
   };
 
+  const replaceOccurrences = (text: string, needle: string, replacement: string): { text: string; count: number } => {
+    if (!needle) return { text, count: 0 };
+    const lower = text.toLowerCase();
+    const lowerNeedle = needle.toLowerCase();
+    let out = "";
+    let cursor = 0;
+    let count = 0;
+    let found = lower.indexOf(lowerNeedle, cursor);
+    while (found >= 0) {
+      out += text.slice(cursor, found) + replacement;
+      cursor = found + needle.length;
+      count++;
+      found = lower.indexOf(lowerNeedle, cursor);
+    }
+    if (count === 0) return { text, count: 0 };
+    return { text: out + text.slice(cursor), count };
+  };
+
+  const doReplace = (all: boolean) => {
+    if (!doc || readonly) return;
+    const needle = findQuery.trim();
+    if (!needle) return;
+    const replacement = replaceQuery;
+    const targetId = all ? "" : findMatches[findIndex] ?? "";
+    if (!all && !targetId) return;
+    let working = doc;
+    const queued: { kind: string; payload: Record<string, unknown> }[] = [];
+    let replaced = 0;
+    const emit = (kind: string, payload: Record<string, unknown>) => {
+      working = applyCommand(working, kind, payload).doc;
+      queued.push({ kind, payload });
+    };
+    const emitText = (id: string, nextText: string) => {
+      const prev = blockText(working, id);
+      if (prev === nextText) return;
+      let start = 0;
+      while (start < prev.length && start < nextText.length && prev[start] === nextText[start]) start++;
+      let prevEnd = prev.length;
+      let nextEnd = nextText.length;
+      while (prevEnd > start && nextEnd > start && prev[prevEnd - 1] === nextText[nextEnd - 1]) {
+        prevEnd--;
+        nextEnd--;
+      }
+      const removed = prevEnd - start;
+      const inserted = nextText.slice(start, nextEnd);
+      if (removed > 0) emit("text.delete", { targetId: id, offset: start, length: removed });
+      if (inserted) emit("text.insert", { targetId: id, offset: start, text: inserted });
+    };
+
+    if (doc.kind === "writer") {
+      for (const block of doc.writer?.blocks ?? []) {
+        if (!all && block.id !== targetId) continue;
+        if (block.type === "table") {
+          const rows = block.rows ?? [];
+          let done = false;
+          for (let r = 0; r < rows.length && !done; r++) {
+            const row = rows[r]!;
+            for (let c = 0; c < row.length && !done; c++) {
+              const cell = row[c] ?? "";
+              if (!cell.toLowerCase().includes(needle.toLowerCase())) continue;
+              if (all) {
+                const res = replaceOccurrences(cell, needle, replacement);
+                if (res.count > 0) {
+                  emit("table.setCell", { targetId: block.id, row: r, col: c, value: res.text });
+                  replaced += res.count;
+                }
+              } else {
+                const pos = cell.toLowerCase().indexOf(needle.toLowerCase());
+                const nextCell = cell.slice(0, pos) + replacement + cell.slice(pos + needle.length);
+                emit("table.setCell", { targetId: block.id, row: r, col: c, value: nextCell });
+                replaced += 1;
+                done = true;
+              }
+            }
+          }
+        } else if (block.text.toLowerCase().includes(needle.toLowerCase())) {
+          if (all) {
+            const res = replaceOccurrences(block.text, needle, replacement);
+            if (res.count > 0) {
+              emitText(block.id, res.text);
+              replaced += res.count;
+            }
+          } else {
+            const pos = block.text.toLowerCase().indexOf(needle.toLowerCase());
+            const nextText = block.text.slice(0, pos) + replacement + block.text.slice(pos + needle.length);
+            emitText(block.id, nextText);
+            replaced += 1;
+            break;
+          }
+        }
+      }
+    } else if (doc.kind === "pdf") {
+      for (const page of doc.pdf?.pages ?? []) {
+        if (!all && page.id !== targetId) continue;
+        if (!page.text.toLowerCase().includes(needle.toLowerCase())) continue;
+        if (all) {
+          const res = replaceOccurrences(page.text, needle, replacement);
+          if (res.count > 0) {
+            emitText(page.id, res.text);
+            replaced += res.count;
+          }
+        } else {
+          const pos = page.text.toLowerCase().indexOf(needle.toLowerCase());
+          emitText(page.id, page.text.slice(0, pos) + replacement + page.text.slice(pos + needle.length));
+          replaced += 1;
+          break;
+        }
+      }
+    } else if (doc.kind === "calc") {
+      for (const [key, raw] of Object.entries(doc.calc?.sheet.cells ?? {})) {
+        if (!all && key !== targetId) continue;
+        if (!raw.toLowerCase().includes(needle.toLowerCase())) continue;
+        const [r, c] = key.split(",").map(Number);
+        if (r === undefined || c === undefined) continue;
+        if (all) {
+          const res = replaceOccurrences(raw, needle, replacement);
+          if (res.count > 0) {
+            emit("calc.set", { row: r, col: c, value: res.text });
+            replaced += res.count;
+          }
+        } else {
+          const pos = raw.toLowerCase().indexOf(needle.toLowerCase());
+          emit("calc.set", { row: r, col: c, value: raw.slice(0, pos) + replacement + raw.slice(pos + needle.length) });
+          replaced += 1;
+          break;
+        }
+      }
+    } else if (doc.kind === "impress") {
+      for (const slide of doc.impress?.slides ?? []) {
+        if (!all && slide.id !== targetId) continue;
+        const next = { title: slide.title, body: slide.body, notes: slide.notes ?? "" };
+        let slideCount = 0;
+        let done = false;
+        for (const field of ["title", "body", "notes"] as const) {
+          if (done) break;
+          const value = next[field];
+          if (!value.toLowerCase().includes(needle.toLowerCase())) continue;
+          if (all) {
+            const res = replaceOccurrences(value, needle, replacement);
+            if (res.count > 0) {
+              next[field] = res.text;
+              slideCount += res.count;
+              replaced += res.count;
+            }
+          } else {
+            const pos = value.toLowerCase().indexOf(needle.toLowerCase());
+            next[field] = value.slice(0, pos) + replacement + value.slice(pos + needle.length);
+            slideCount += 1;
+            replaced += 1;
+            done = true;
+          }
+        }
+        if (slideCount > 0) emit("slide.update", { slideId: slide.id, ...next });
+      }
+    }
+    if (replaced > 0) {
+      setDoc(working);
+      for (const cmd of queued) {
+        try {
+          client.sendCommand(cmd.kind, cmd.payload);
+        } catch (err) {
+          console.error("replace command send failed", err);
+        }
+      }
+    }
+    setFindIndex(0);
+    showToast(t("replaceDone", { count: replaced }));
+  };
+
   /* --------------------------- zoom & view -------------------------------- */
 
   const setZoomClamped = (next: number) => setZoom(Math.max(0.5, Math.min(2, Math.round(next * 10) / 10)));
@@ -596,8 +958,15 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       for (const raw of commands) {
         const kind = raw.kind;
         const payload: Record<string, unknown> = { ...raw.payload };
-        if (kind === "writer.addBlock" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("b");
-        if (kind === "impress.addSlide" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("s");
+        if ((kind === "writer.addBlock" || kind === "writer.insertTable") && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("b");
+        if ((kind === "impress.addSlide" || kind === "impress.duplicateSlide") && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("s");
+        if (kind === "pdf.addPage" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("p");
+        if (kind === "pdf.insertPage") {
+          const page: Record<string, unknown> =
+            payload.page && typeof payload.page === "object" && !Array.isArray(payload.page) ? { ...(payload.page as Record<string, unknown>) } : {};
+          if (typeof page.id !== "string" || !page.id) page.id = newId("p");
+          payload.page = page;
+        }
         if (kind === "writer.insertBlock") {
           const block: Record<string, unknown> =
             payload.block && typeof payload.block === "object" && !Array.isArray(payload.block) ? { ...(payload.block as Record<string, unknown>) } : {};
@@ -656,17 +1025,51 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       { id: "export", label: t("exportTxt"), icon: <IconDownload size={16} />, run: exportTxt },
       { id: "print", label: t("print"), icon: <IconPrint size={16} />, run: () => window.print() }
     ];
+    list.push({ id: "export-md", label: t("exportMarkdown"), icon: <IconDownload size={16} />, run: () => exportAs("md") });
+    list.push({ id: "export-html", label: t("exportHtml"), icon: <IconDownload size={16} />, run: () => exportAs("html") });
+    list.push({ id: "export-csv", label: t("exportCsv"), icon: <IconDownload size={16} />, run: () => exportAs("csv") });
     if (doc.kind === "writer") {
       list.push({ id: "add-para", label: t("addParagraph"), icon: <IconFile size={16} />, run: () => addBlockAfter(writerBlock?.id ?? selectedId, "paragraph") });
       list.push({ id: "add-heading", label: t("addHeading"), icon: <IconBold size={16} />, run: () => addBlockAfter(writerBlock?.id ?? selectedId, "heading") });
+      list.push({ id: "add-table", label: t("insertTable"), icon: <IconTable size={16} />, run: insertTable });
+      list.push({ id: "move-up", label: t("moveUp"), icon: <IconRedo size={16} />, run: () => moveBlock("up") });
+      list.push({ id: "move-down", label: t("moveDown"), icon: <IconUndo size={16} />, run: () => moveBlock("down") });
+      list.push({ id: "duplicate-block", label: t("duplicate"), icon: <IconCopy size={16} />, run: duplicateBlock });
+    }
+    if (doc.kind === "calc") {
+      list.push({ id: "autosum", label: t("autoSum"), icon: <IconCalc size={16} />, run: doAutoSum });
+      list.push({ id: "insert-rows", label: t("insertRows"), icon: <IconPlus size={16} />, run: () => calcStructureOp("calc.insertRows") });
+      list.push({ id: "delete-rows", label: t("deleteRows"), icon: <IconTrash size={16} />, run: () => calcStructureOp("calc.deleteRows") });
+      list.push({ id: "insert-cols", label: t("insertCols"), icon: <IconPlus size={16} />, run: () => calcStructureOp("calc.insertCols") });
+      list.push({ id: "delete-cols", label: t("deleteCols"), icon: <IconTrash size={16} />, run: () => calcStructureOp("calc.deleteCols") });
     }
     if (doc.kind === "impress") {
       list.push({ id: "add-slide", label: t("addSlide"), icon: <IconSlideAdd size={16} />, run: () => addSlide() });
+      list.push({ id: "dup-slide", label: t("duplicateSlide"), icon: <IconCopy size={16} />, run: duplicateSlide });
       list.push({ id: "del-slide", label: t("deleteSlide"), icon: <IconTrash size={16} />, run: () => deleteSlide(selectedSlide?.id ?? selectedId) });
+      list.push({ id: "move-slide-up", label: t("moveSlideUp"), icon: <IconUndo size={16} />, run: () => moveSlide("up") });
+      list.push({ id: "move-slide-down", label: t("moveSlideDown"), icon: <IconRedo size={16} />, run: () => moveSlide("down") });
+      list.push({
+        id: "present",
+        label: presenting ? t("exitPresent") : t("present"),
+        icon: <IconImpress size={16} />,
+        run: () => {
+          const slides = doc.impress?.slides ?? [];
+          const idx = slides.findIndex((sl) => sl.id === selectedId);
+          setPresentIndex(idx >= 0 ? idx : 0);
+          setPresenting((v) => !v);
+        }
+      });
+    }
+    if (doc.kind === "pdf") {
+      list.push({ id: "add-page", label: t("addPage"), icon: <IconPlus size={16} />, run: addPdfPage });
+      list.push({ id: "del-page", label: t("deletePage"), icon: <IconTrash size={16} />, run: () => deletePdfPage(selectedId) });
+      list.push({ id: "move-page-up", label: t("movePageUp"), icon: <IconUndo size={16} />, run: () => movePdfPage("up") });
+      list.push({ id: "move-page-down", label: t("movePageDown"), icon: <IconRedo size={16} />, run: () => movePdfPage("down") });
     }
     if (onClose) list.push({ id: "close", label: t("closeDocument"), icon: <IconClose size={16} />, run: onClose });
     return list;
-  }, [aiOpen, doc, doRedo, doSave, doUndo, onClose, selectedId, selectedSlide, t, writerBlock]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [aiOpen, doc, doRedo, doSave, doUndo, onClose, presenting, selectedId, selectedSlide, t, writerBlock]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredCommands = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
@@ -686,6 +1089,25 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      if (presenting) {
+        const total = doc?.impress?.slides.length ?? 0;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setPresenting(false);
+        } else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+          e.preventDefault();
+          setPresentIndex((i) => (total > 0 ? Math.min(total - 1, i + 1) : 0));
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          setPresentIndex((i) => Math.max(0, i - 1));
+        }
+        return;
+      }
+      if (mod && key === "p") {
+        e.preventDefault();
+        window.print();
+        return;
+      }
       if (mod && key === "k") {
         e.preventDefault();
         setPaletteOpen(true);
@@ -725,6 +1147,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         setFileMenuOpen(false);
         setPaletteOpen(false);
         setFindOpen(false);
+        setReplaceOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -744,8 +1167,23 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   const tabs = TABS_BY_KIND[doc.kind];
   const headerSelected = doc.kind === "writer" ? writerBlock : undefined;
+  const tableBlock = headerSelected?.type === "table" ? headerSelected : undefined;
   const selectedAlign = headerSelected?.align ?? "left";
   const defaultFontSize = headerSelected?.type === "heading" ? ((headerSelected.level ?? 1) === 1 ? 30 : (headerSelected.level ?? 1) === 2 ? 24 : 19) : 16;
+  const writerPage = doc.writer?.page ?? { size: "a4" as const, orientation: "portrait" as const, margin: 20, header: "", footer: "" };
+  const calcSheet = doc.calc?.sheet;
+  const calcParts = selectedId.split(",").map(Number);
+  const calcSelRow = Number.isFinite(calcParts[0]) ? calcParts[0]! : 0;
+  const calcSelCol = Number.isFinite(calcParts[1]) ? calcParts[1]! : 0;
+  const calcSelStyle: CalcCellStyle = calcSheet?.styles?.[`${calcSelRow},${calcSelCol}`] ?? {};
+  const pdfPages = doc.pdf?.pages ?? [];
+  const selectedPdfPage = pdfPages.find((p) => p.id === selectedId) ?? pdfPages[0];
+  const enterPresentation = () => {
+    const slides = doc.impress?.slides ?? [];
+    const idx = slides.findIndex((sl) => sl.id === selectedId);
+    setPresentIndex(idx >= 0 ? idx : 0);
+    setPresenting(true);
+  };
 
   const selectBlock = (id: string) => {
     setSelectedId(id);
@@ -754,7 +1192,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     });
   };
 
-  const toggleWriterStyle = (key: "bold" | "italic" | "underline" | "strike") => {
+  const toggleWriterStyle = (key: "bold" | "italic" | "underline" | "strike" | "superscript" | "subscript") => {
     if (!headerSelected) return;
     updateBlock(headerSelected.id, { [key]: !headerSelected[key] });
   };
@@ -762,7 +1200,30 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const setBlockStyle = (value: string) => {
     if (!headerSelected) return;
     if (value.startsWith("heading")) updateBlock(headerSelected.id, { blockType: "heading", level: Number(value.slice(7)) || 1 });
+    else if (value === "numbered-list") updateBlock(headerSelected.id, { blockType: "list", listStyle: "number" });
+    else if (value === "bullet-list") updateBlock(headerSelected.id, { blockType: "list", listStyle: "bullet" });
     else updateBlock(headerSelected.id, { blockType: value });
+  };
+
+  const clearFormatting = () => {
+    if (!headerSelected || tableBlock) return;
+    updateBlock(headerSelected.id, {
+      bold: null,
+      italic: null,
+      underline: null,
+      strike: null,
+      superscript: null,
+      subscript: null,
+      align: null,
+      fontSize: null,
+      fontFamily: null,
+      color: null,
+      highlight: null,
+      indent: null,
+      lineSpacing: null,
+      spaceBefore: null,
+      spaceAfter: null
+    });
   };
 
   const clearCell = () => {
@@ -773,6 +1234,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   const renderHomeRibbon = () => {
     if (doc.kind === "writer") {
+      const canFormat = Boolean(headerSelected && !tableBlock);
       return (
         <>
           <RibbonGroup label={t("clipboard")}>
@@ -788,7 +1250,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <select
                   className="ribbon-select ribbon-select-font"
                   aria-label={t("fontFamily")}
-                  disabled={readonly || !headerSelected}
+                  disabled={readonly || !canFormat}
                   value={headerSelected?.fontFamily ?? "Inter"}
                   onChange={(e) => headerSelected && updateBlock(headerSelected.id, { fontFamily: e.target.value })}
                 >
@@ -801,7 +1263,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <select
                   className="ribbon-select ribbon-select-size"
                   aria-label={t("fontSize")}
-                  disabled={readonly || !headerSelected}
+                  disabled={readonly || !canFormat}
                   value={String(headerSelected?.fontSize ?? defaultFontSize)}
                   onChange={(e) => headerSelected && updateBlock(headerSelected.id, { fontSize: Number(e.target.value) })}
                 >
@@ -813,29 +1275,97 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 </select>
               </div>
               <div className="ribbon-row">
-                {ribbonTool({ icon: <IconBold size={17} />, label: t("bold"), onClick: () => toggleWriterStyle("bold"), active: Boolean(headerSelected?.bold), disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconItalic size={17} />, label: t("italic"), onClick: () => toggleWriterStyle("italic"), active: Boolean(headerSelected?.italic), disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconUnderline size={17} />, label: t("underline"), onClick: () => toggleWriterStyle("underline"), active: Boolean(headerSelected?.underline), disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconStrike size={17} />, label: t("strikethrough"), onClick: () => toggleWriterStyle("strike"), active: Boolean(headerSelected?.strike), disabled: readonly || !headerSelected })}
+                {ribbonTool({ icon: <IconBold size={17} />, label: t("bold"), onClick: () => toggleWriterStyle("bold"), active: Boolean(headerSelected?.bold), disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconItalic size={17} />, label: t("italic"), onClick: () => toggleWriterStyle("italic"), active: Boolean(headerSelected?.italic), disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconUnderline size={17} />, label: t("underline"), onClick: () => toggleWriterStyle("underline"), active: Boolean(headerSelected?.underline), disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconStrike size={17} />, label: t("strikethrough"), onClick: () => toggleWriterStyle("strike"), active: Boolean(headerSelected?.strike), disabled: readonly || !canFormat })}
+                {ribbonTool({
+                  icon: <span className="ribbon-glyph">x²</span>,
+                  label: t("superscript"),
+                  onClick: () => toggleWriterStyle("superscript"),
+                  active: Boolean(headerSelected?.superscript),
+                  disabled: readonly || !canFormat
+                })}
+                {ribbonTool({
+                  icon: <span className="ribbon-glyph">x₂</span>,
+                  label: t("subscript"),
+                  onClick: () => toggleWriterStyle("subscript"),
+                  active: Boolean(headerSelected?.subscript),
+                  disabled: readonly || !canFormat
+                })}
+                <RibbonColor
+                  label={t("textColor")}
+                  value={headerSelected?.color ?? "#111827"}
+                  disabled={readonly || !canFormat}
+                  onChange={(value) => headerSelected && updateBlock(headerSelected.id, { color: value })}
+                />
+                <RibbonColor
+                  label={t("highlight")}
+                  value={headerSelected?.highlight ?? "#fff59d"}
+                  disabled={readonly || !canFormat}
+                  clearable
+                  onClear={() => headerSelected && updateBlock(headerSelected.id, { highlight: null })}
+                  onChange={(value) => headerSelected && updateBlock(headerSelected.id, { highlight: value })}
+                />
+                {ribbonTool({ icon: <IconRefresh size={16} />, label: t("clearFormatting"), onClick: clearFormatting, disabled: readonly || !canFormat })}
               </div>
             </div>
           </RibbonGroup>
           <RibbonGroup label={t("paragraphGroup")}>
             <div className="ribbon-stack">
               <div className="ribbon-row">
-                {ribbonTool({ icon: <IconAlignLeft size={17} />, label: t("alignLeft"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "left" }), active: selectedAlign === "left", disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconAlignCenter size={17} />, label: t("alignCenter"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "center" }), active: selectedAlign === "center", disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconAlignRight size={17} />, label: t("alignRight"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "right" }), active: selectedAlign === "right", disabled: readonly || !headerSelected })}
-                {ribbonTool({ icon: <IconAlignJustify size={17} />, label: t("alignJustify"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "justify" }), active: selectedAlign === "justify", disabled: readonly || !headerSelected })}
+                {ribbonTool({ icon: <IconAlignLeft size={17} />, label: t("alignLeft"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "left" }), active: selectedAlign === "left", disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconAlignCenter size={17} />, label: t("alignCenter"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "center" }), active: selectedAlign === "center", disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconAlignRight size={17} />, label: t("alignRight"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "right" }), active: selectedAlign === "right", disabled: readonly || !canFormat })}
+                {ribbonTool({ icon: <IconAlignJustify size={17} />, label: t("alignJustify"), onClick: () => headerSelected && updateBlock(headerSelected.id, { align: "justify" }), active: selectedAlign === "justify", disabled: readonly || !canFormat })}
               </div>
               <div className="ribbon-row">
                 {ribbonTool({
                   icon: <IconList size={17} />,
                   label: t("bulletList"),
-                  onClick: () => headerSelected && updateBlock(headerSelected.id, { blockType: headerSelected.type === "list" ? "paragraph" : "list" }),
-                  active: headerSelected?.type === "list",
-                  disabled: readonly || !headerSelected
+                  onClick: () => headerSelected && updateBlock(headerSelected.id, { blockType: headerSelected.type === "list" && headerSelected.listStyle !== "number" ? "paragraph" : "list", listStyle: "bullet" }),
+                  active: headerSelected?.type === "list" && headerSelected.listStyle !== "number",
+                  disabled: readonly || !canFormat
                 })}
+                {ribbonTool({
+                  icon: <IconNumberedList size={17} />,
+                  label: t("numberedList"),
+                  onClick: () => headerSelected && updateBlock(headerSelected.id, { blockType: headerSelected.type === "list" && headerSelected.listStyle === "number" ? "paragraph" : "list", listStyle: "number" }),
+                  active: headerSelected?.type === "list" && headerSelected.listStyle === "number",
+                  disabled: readonly || !canFormat
+                })}
+                {ribbonTool({
+                  icon: <span className="ribbon-glyph">⇤</span>,
+                  label: t("indentDecrease"),
+                  onClick: () => headerSelected && updateBlock(headerSelected.id, { indent: Math.max(0, (headerSelected.indent ?? 0) - 1) }),
+                  disabled: readonly || !canFormat || (headerSelected?.indent ?? 0) <= 0
+                })}
+                {ribbonTool({
+                  icon: <span className="ribbon-glyph">⇥</span>,
+                  label: t("indentIncrease"),
+                  onClick: () => headerSelected && updateBlock(headerSelected.id, { indent: Math.min(8, (headerSelected.indent ?? 0) + 1) }),
+                  disabled: readonly || !canFormat || (headerSelected?.indent ?? 0) >= 8
+                })}
+                <select
+                  className="ribbon-select ribbon-select-compact"
+                  aria-label={t("lineSpacing")}
+                  title={t("lineSpacing")}
+                  disabled={readonly || !canFormat}
+                  value={String(headerSelected?.lineSpacing ?? 1)}
+                  onChange={(e) => headerSelected && updateBlock(headerSelected.id, { lineSpacing: Number(e.target.value) })}
+                >
+                  {[1, 1.15, 1.5, 2].map((v) => (
+                    <option key={v} value={String(v)}>
+                      {t("lineSpacing")} {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="ribbon-row">
+                {ribbonTool({ icon: <IconUndo size={16} />, label: t("moveUp"), onClick: () => moveBlock("up"), disabled: readonly || !headerSelected })}
+                {ribbonTool({ icon: <IconRedo size={16} />, label: t("moveDown"), onClick: () => moveBlock("down"), disabled: readonly || !headerSelected })}
+                {ribbonTool({ icon: <IconCopy size={16} />, label: t("duplicate"), onClick: duplicateBlock, disabled: readonly || !headerSelected })}
+                {ribbonTool({ icon: <IconTrash size={16} />, label: t("deleteBlock"), onClick: () => headerSelected && deleteBlock(headerSelected.id), disabled: readonly || !headerSelected || (doc.writer?.blocks.length ?? 0) <= 1 })}
                 <span className="ribbon-row-hint">{t("selectedBlock")}</span>
               </div>
             </div>
@@ -845,23 +1375,43 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               <select
                 className="ribbon-select ribbon-select-style"
                 aria-label={t("blockStyle")}
-                disabled={readonly || !headerSelected}
-                value={headerSelected ? (headerSelected.type === "heading" ? `heading${headerSelected.level ?? 1}` : headerSelected.type) : "paragraph"}
+                disabled={readonly || !headerSelected || Boolean(tableBlock)}
+                value={
+                  headerSelected
+                    ? headerSelected.type === "heading"
+                      ? `heading${headerSelected.level ?? 1}`
+                      : headerSelected.type === "list"
+                        ? headerSelected.listStyle === "number"
+                          ? "numbered-list"
+                          : "bullet-list"
+                        : "paragraph"
+                    : "paragraph"
+                }
                 onChange={(e) => setBlockStyle(e.target.value)}
               >
                 <option value="paragraph">{t("normalText")}</option>
                 <option value="heading1">{t("heading1")}</option>
                 <option value="heading2">{t("heading2")}</option>
                 <option value="heading3">{t("heading3")}</option>
-                <option value="list">{t("bulletList")}</option>
+                <option value="bullet-list">{t("bulletList")}</option>
+                <option value="numbered-list">{t("numberedList")}</option>
               </select>
             </div>
           </RibbonGroup>
           <RibbonGroup label={t("insertGroup")}>
             {ribbonButton({ icon: <IconPlus />, label: t("addParagraph"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "paragraph"), disabled: readonly })}
             {ribbonButton({ icon: <IconBold />, label: t("addHeading"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "heading"), disabled: readonly })}
+            {ribbonButton({ icon: <IconTable />, label: t("insertTable"), onClick: insertTable, disabled: readonly })}
             {ribbonButton({ icon: <IconSparkles />, label: t("aiAssistant"), onClick: () => setAiOpen(true), active: aiOpen })}
           </RibbonGroup>
+          {tableBlock && (
+            <RibbonGroup label={t("insertTable")}>
+              {ribbonButton({ icon: <IconPlus />, label: t("addTableRow"), onClick: () => tableOp("table.addRow"), disabled: readonly })}
+              {ribbonButton({ icon: <IconTrash />, label: t("deleteTableRow"), onClick: () => tableOp("table.deleteRow"), disabled: readonly || (tableBlock.rows?.length ?? 0) <= 1 })}
+              {ribbonButton({ icon: <IconPlus />, label: t("addTableColumn"), onClick: () => tableOp("table.addColumn"), disabled: readonly })}
+              {ribbonButton({ icon: <IconTrash />, label: t("deleteTableColumn"), onClick: () => tableOp("table.deleteColumn"), disabled: readonly || (tableBlock.rows?.[0]?.length ?? 0) <= 1 })}
+            </RibbonGroup>
+          )}
           <RibbonGroup label={t("editingGroup")}>
             {ribbonButton({ icon: <IconSearch />, label: t("searchDoc"), onClick: openFind })}
             {ribbonButton({ icon: <IconEye />, label: t("toggleA11y"), onClick: () => setA11yVisible((v) => !v), active: a11yVisible })}
@@ -878,10 +1428,58 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             {ribbonButton({ icon: <IconUndo />, label: t("undo"), onClick: doUndo, disabled: readonly })}
             {ribbonButton({ icon: <IconRedo />, label: t("redo"), onClick: doRedo, disabled: readonly })}
           </RibbonGroup>
+          <RibbonGroup label={t("fontGroup")}>
+            <div className="ribbon-stack">
+              <div className="ribbon-row">
+                {ribbonTool({ icon: <IconBold size={17} />, label: t("bold"), onClick: () => formatCalc({ bold: !calcSelStyle.bold }), active: Boolean(calcSelStyle.bold), disabled: readonly })}
+                {ribbonTool({ icon: <IconItalic size={17} />, label: t("italic"), onClick: () => formatCalc({ italic: !calcSelStyle.italic }), active: Boolean(calcSelStyle.italic), disabled: readonly })}
+                {ribbonTool({ icon: <IconUnderline size={17} />, label: t("underline"), onClick: () => formatCalc({ underline: !calcSelStyle.underline }), active: Boolean(calcSelStyle.underline), disabled: readonly })}
+                {ribbonTool({ icon: <IconAlignLeft size={17} />, label: t("alignLeft"), onClick: () => formatCalc({ align: "left" }), active: calcSelStyle.align === "left", disabled: readonly })}
+                {ribbonTool({ icon: <IconAlignCenter size={17} />, label: t("alignCenter"), onClick: () => formatCalc({ align: "center" }), active: calcSelStyle.align === "center", disabled: readonly })}
+                {ribbonTool({ icon: <IconAlignRight size={17} />, label: t("alignRight"), onClick: () => formatCalc({ align: "right" }), active: calcSelStyle.align === "right", disabled: readonly })}
+              </div>
+              <div className="ribbon-row">
+                <select
+                  className="ribbon-select ribbon-select-compact"
+                  aria-label={t("numberFormat")}
+                  title={t("numberFormat")}
+                  disabled={readonly}
+                  value={calcSelStyle.numberFormat ?? "general"}
+                  onChange={(e) => formatCalc({ numberFormat: e.target.value === "general" ? null : e.target.value })}
+                >
+                  <option value="general">{t("formatGeneral")}</option>
+                  <option value="number">{t("formatNumber")}</option>
+                  <option value="currency">{t("formatCurrency")}</option>
+                  <option value="percent">{t("formatPercent")}</option>
+                  <option value="date">{t("formatDate")}</option>
+                  <option value="text">{t("formatText")}</option>
+                </select>
+                <select
+                  className="ribbon-select ribbon-select-size"
+                  aria-label={t("fontSize")}
+                  title={t("fontSize")}
+                  disabled={readonly}
+                  value={String(calcSelStyle.fontSize ?? 12)}
+                  onChange={(e) => formatCalc({ fontSize: Number(e.target.value) })}
+                >
+                  {Array.from(new Set([10, 11, 12, 14, 16, 18, 24, calcSelStyle.fontSize ?? 12])).sort((a, b) => a - b).map((s) => (
+                    <option key={s} value={String(s)}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <RibbonColor label={t("textColor")} value={calcSelStyle.color ?? "#111827"} disabled={readonly} onChange={(value) => formatCalc({ color: value })} />
+                <RibbonColor label={t("fillColor")} value={calcSelStyle.background ?? "#ffffff"} disabled={readonly} clearable onClear={() => formatCalc({ background: null })} onChange={(value) => formatCalc({ background: value })} />
+              </div>
+            </div>
+          </RibbonGroup>
           <RibbonGroup label={t("cellsGroup")}>
             {ribbonButton({ icon: <IconTrash />, label: t("clearCell"), onClick: clearCell, disabled: readonly })}
-            {ribbonButton({ icon: <IconCopy />, label: t("copyCell"), onClick: () => void copySelection() })}
-            {ribbonButton({ icon: <IconPaste />, label: t("pasteCell"), onClick: () => void pasteSelection(), disabled: readonly })}
+            {ribbonButton({ icon: <IconCalc />, label: t("autoSum"), onClick: doAutoSum, disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("insertRows"), onClick: () => calcStructureOp("calc.insertRows"), disabled: readonly })}
+            {ribbonButton({ icon: <IconMinus />, label: t("deleteRows"), onClick: () => calcStructureOp("calc.deleteRows"), disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("insertCols"), onClick: () => calcStructureOp("calc.insertCols"), disabled: readonly })}
+            {ribbonButton({ icon: <IconMinus />, label: t("deleteCols"), onClick: () => calcStructureOp("calc.deleteCols"), disabled: readonly })}
           </RibbonGroup>
           <RibbonGroup label={t("editingGroup")}>
             {ribbonButton({ icon: <IconSearch />, label: t("searchDoc"), onClick: openFind })}
@@ -892,6 +1490,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       );
     }
     if (doc.kind === "impress") {
+      const slide = selectedSlide;
       return (
         <>
           <RibbonGroup label={t("clipboard")}>
@@ -902,7 +1501,41 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           </RibbonGroup>
           <RibbonGroup label={t("slideGroup")}>
             {ribbonButton({ icon: <IconSlideAdd />, label: t("addSlide"), onClick: () => addSlide(), disabled: readonly })}
-            {ribbonButton({ icon: <IconTrash />, label: t("deleteSlide"), onClick: () => deleteSlide(selectedSlide?.id ?? selectedId), disabled: readonly || (doc.impress?.slides.length ?? 0) <= 1 })}
+            {ribbonButton({ icon: <IconCopy />, label: t("duplicateSlide"), onClick: duplicateSlide, disabled: readonly || !slide })}
+            {ribbonButton({ icon: <IconTrash />, label: t("deleteSlide"), onClick: () => deleteSlide(slide?.id ?? selectedId), disabled: readonly || (doc.impress?.slides.length ?? 0) <= 1 })}
+            {ribbonButton({ icon: <IconUndo />, label: t("moveSlideUp"), onClick: () => moveSlide("up"), disabled: readonly || !slide })}
+            {ribbonButton({ icon: <IconRedo />, label: t("moveSlideDown"), onClick: () => moveSlide("down"), disabled: readonly || !slide })}
+            {ribbonButton({ icon: <IconImpress />, label: t("present"), onClick: enterPresentation, active: presenting })}
+          </RibbonGroup>
+          <RibbonGroup label={t("layout")}>
+            <div className="ribbon-stack">
+              <div className="ribbon-row">
+                <select
+                  className="ribbon-select ribbon-select-style"
+                  aria-label={t("slideLayout")}
+                  title={t("slideLayout")}
+                  disabled={readonly || !slide}
+                  value={slide?.layout ?? "title-content"}
+                  onChange={(e) => slide && updateSlide(slide.id, { layout: e.target.value })}
+                >
+                  <option value="title">{t("layoutTitle")}</option>
+                  <option value="title-content">{t("layoutTitleContent")}</option>
+                  <option value="section">{t("layoutSection")}</option>
+                  <option value="blank">{t("layoutBlank")}</option>
+                </select>
+              </div>
+              <div className="ribbon-row">
+                <RibbonColor
+                  label={t("slideBackground")}
+                  value={slide?.background ?? "#ffffff"}
+                  disabled={readonly || !slide}
+                  clearable
+                  onClear={() => slide && updateSlide(slide.id, { background: null })}
+                  onChange={(value) => slide && updateSlide(slide.id, { background: value })}
+                />
+                <span className="ribbon-row-hint">{t("slideCount", { count: doc.impress?.slides.length ?? 0 })}</span>
+              </div>
+            </div>
           </RibbonGroup>
           <RibbonGroup label={t("editingGroup")}>
             {ribbonButton({ icon: <IconSearch />, label: t("searchDoc"), onClick: openFind })}
@@ -920,6 +1553,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           {ribbonButton({ icon: <IconPaste />, label: t("paste"), onClick: () => void pasteSelection(), disabled: readonly })}
           {ribbonButton({ icon: <IconUndo />, label: t("undo"), onClick: doUndo, disabled: readonly })}
           {ribbonButton({ icon: <IconRedo />, label: t("redo"), onClick: doRedo, disabled: readonly })}
+        </RibbonGroup>
+        <RibbonGroup label={t("pagesNav")}>
+          {ribbonButton({ icon: <IconPlus />, label: t("addPage"), onClick: addPdfPage, disabled: readonly })}
+          {ribbonButton({ icon: <IconTrash />, label: t("deletePage"), onClick: () => deletePdfPage(selectedPdfPage?.id ?? selectedId), disabled: readonly || pdfPages.length <= 1 })}
+          {ribbonButton({ icon: <IconUndo />, label: t("movePageUp"), onClick: () => movePdfPage("up"), disabled: readonly })}
+          {ribbonButton({ icon: <IconRedo />, label: t("movePageDown"), onClick: () => movePdfPage("down"), disabled: readonly })}
         </RibbonGroup>
         <RibbonGroup label={t("editingGroup")}>
           {ribbonButton({ icon: <IconSearch />, label: t("searchDoc"), onClick: openFind })}
@@ -979,9 +1618,23 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             {ribbonButton({ icon: <IconPlus />, label: t("addParagraph"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "paragraph"), disabled: readonly })}
             {ribbonButton({ icon: <IconBold />, label: t("heading1"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "heading"), disabled: readonly })}
             {ribbonButton({ icon: <IconList />, label: t("bulletList"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "list"), disabled: readonly })}
+            {ribbonButton({ icon: <IconTable />, label: t("insertTable"), onClick: insertTable, disabled: readonly })}
           </RibbonGroup>
           <RibbonGroup label={t("aiAssistant")}>
             {ribbonButton({ icon: <IconSparkles />, label: t("aiAssistant"), onClick: () => setAiOpen(true), active: aiOpen })}
+          </RibbonGroup>
+        </>
+      );
+    }
+    if (doc.kind === "calc") {
+      return (
+        <>
+          <RibbonGroup label={t("cellsGroup")}>
+            {ribbonButton({ icon: <IconCalc />, label: t("autoSum"), onClick: doAutoSum, disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("insertRows"), onClick: () => calcStructureOp("calc.insertRows"), disabled: readonly })}
+            {ribbonButton({ icon: <IconMinus />, label: t("deleteRows"), onClick: () => calcStructureOp("calc.deleteRows"), disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("insertCols"), onClick: () => calcStructureOp("calc.insertCols"), disabled: readonly })}
+            {ribbonButton({ icon: <IconMinus />, label: t("deleteCols"), onClick: () => calcStructureOp("calc.deleteCols"), disabled: readonly })}
           </RibbonGroup>
         </>
       );
@@ -991,20 +1644,101 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         <>
           <RibbonGroup label={t("slideGroup")}>
             {ribbonButton({ icon: <IconSlideAdd />, label: t("addSlide"), onClick: () => addSlide(), disabled: readonly })}
+            {ribbonButton({ icon: <IconCopy />, label: t("duplicateSlide"), onClick: duplicateSlide, disabled: readonly || !selectedSlide })}
             {ribbonButton({ icon: <IconTrash />, label: t("deleteSlide"), onClick: () => deleteSlide(selectedSlide?.id ?? selectedId), disabled: readonly || (doc.impress?.slides.length ?? 0) <= 1 })}
+            {ribbonButton({ icon: <IconImpress />, label: t("present"), onClick: enterPresentation, active: presenting })}
           </RibbonGroup>
         </>
       );
     }
     return (
-      <RibbonGroup label={t("insertGroup")}>
-        {ribbonButton({ icon: <IconSparkles />, label: t("aiAssistant"), onClick: () => setAiOpen(true), active: aiOpen })}
-      </RibbonGroup>
+      <>
+        <RibbonGroup label={t("pagesNav")}>
+          {ribbonButton({ icon: <IconPlus />, label: t("addPage"), onClick: addPdfPage, disabled: readonly })}
+          {ribbonButton({ icon: <IconTrash />, label: t("deletePage"), onClick: () => deletePdfPage(selectedPdfPage?.id ?? selectedId), disabled: readonly || pdfPages.length <= 1 })}
+          {ribbonButton({ icon: <IconUndo />, label: t("movePageUp"), onClick: () => movePdfPage("up"), disabled: readonly })}
+          {ribbonButton({ icon: <IconRedo />, label: t("movePageDown"), onClick: () => movePdfPage("down"), disabled: readonly })}
+        </RibbonGroup>
+        <RibbonGroup label={t("aiAssistant")}>
+          {ribbonButton({ icon: <IconSparkles />, label: t("aiAssistant"), onClick: () => setAiOpen(true), active: aiOpen })}
+        </RibbonGroup>
+      </>
     );
   };
 
   const renderLayoutRibbon = () => (
     <>
+      {doc.kind === "writer" && (
+        <RibbonGroup label={t("pageSetup")}>
+          <div className="ribbon-stack ribbon-stack-wide">
+            <div className="ribbon-row">
+              <label className="ribbon-field">
+                <span>{t("pageSize")}</span>
+                <select
+                  className="ribbon-select ribbon-select-compact"
+                  aria-label={t("pageSize")}
+                  disabled={readonly}
+                  value={writerPage.size}
+                  onChange={(e) => setPageSetup({ size: e.target.value === "letter" ? "letter" : "a4" })}
+                >
+                  <option value="a4">{t("paperA4")}</option>
+                  <option value="letter">{t("paperLetter")}</option>
+                </select>
+              </label>
+              <label className="ribbon-field">
+                <span>{t("orientation")}</span>
+                <select
+                  className="ribbon-select ribbon-select-compact"
+                  aria-label={t("orientation")}
+                  disabled={readonly}
+                  value={writerPage.orientation}
+                  onChange={(e) => setPageSetup({ orientation: e.target.value === "landscape" ? "landscape" : "portrait" })}
+                >
+                  <option value="portrait">{t("portrait")}</option>
+                  <option value="landscape">{t("landscape")}</option>
+                </select>
+              </label>
+              <label className="ribbon-field">
+                <span>{t("margins")}</span>
+                <input
+                  className="ribbon-number"
+                  type="number"
+                  min={5}
+                  max={40}
+                  value={writerPage.margin}
+                  disabled={readonly}
+                  aria-label={t("margins")}
+                  onChange={(e) => setPageSetup({ margin: Math.max(5, Math.min(40, Number(e.target.value) || 20)) })}
+                />
+              </label>
+            </div>
+            <div className="ribbon-row">
+              <label className="ribbon-field ribbon-field-grow">
+                <span>{t("headerText")}</span>
+                <input
+                  className="ribbon-text"
+                  value={writerPage.header}
+                  disabled={readonly}
+                  placeholder={doc.title}
+                  aria-label={t("headerText")}
+                  onChange={(e) => setPageSetup({ header: e.target.value.slice(0, 200) })}
+                />
+              </label>
+              <label className="ribbon-field ribbon-field-grow">
+                <span>{t("footerText")}</span>
+                <input
+                  className="ribbon-text"
+                  value={writerPage.footer}
+                  disabled={readonly}
+                  placeholder={doc.title}
+                  aria-label={t("footerText")}
+                  onChange={(e) => setPageSetup({ footer: e.target.value.slice(0, 200) })}
+                />
+              </label>
+            </div>
+          </div>
+        </RibbonGroup>
+      )}
       <RibbonGroup label={t("viewGroup")}>
         {ribbonButton({ icon: <IconMinus />, label: t("zoomOut"), onClick: zoomOut })}
         {ribbonButton({ icon: <IconFit />, label: t("fitWidth"), onClick: fitWidth })}
@@ -1181,6 +1915,20 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             </button>
           ))}
         </div>
+        <div className="slide-thumb-actions">
+          <button type="button" className="primary small" onClick={addPdfPage} disabled={readonly}>
+            <IconPlus size={14} /> {t("addPage")}
+          </button>
+          <button
+            type="button"
+            className="small"
+            onClick={() => deletePdfPage(selectedPdfPage?.id ?? selectedId)}
+            disabled={readonly || pages.length <= 1}
+            aria-label={t("deletePage")}
+          >
+            <IconTrash size={14} />
+          </button>
+        </div>
       </>
     );
   };
@@ -1311,9 +2059,21 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <span>{t("save")}</span>
                 <kbd>Ctrl+S</kbd>
               </button>
-              <button type="button" role="menuitem" onClick={exportTxt}>
+              <button type="button" role="menuitem" onClick={() => exportAs("txt")}>
                 <IconDownload size={17} />
                 <span>{t("exportTxt")}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => exportAs("md")}>
+                <IconDownload size={17} />
+                <span>{t("exportMarkdown")}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => exportAs("html")}>
+                <IconDownload size={17} />
+                <span>{t("exportHtml")}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => exportAs("csv")}>
+                <IconDownload size={17} />
+                <span>{t("exportCsv")}</span>
               </button>
               <button type="button" role="menuitem" onClick={() => { setFileMenuOpen(false); window.print(); }}>
                 <IconPrint size={17} />
@@ -1361,34 +2121,71 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         <main className="office-surface" ref={surfaceRef} aria-label={t("editor")}>
           {findOpen && (
             <div className="find-bar" role="search">
-              <IconSearch size={15} />
-              <input
-                className="find-input"
-                aria-label={t("searchDoc")}
-                placeholder={t("findPlaceholder")}
-                value={findQuery}
-                onChange={(e) => setFindQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    jumpToFind(e.shiftKey ? -1 : 1);
-                  } else if (e.key === "Escape") {
-                    setFindOpen(false);
-                  }
-                }}
-              />
-              <span className="find-count" aria-live="polite">
-                {findQuery ? `${findMatches.length === 0 ? 0 : findIndex + 1}/${findMatches.length}` : ""}
-              </span>
-              <button type="button" className="icon subtle" onClick={() => jumpToFind(-1)} disabled={!findMatches.length} aria-label={t("findPrev")}>
-                <IconChevronLeft size={15} />
-              </button>
-              <button type="button" className="icon subtle rotate-180" onClick={() => jumpToFind(1)} disabled={!findMatches.length} aria-label={t("findNext")}>
-                <IconChevronLeft size={15} />
-              </button>
-              <button type="button" className="icon subtle" onClick={() => setFindOpen(false)} aria-label={t("closeFind")}>
-                <IconClose size={15} />
-              </button>
+              <div className="find-row">
+                <IconSearch size={15} />
+                <input
+                  className="find-input"
+                  aria-label={t("searchDoc")}
+                  placeholder={t("findPlaceholder")}
+                  value={findQuery}
+                  onChange={(e) => setFindQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      jumpToFind(e.shiftKey ? -1 : 1);
+                    } else if (e.key === "Escape") {
+                      setFindOpen(false);
+                    }
+                  }}
+                />
+                <span className="find-count" aria-live="polite">
+                  {findQuery ? `${findMatches.length === 0 ? 0 : findIndex + 1}/${findMatches.length}` : ""}
+                </span>
+                <button type="button" className="icon subtle" onClick={() => jumpToFind(-1)} disabled={!findMatches.length} aria-label={t("findPrev")}>
+                  <IconChevronLeft size={15} />
+                </button>
+                <button type="button" className="icon subtle rotate-180" onClick={() => jumpToFind(1)} disabled={!findMatches.length} aria-label={t("findNext")}>
+                  <IconChevronLeft size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon subtle find-toggle-replace${replaceOpen ? " is-active" : ""}`}
+                  onClick={() => setReplaceOpen((v) => !v)}
+                  aria-pressed={replaceOpen}
+                  aria-label={t("toggleReplace")}
+                  title={t("toggleReplace")}
+                >
+                  <IconEdit size={15} />
+                </button>
+                <button type="button" className="icon subtle" onClick={() => { setFindOpen(false); setReplaceOpen(false); }} aria-label={t("closeFind")}>
+                  <IconClose size={15} />
+                </button>
+              </div>
+              {replaceOpen && (
+                <div className="find-row find-replace-row">
+                  <input
+                    className="replace-input"
+                    aria-label={t("replacePlaceholder")}
+                    placeholder={t("replacePlaceholder")}
+                    value={replaceQuery}
+                    onChange={(e) => setReplaceQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        doReplace(false);
+                      } else if (e.key === "Escape") {
+                        setReplaceOpen(false);
+                      }
+                    }}
+                  />
+                  <button type="button" className="small" disabled={readonly || !findMatches.length} onClick={() => doReplace(false)}>
+                    {t("replaceOne")}
+                  </button>
+                  <button type="button" className="small" disabled={readonly || !findMatches.length} onClick={() => doReplace(true)}>
+                    {t("replaceAll")}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           <div className={`surface-scroll surface-${doc.kind}`}>
@@ -1405,6 +2202,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               addBlockAfter={addBlockAfter}
               deleteBlock={deleteBlock}
               setCell={setCell}
+              setTableCell={setTableCell}
               updateSlide={updateSlide}
             />
             <A11yMirror doc={doc} selectedId={selectedId} onSelect={setSelectedId} t={t} />
@@ -1589,6 +2387,58 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           </div>
         </div>
       )}
+
+      {presenting && doc.kind === "impress" && (() => {
+        const slides = doc.impress?.slides ?? [];
+        const slide = slides[Math.max(0, Math.min(slides.length - 1, presentIndex))] ?? slides[0];
+        if (!slide) return null;
+        return (
+          <div className="presentation-overlay" role="dialog" aria-modal="true" aria-label={t("present")}>
+            <div
+              className="presentation-slide"
+              data-layout={slide.layout ?? "title-content"}
+              style={slide.background ? { background: slide.background } : undefined}
+            >
+              <div className="presentation-accent" aria-hidden="true" />
+              <h2>{slide.title || t("slideTitle")}</h2>
+              {slide.body && (
+                <div className="presentation-body">
+                  {slide.body.split("\n").filter(Boolean).map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                </div>
+              )}
+              {slide.notes && <p className="presentation-notes">{slide.notes}</p>}
+            </div>
+            <div className="presentation-controls" role="group">
+              <button
+                type="button"
+                className="presentation-btn"
+                onClick={() => setPresentIndex((i) => Math.max(0, i - 1))}
+                disabled={presentIndex <= 0}
+                aria-label={t("prevSlide")}
+              >
+                <IconChevronLeft size={18} />
+              </button>
+              <span className="presentation-counter">
+                {t("slideOf", { page: presentIndex + 1, total: slides.length })}
+              </span>
+              <button
+                type="button"
+                className="presentation-btn"
+                onClick={() => setPresentIndex((i) => Math.min(slides.length - 1, i + 1))}
+                disabled={presentIndex >= slides.length - 1}
+                aria-label={t("nextSlide")}
+              >
+                <IconChevronLeft size={18} className="rotate-180" />
+              </button>
+              <button type="button" className="presentation-exit" onClick={() => setPresenting(false)}>
+                <IconClose size={15} /> {t("exitPresent")}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {toast && (
         <div className="toast" role="status">

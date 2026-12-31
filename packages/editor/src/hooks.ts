@@ -3,10 +3,38 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { useEffect, useMemo, useState } from "react";
-import { createI18n, detectLocale, type Locale, type ViewApiClient } from "@tfo/core";
+import { createI18n, detectLocale, isLocale, localeDir, type Locale, type ViewApiClient } from "@tfo/core";
+
+const LOCALE_KEY = "tfo-locale";
+
+function initialLocale(initial?: Locale): Locale {
+  if (initial) return initial;
+  if (typeof localStorage !== "undefined") {
+    try {
+      const saved = localStorage.getItem(LOCALE_KEY);
+      if (isLocale(saved)) return saved;
+    } catch {
+      /* ignore storage restrictions */
+    }
+  }
+  return detectLocale();
+}
 
 export function useT(initial?: Locale) {
-  const [locale, setLocale] = useState<Locale>(initial ?? detectLocale());
+  const [locale, setLocaleState] = useState<Locale>(() => initialLocale(initial));
+  const setLocale = (next: Locale) => {
+    setLocaleState(next);
+    try {
+      localStorage.setItem(LOCALE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.lang = locale;
+    document.documentElement.dir = localeDir(locale);
+  }, [locale]);
   const intl = useMemo(() => createI18n(locale), [locale]);
   const t = (key: string, values?: Record<string, string | number>) => {
     try {

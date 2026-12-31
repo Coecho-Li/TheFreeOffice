@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ViewApiClient, type DocKind } from "@tfo/core";
+import { LOCALE_OPTIONS, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
 import { useT, useTheme } from "./hooks.ts";
 import {
@@ -307,10 +307,22 @@ export function OfficeApp({ shell }: OfficeAppProps) {
           {theme === "dark" ? <IconMoon size={16} /> : <IconSun size={16} />}
           <span className="topbar-button-label">{themeLabel}</span>
         </button>
-        <button type="button" className="topbar-button" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")} aria-label="Language">
+        <label className="locale-control topbar-button" title={t("language")}>
           <IconGlobe size={16} />
-          <span className="topbar-button-label">{locale === "zh-CN" ? "EN" : "中文"}</span>
-        </button>
+          <select
+            className="locale-select"
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as Locale)}
+            aria-label={t("language")}
+            data-testid="locale-select"
+          >
+            {LOCALE_OPTIONS.map((option) => (
+              <option key={option.code} value={option.code}>
+                {option.nativeName}
+              </option>
+            ))}
+          </select>
+        </label>
         {mode.kind !== "embed" && (
           <button type="button" className="topbar-button" onClick={() => void logout()}>
             <IconUser size={16} />
@@ -406,8 +418,8 @@ function AuthPanel({
   onAuthed
 }: {
   t: (k: string, v?: Record<string, string | number>) => string;
-  locale: string;
-  setLocale: (l: "zh-CN" | "en") => void;
+  locale: Locale;
+  setLocale: (l: Locale) => void;
   error: string;
   onAuthed: (user: PublicUser, csrf: string) => void;
 }) {
@@ -483,10 +495,21 @@ function AuthPanel({
               <h2>{tab === "login" ? t("welcomeBack") : t("createAccount")}</h2>
               <p className="tfo-muted">{tab === "login" ? t("signInSubtitle") : t("registerSubtitle")}</p>
             </div>
-            <button type="button" className="topbar-button compact" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")}>
+            <label className="locale-control topbar-button compact" title={t("language")}>
               <IconGlobe size={15} />
-              {locale === "zh-CN" ? "EN" : "中文"}
-            </button>
+              <select
+                className="locale-select"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as Locale)}
+                aria-label={t("language")}
+              >
+                {LOCALE_OPTIONS.map((option) => (
+                  <option key={option.code} value={option.code}>
+                    {option.nativeName}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="tfo-auth-tabs" role="group" aria-label="Authentication mode">
             <button type="button" aria-pressed={tab === "login"} onClick={() => { setTab("login"); setLocalError(""); }}>

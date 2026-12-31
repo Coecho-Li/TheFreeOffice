@@ -22,7 +22,7 @@
   - `ollama`：本地 Ollama `POST <endpoint>/api/chat`（允许 loopback HTTP，如 `http://localhost:11434`）。
 - 端点必须为 HTTPS；仅 `127.0.0.1`、`localhost`、`::1` 的 loopback HTTP 允许用于本地 Ollama。`file:`、远程明文 HTTP 等一律拒绝。
 - v0 使用非流式（`stream: false`）；`model` 与消息数组 `messages` 为请求必填。
-- 发送给模型的内容：系统提示（当前文档完整 JSON、命令参考、安全约束）、最多最近 16 条对话历史、当前用户消息，以及可选选中文本（只读上下文，最多 4000 字符）。
+- 发送给模型的内容：系统提示（当前文档完整 JSON、全部 33 项命令参考、安全约束）、最多最近 16 条对话历史、当前用户消息，以及可选选中文本（只读上下文，最多 4000 字符）。
 - 隐私：发起请求即表示当前文档内容会发送到用户配置的提供商；UI 必须明确提示该行为；服务端不记录文档内容或密钥。
 - 模型回复必须是一个 JSON 对象：`{"message": string, "commands": [{"kind": string, "payload": object}]}`。允许回复被 Markdown 代码围栏包裹或位于单段说明文本中；最多取前 200 条命令。格式无法解析时作为纯文本回复处理，`commands` 为空。
 
@@ -47,16 +47,17 @@
 
 ## 4. 消息/命令目录
 
-允许的 `kind` 完整等于 View API 用户可编辑语义命令集：
+允许的 `kind` 完整等于 View API 用户可编辑语义命令集（共 33 项，与 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS` 单一事实来源一致）：
 
-- 文本：`text.insert`、`text.delete`
-- Writer：`format.block`、`writer.addBlock`、`writer.insertBlock`、`writer.deleteBlock`
-- Calc：`calc.set`
-- Impress：`slide.update`、`impress.addSlide`、`impress.insertSlide`、`impress.deleteSlide`
-- 文档：`doc.setTitle`
-- 历史：`undo`、`redo`
+- 文本与通用格式：`text.insert`、`text.delete`、`format.block`
+- Writer：`writer.addBlock`、`writer.insertBlock`、`writer.deleteBlock`、`writer.moveBlock`、`writer.insertTable`、`writer.setPageSetup`
+- Writer 表格：`table.setCell`、`table.addRow`、`table.deleteRow`、`table.addColumn`、`table.deleteColumn`
+- Calc：`calc.set`、`calc.format`、`calc.insertRows`、`calc.deleteRows`、`calc.insertCols`、`calc.deleteCols`
+- Impress：`slide.update`、`impress.addSlide`、`impress.insertSlide`、`impress.deleteSlide`、`impress.moveSlide`、`impress.duplicateSlide`
+- PDF：`pdf.addPage`、`pdf.insertPage`、`pdf.deletePage`、`pdf.movePage`
+- 文档与历史：`doc.setTitle`、`undo`、`redo`
 
-各命令 payload 字段与校验规则见 `spec/view-api-v0.md` §3 与 `spec/schema/view/v0/input-command.schema.json`。`writer.insertBlock` 与 `impress.insertSlide` 需要完整的 `block`/`slide` 对象（含 `id`）；缺省 `id` 时由 Host 客户端补齐。AI 系统提示必须包含当前文档 JSON 与完整命令参考，要求模型使用文档中真实存在的 ID/偏移量。
+各命令 payload 字段与校验规则见 `spec/view-api-v0.md` §3 与 `spec/schema/view/v0/input-command.schema.json`。`writer.insertBlock` 与 `impress.insertSlide` 需要完整的 `block`/`slide` 对象（含 `id`）；`writer.insertTable`、`impress.addSlide`、`impress.duplicateSlide`、`pdf.addPage` 缺省 `id` 时由 Host 客户端补齐。AI 系统提示必须包含当前文档 JSON 与完整命令参考，要求模型使用文档中真实存在的 ID/偏移量。
 
 策略禁止的命令（不得通过 allowlist，即使模型返回也丢弃）：修改 AI 配置/密钥/端点/模型/署名开关、账号、权限、共享、文件系统/网络、扩展安装、任意脚本或 HTML。
 

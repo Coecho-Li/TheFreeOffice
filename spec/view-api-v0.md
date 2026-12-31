@@ -87,26 +87,43 @@
 }
 ```
 
-命令种类（v0）：
+命令种类（v0，共 33 项；“AI 用户可编辑语义命令集”完整等于本列表）：
 
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
-- `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`；未提供字段保持原值。
-- `writer.addBlock`：`{id?, afterId?, blockType, text?, level?}`，在指定块后插入；`id` 由客户端生成时必须全局唯一，重复返回 `E_INVALID_PAYLOAD`。
+- `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`、`superscript`、`subscript`、`indent`、`lineSpacing`、`spaceBefore`、`spaceAfter`、`listStyle`；未提供字段保持原值。
+- `writer.addBlock`：`{id?, afterId?, blockType, text?, level?, listStyle?}`，在指定块后插入（`listStyle` 为 `bullet|number`）；`id` 由客户端生成时必须全局唯一，重复返回 `E_INVALID_PAYLOAD`。
 - `writer.insertBlock`：`{index?, block: {id, type, text, level?, ...formatting}}`，在零基索引位置插入完整块；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `writer.deleteBlock` 的逆操作使用）。
 - `writer.deleteBlock`：`{targetId}`；允许删除后为空但至少保留结构一致。
-- `calc.set`：`{row, col, value}`，空值清空单元格。
-- `slide.update`：`{slideId, title?, body?, notes?}`。
-- `impress.addSlide`：`{id?, afterId?, title?, body?, notes?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
-- `impress.insertSlide`：`{index?, slide: {id, title, body, notes?}}`，在零基索引位置插入完整幻灯片；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `impress.deleteSlide` 的逆操作使用）。
+- `writer.moveBlock`：`{targetId, direction: "up" | "down"}`；移动块并返回反向移动的逆操作。
+- `writer.insertTable`：`{id, afterId?, index?, rows: string[][], headerRow?}`；创建表格块（含表头首行标记），重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `writer.setPageSetup`：`{size?, orientation?, margin?, header?, footer?}`；页面尺寸 `a4|letter`、方向 `portrait|landscape`、边距（mm，5..40）、页眉页脚。
+- `table.setCell`：`{targetId, row, col, value}`；更新表格单元格文本并返回旧值逆操作。
+- `table.addRow` / `table.deleteRow`：`{targetId, index?, cells?}` / `{targetId, row}`；增删表格行并保留被删行数据用于撤销。
+- `table.addColumn` / `table.deleteColumn`：`{targetId, index?, cells?}` / `{targetId, col}`；增删表格列并保留被删列数据用于撤销。
+- `calc.set`：`{row, col, value}`，空值清空单元格；`=` 开头为公式。
+- `calc.format`：`{row, col, bold?, italic?, underline?, align?, color?, background?, fontSize?, numberFormat?}`；单元格样式与数字格式（`general|number|currency|percent|date|text`）。
+- `calc.insertRows` / `calc.deleteRows`：`{index, count?, cells?, styles?}` / `{index, count?}`；插入/删除行并同步平移单元格与样式（公式文本按字面保存，适配器接入真实 LOK 后由引擎重算引用）。
+- `calc.insertCols` / `calc.deleteCols`：`{index, count?, cells?, styles?}` / `{index, count?}`；插入/删除列并同步平移单元格与样式（公式文本按字面保存，适配器接入真实 LOK 后由引擎重算引用）。
+- `slide.update`：`{slideId, title?, body?, notes?, layout?, background?}`；版式 `title|title-content|section|blank`，背景为颜色字符串。
+- `impress.addSlide`：`{id?, afterId?, title?, body?, notes?, layout?, background?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.insertSlide`：`{index?, slide: {id, title, body, notes?, layout?, background?}}`，在零基索引位置插入完整幻灯片；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `impress.deleteSlide` 的逆操作使用）。
 - `impress.deleteSlide`：`{slideId}`。
+- `impress.moveSlide`：`{slideId, direction: "up" | "down"}`；移动幻灯片并返回反向移动的逆操作。
+- `impress.duplicateSlide`：`{slideId, id?}`；复制指定幻灯片（保留文本、版式与背景），重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `pdf.addPage`：`{id?, afterId?, text?}`；追加/在指定页后插入 PDF 页面文本层。
+- `pdf.insertPage`：`{index, page: {id?, text?}}`；在零基索引位置插入页面（用于撤销删除）。
+- `pdf.deletePage`：`{pageId}`；删除页面并保留逆操作数据。
+- `pdf.movePage`：`{pageId, direction: "up" | "down"}`；移动页面并返回反向移动的逆操作。
 - `doc.setTitle`：`{title}`。
 - `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令必须提供可逆 payload，撤销栈与重做栈保持一致。
+
+所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举；页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。
 
 ### 3.1 AI 内容署名与 AI Agent
 
 - `input.command` 可带可选 `attribution`：`"user"`（默认）或 `"ai"`；其他值返回 `E_INVALID_MESSAGE`。真实用户名规则为 `^[a-zA-Z0-9.-]{3,64}$`（允许 `-`，禁止 `_`；`_` 保留给系统身份扩展）。
 - `attribution:"ai"` 时，服务器以已认证用户名派生非账号伪身份 `${username}_AI` 作为 `author`；`rev.committed` 与快照同时记录 `attribution:"ai"`。普通编辑保持现有账号作者行为与 `attribution:"user"`。完整契约见 `spec/ai-agent-v0.md`。
-- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含 `writer.insertBlock`、`impress.insertSlide`、`undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置、账号、权限或共享。
+- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含表格、页面设置、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置、账号、权限或共享。
 
 确认规则：
 

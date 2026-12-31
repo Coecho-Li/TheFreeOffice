@@ -2,6 +2,8 @@ export * from "./types.ts";
 export * from "./identity.ts";
 export * from "./permissions.ts";
 export * from "./document.ts";
+export * from "./calc.ts";
+export * from "./export.ts";
 export * from "./protocol.ts";
 export * from "./sync.ts";
 export * from "./fonts.ts";

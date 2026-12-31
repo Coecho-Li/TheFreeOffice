@@ -12,6 +12,8 @@ machine-readable contracts.
 - `ai-agent-v0.md` — AI provider / whole-document agent v0 contract and AI
   content-attribution rules (`username_AI` pseudo identity; real usernames
   forbid `_`).
+- `../docs/architecture/feature-audit.md` — LibreOffice client feature audit
+  mapped to the 33-command semantic catalog, UI, schemas and conformance cases.
 - `schema/`, `openapi/`, `asyncapi/`, `idl/` (planned) — normative JSON Schema
   2020-12, OpenAPI 3.1, AsyncAPI 3 and binary frame IDL artifacts referenced by
   the catalog.
