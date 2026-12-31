@@ -216,13 +216,15 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
   assert.throws(() => aiIdentityUsername("alice_1"));
   const allKinds = [
     "text.insert", "text.delete", "format.block", "writer.addBlock", "writer.deleteBlock", "writer.insertBlock",
-    "writer.moveBlock", "writer.insertTable", "writer.setPageSetup", "table.setCell", "table.addRow", "table.deleteRow",
+    "writer.moveBlock", "writer.insertTable", "writer.setPageSetup", "writer.setHeaderFooter",
+    "writer.insertPageBreak", "writer.addSectionBreak", "writer.updateSection", "writer.deleteSectionBreak",
+    "table.setCell", "table.addRow", "table.deleteRow",
     "table.addColumn", "table.deleteColumn", "calc.set", "calc.format", "calc.insertRows", "calc.deleteRows",
     "calc.insertCols", "calc.deleteCols", "slide.update", "impress.addSlide", "impress.deleteSlide",
     "impress.insertSlide", "impress.moveSlide", "impress.duplicateSlide", "pdf.addPage", "pdf.insertPage",
     "pdf.deletePage", "pdf.movePage", "doc.setTitle", "undo", "redo"
   ];
-  assert.equal(DOCUMENT_COMMAND_KINDS.length, 33);
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 38);
   assert.deepEqual([...DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
   assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
 

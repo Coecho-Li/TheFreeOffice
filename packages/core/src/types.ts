@@ -9,7 +9,7 @@ export type Permission = "owner" | "editor" | "viewer";
 export type AiAttribution = "user" | "ai";
 
 export type TextAlign = "left" | "center" | "right" | "justify";
-export type WriterBlockType = "paragraph" | "heading" | "list" | "table";
+export type WriterBlockType = "paragraph" | "heading" | "list" | "table" | "pageBreak" | "sectionBreak";
 export type ListStyle = "bullet" | "number";
 
 export interface WriterBlock {
@@ -17,6 +17,8 @@ export interface WriterBlock {
   type: WriterBlockType;
   text: string;
   level?: number;
+  /** Only used by type === "sectionBreak": id of the section that starts right after this break. */
+  sectionId?: string;
   /** Optional whole-block character/paragraph formatting (v0 synthetic engine). */
   bold?: boolean;
   italic?: boolean;
@@ -76,13 +78,131 @@ export interface Slide {
   background?: string;
 }
 
+export type PaperPreset = "a3" | "a4" | "a5" | "b5" | "16k" | "32k" | "letter" | "custom";
+export type PageOrientation = "portrait" | "landscape";
+
+export interface PageMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export type GutterPosition = "left" | "right" | "top";
+
+export type PageNumberFormat =
+  | "decimal"
+  | "decimalZero"
+  | "upperRoman"
+  | "lowerRoman"
+  | "upperLetter"
+  | "lowerLetter"
+  | "chineseCounting"
+  | "chineseLegal";
+
+export interface WriterPageNumbering {
+  format: PageNumberFormat;
+  start?: number;
+}
+
+export type HeaderFooterFieldName = "PAGE" | "NUMPAGES" | "DATE" | "TIME";
+/** Minimal inline unit: exactly one of text or field. */
+export interface HeaderFooterRun {
+  text?: string;
+  field?: HeaderFooterFieldName;
+}
+export interface HeaderFooterParagraph {
+  align?: TextAlign;
+  runs: HeaderFooterRun[];
+}
+export interface HeaderFooterSlot {
+  enabled: boolean;
+  paragraphs: HeaderFooterParagraph[];
+}
+export interface HeaderFooterSet {
+  default: HeaderFooterSlot;
+  first: HeaderFooterSlot;
+  even: HeaderFooterSlot;
+}
+
+export interface WriterColumns {
+  /** 1..12 */
+  count: number;
+  /** When true relativeWidths is ignored. */
+  equalWidth: boolean;
+  /** 0..50 mm */
+  gapMm: number;
+  /** P0 boolean switch only. */
+  separator: boolean;
+  /** Required when equalWidth=false; normalized so the weights sum to 100 and length === count. */
+  relativeWidths?: number[];
+}
+
+/** P0 placeholder for simple page borders; complex values are preserved in extras. */
+export interface WriterPageBorderPlaceholder {
+  sides: Array<"top" | "right" | "bottom" | "left">;
+  style: "single" | "double" | "dotted" | "dashed";
+  /** 0.25..10 mm */
+  widthMm: number;
+  /** #rrggbb */
+  color?: string;
+  offsetFrom?: "text" | "page";
+  /** 0..50 mm */
+  paddingMm?: number;
+}
+export interface WriterPageBackgroundPlaceholder {
+  /** #rrggbb */
+  color?: string;
+}
+
+/** Bounded raw fragments for unmodelled page features (<=64 KiB each, <=256 KiB total). */
+export interface WriterPageExtras {
+  sourceFormat?: "docx" | "odt";
+  docx?: { sectPrChildren?: Array<{ name: string; xml: string }>; settingsFlags?: string[] };
+  odt?: { pageLayoutAttrs?: Record<string, string>; masterPageAttrs?: Record<string, string>; rawXml?: string[] };
+}
+
+/**
+ * Legacy v0 fields stay required for source compatibility; new fields are optional
+ * and must be filled through resolvePageSetup()/normalizePageSetup().
+ */
 export interface WriterPageSetup {
-  size: "a4" | "letter";
-  orientation: "portrait" | "landscape";
-  /** Page margin in millimetres, 5..40. */
+  size: PaperPreset;
+  orientation: PageOrientation;
+  /** Legacy single-value margin in mm; compatibility projection = clamp(margins.top, 5, 40). */
   margin: number;
+  /** Legacy default header plain-text projection, max 200 chars. */
   header: string;
+  /** Legacy default footer plain-text projection, max 200 chars. */
   footer: string;
+  /** Physical width including orientation. */
+  widthMm?: number;
+  /** Physical height including orientation. */
+  heightMm?: number;
+  margins?: PageMargins;
+  gutter?: number;
+  gutterPosition?: GutterPosition;
+  headerDistance?: number;
+  footerDistance?: number;
+  differentFirstPage?: boolean;
+  oddEven?: boolean;
+  /** default/first/even; default means odd pages when oddEven=true. */
+  headers?: HeaderFooterSet;
+  footers?: HeaderFooterSet;
+  columns?: WriterColumns;
+  pageNumbering?: WriterPageNumbering;
+  pageBorder?: WriterPageBorderPlaceholder | null;
+  pageBackground?: WriterPageBackgroundPlaceholder | null;
+  extras?: WriterPageExtras;
+}
+
+export type WriterSectionStartType = "continuous" | "nextPage" | "nextColumn" | "evenPage" | "oddPage";
+
+export interface WriterSection {
+  /** Unique 1..128 chars; may not be "sec-0". */
+  id: string;
+  startType: WriterSectionStartType;
+  page: WriterPageSetup;
 }
 
 export interface PdfPage {
@@ -93,7 +213,7 @@ export interface PdfPage {
 export interface DocData {
   kind: DocKind;
   title: string;
-  writer?: { blocks: WriterBlock[]; page?: WriterPageSetup };
+  writer?: { blocks: WriterBlock[]; page?: WriterPageSetup; sections?: WriterSection[] };
   calc?: { sheet: CalcSheet };
   impress?: { slides: Slide[] };
   pdf?: { pages: PdfPage[] };
@@ -137,6 +257,11 @@ export const DOCUMENT_COMMAND_KINDS = [
   "writer.moveBlock",
   "writer.insertTable",
   "writer.setPageSetup",
+  "writer.setHeaderFooter",
+  "writer.insertPageBreak",
+  "writer.addSectionBreak",
+  "writer.updateSection",
+  "writer.deleteSectionBreak",
   "table.setCell",
   "table.addRow",
   "table.deleteRow",

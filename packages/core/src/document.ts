@@ -3,9 +3,24 @@
  * The same code drives server authoritative state and the local engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterPageSetup } from "./types.ts";
+import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterSection, type WriterSectionStartType } from "./types.ts";
 import { evaluatedCellText } from "./calc.ts";
 import { aiIdentityUsername } from "./identity.ts";
+import {
+  FIRST_SECTION_ID,
+  MAX_SECTION_ID_LENGTH,
+  MAX_WRITER_SECTIONS,
+  applyPageSetupPatch,
+  cloneHeaderFooterSlot,
+  createDefaultPageSetup,
+  isPlainObject,
+  isWriterSectionStartType,
+  mergeHeaderFooterSlot,
+  normalizePageSetup,
+  resolvePageSetup,
+  validateSectionId,
+  type ResolvedPageSetup
+} from "./page-setup.ts";
 
 let idCounter = 0;
 export function newId(prefix = "id"): string {
@@ -47,6 +62,9 @@ function findTextTarget(doc: DocData, targetId: string): { get: () => string; se
   if (doc.kind === "writer" && doc.writer) {
     const b = doc.writer.blocks.find((x) => x.id === targetId);
     if (!b) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+    if (b.type === "pageBreak" || b.type === "sectionBreak") {
+      throw new TfoError("E_TARGET_NOT_FOUND", `Writer block is a break node: ${targetId}`);
+    }
     return { id: b.id, get: () => b.text, set: (v) => (b.text = v) };
   }
   if (doc.kind === "pdf" && doc.pdf) {
@@ -68,7 +86,7 @@ export interface ApplyResult {
   changed: ChangedRange;
 }
 
-const WRITER_BLOCK_TYPES: WriterBlockType[] = ["paragraph", "heading", "list", "table"];
+const WRITER_BLOCK_TYPES: WriterBlockType[] = ["paragraph", "heading", "list", "table", "pageBreak", "sectionBreak"];
 const ALIGN_VALUES: TextAlign[] = ["left", "center", "right", "justify"];
 const CALC_NUMBER_FORMATS: CalcNumberFormat[] = ["general", "number", "currency", "percent", "date", "text"];
 const SLIDE_LAYOUTS: SlideLayout[] = ["title", "title-content", "section", "blank"];
@@ -78,12 +96,12 @@ function validColor(value: unknown): value is string {
   return typeof value === "string" && HEX_COLOR.test(value);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+function defaultPageSetupResolved(): ResolvedPageSetup {
+  return createDefaultPageSetup();
 }
 
-export function defaultPageSetup(): WriterPageSetup {
-  return { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" };
+export function defaultPageSetup(): ResolvedPageSetup {
+  return defaultPageSetupResolved();
 }
 
 function normalizeTableRows(raw: unknown): { rows: string[][]; headerRow: boolean } {
@@ -118,6 +136,19 @@ function sanitizeWriterBlock(raw: Record<string, unknown>): WriterBlock {
   if (typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "block id required");
   if (raw.id.length > 128) throw new TfoError("E_INVALID_PAYLOAD", "block id too long");
   const block: WriterBlock = { id: raw.id, type, text: String(raw.text ?? "").slice(0, 100_000) };
+  if (type === "pageBreak") {
+    return { id: raw.id, type: "pageBreak", text: "" };
+  }
+  if (type === "sectionBreak") {
+    const breakBlock: WriterBlock = { id: raw.id, type: "sectionBreak", text: "" };
+    if (raw.sectionId !== undefined) {
+      if (typeof raw.sectionId !== "string" || !raw.sectionId || raw.sectionId.length > 128) {
+        throw new TfoError("E_INVALID_PAYLOAD", "Invalid sectionId");
+      }
+      breakBlock.sectionId = raw.sectionId;
+    }
+    return breakBlock;
+  }
   if (type === "heading") block.level = clamp(Number(raw.level ?? 1), 1, 6);
   if (type === "list") block.listStyle = raw.listStyle === "number" ? "number" : "bullet";
   if (type === "table") {
@@ -140,6 +171,82 @@ function sanitizeWriterBlock(raw: Record<string, unknown>): WriterBlock {
   if (raw.spaceBefore !== undefined) block.spaceBefore = clamp(Number(raw.spaceBefore), 0, 96);
   if (raw.spaceAfter !== undefined) block.spaceAfter = clamp(Number(raw.spaceAfter), 0, 96);
   return block;
+}
+
+function requireWriter(doc: DocData, command: string): NonNullable<DocData["writer"]> {
+  if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", `${command} requires writer`);
+  return doc.writer;
+}
+
+function parseExplicitSectionId(payload: Record<string, unknown>): { sectionId: string; explicit: boolean } {
+  if (payload.sectionId === undefined) return { sectionId: FIRST_SECTION_ID, explicit: false };
+  if (typeof payload.sectionId !== "string" || !payload.sectionId || payload.sectionId.length > MAX_SECTION_ID_LENGTH) {
+    throw new TfoError("E_INVALID_PAYLOAD", "Invalid sectionId");
+  }
+  return { sectionId: payload.sectionId, explicit: true };
+}
+
+interface PageTarget {
+  isFirst: boolean;
+  previous: ResolvedPageSetup;
+  section?: WriterSection;
+  set: (page: ResolvedPageSetup) => void;
+}
+
+function findPageTarget(doc: DocData, sectionId: string, command: string): PageTarget {
+  const writer = requireWriter(doc, command);
+  if (sectionId === FIRST_SECTION_ID) {
+    const previous = resolvePageSetup(writer.page ?? createDefaultPageSetup());
+    return {
+      isFirst: true,
+      previous,
+      set: (page) => {
+        writer.page = page;
+      }
+    };
+  }
+  const section = (writer.sections ?? []).find((item) => item.id === sectionId);
+  if (!section) throw new TfoError("E_TARGET_NOT_FOUND", `Writer section not found: ${sectionId}`);
+  const previous = resolvePageSetup(section.page);
+  return {
+    isFirst: false,
+    previous,
+    section,
+    set: (page) => {
+      section.page = page;
+    }
+  };
+}
+
+function resolveBreakInsertPosition(
+  writer: NonNullable<DocData["writer"]>,
+  payload: Record<string, unknown>,
+  rejectBreakTarget: boolean
+): number {
+  const afterIdRaw = payload.afterId;
+  if (afterIdRaw !== undefined && afterIdRaw !== null) {
+    if (typeof afterIdRaw !== "string") throw new TfoError("E_INVALID_PAYLOAD", "afterId must be a string");
+    const afterIndex = writer.blocks.findIndex((block) => block.id === afterIdRaw);
+    if (afterIndex < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${afterIdRaw}`);
+    const afterBlock = writer.blocks[afterIndex]!;
+    if (rejectBreakTarget && (afterBlock.type === "pageBreak" || afterBlock.type === "sectionBreak")) {
+      throw new TfoError("E_TARGET_NOT_FOUND", `Cannot insert after break block: ${afterIdRaw}`);
+    }
+    return afterIndex + 1;
+  }
+  if (payload.index !== undefined) {
+    const n = Number(payload.index);
+    if (!Number.isFinite(n)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid index");
+    return clamp(n, 0, writer.blocks.length);
+  }
+  return writer.blocks.length;
+}
+
+function validateNewBlockId(value: unknown, blocks: WriterBlock[]): string {
+  if (typeof value !== "string" || !value) throw new TfoError("E_INVALID_PAYLOAD", "Invalid block id");
+  if (value.length > 128) throw new TfoError("E_INVALID_PAYLOAD", "block id too long");
+  if (blocks.some((block) => block.id === value)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
+  return value;
 }
 
 function sanitizeSlide(raw: Record<string, unknown>, fallbackId?: string): Slide {
@@ -346,6 +453,9 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const targetId = String(payload.targetId ?? "");
       const block = doc.writer.blocks.find((b) => b.id === targetId);
       if (!block) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      if (block.type === "pageBreak" || block.type === "sectionBreak") {
+        throw new TfoError("E_TARGET_NOT_FOUND", `Writer block is a break node: ${targetId}`);
+      }
       if (block.type === "table") throw new TfoError("E_INVALID_PAYLOAD", "Table blocks use table.* commands");
       const previous: WriterBlock = { ...block };
       if (payload.blockType !== undefined) {
@@ -429,6 +539,10 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const targetId = String(payload.targetId ?? "");
       const index = doc.writer.blocks.findIndex((b) => b.id === targetId);
       if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      const existing = doc.writer.blocks[index]!;
+      if (existing.type === "sectionBreak") {
+        throw new TfoError("E_INVALID_PAYLOAD", "Use writer.deleteSectionBreak to delete a section break");
+      }
       if (doc.writer.blocks.length <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A document needs at least one block");
       const [removed] = doc.writer.blocks.splice(index, 1);
       return { doc, inverse: "writer.insertBlock", inversePayload: { index, block: removed }, changed: { targetId } };
@@ -438,6 +552,9 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const raw = payload.block;
       if (!isPlainObject(raw)) throw new TfoError("E_INVALID_PAYLOAD", "block required");
       const block = sanitizeWriterBlock(raw);
+      if (block.type === "sectionBreak") {
+        throw new TfoError("E_INVALID_PAYLOAD", "Use writer.addSectionBreak to insert a section break");
+      }
       const index = clamp(Number(payload.index ?? doc.writer.blocks.length), 0, doc.writer.blocks.length);
       if (doc.writer.blocks.some((b) => b.id === block.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
       doc.writer.blocks.splice(index, 0, block);
@@ -476,26 +593,179 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
     }
     case "writer.setPageSetup": {
-      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.setPageSetup requires writer");
-      const previous: WriterPageSetup = { ...(doc.writer.page ?? defaultPageSetup()) };
-      const next: WriterPageSetup = { ...previous };
-      if (payload.size !== undefined) {
-        if (payload.size !== "a4" && payload.size !== "letter") throw new TfoError("E_INVALID_PAYLOAD", "size must be a4 or letter");
-        next.size = payload.size;
+      requireWriter(doc, "writer.setPageSetup");
+      const { sectionId, explicit } = parseExplicitSectionId(payload);
+      const target = findPageTarget(doc, sectionId, "writer.setPageSetup");
+      const previous = target.previous;
+      const next = applyPageSetupPatch(previous, payload, { mode: "command" });
+      target.set(next);
+      const changedTarget = sectionId === FIRST_SECTION_ID && !explicit ? "page" : sectionId;
+      const inversePayload: Record<string, unknown> = { page: previous };
+      if (explicit || sectionId !== FIRST_SECTION_ID) inversePayload.sectionId = sectionId;
+      return { doc, inverse: "writer.setPageSetup", inversePayload, changed: { targetId: changedTarget } };
+    }
+    case "writer.setHeaderFooter": {
+      requireWriter(doc, "writer.setHeaderFooter");
+      const { sectionId, explicit } = parseExplicitSectionId(payload);
+      const target = findPageTarget(doc, sectionId, "writer.setHeaderFooter");
+      const kind = payload.kind;
+      if (kind !== "header" && kind !== "footer") throw new TfoError("E_INVALID_PAYLOAD", "kind must be header or footer");
+      const variant = payload.variant;
+      if (variant !== "default" && variant !== "first" && variant !== "even") {
+        throw new TfoError("E_INVALID_PAYLOAD", "variant must be default, first or even");
       }
-      if (payload.orientation !== undefined) {
-        if (payload.orientation !== "portrait" && payload.orientation !== "landscape") throw new TfoError("E_INVALID_PAYLOAD", "orientation must be portrait or landscape");
-        next.orientation = payload.orientation;
+      const page = target.previous;
+      const set = kind === "header" ? page.headers : page.footers;
+      const previousSlot = cloneHeaderFooterSlot(set[variant]);
+      const nextSlot = mergeHeaderFooterSlot(previousSlot, payload.slot, { mode: "command" });
+      set[variant] = nextSlot;
+      const next = normalizePageSetup(page, { mode: "command" });
+      target.set(next);
+      const changedTarget = sectionId === FIRST_SECTION_ID && !explicit ? "page" : sectionId;
+      const inversePayload: Record<string, unknown> = { kind, variant, slot: previousSlot };
+      if (explicit || sectionId !== FIRST_SECTION_ID) inversePayload.sectionId = sectionId;
+      return { doc, inverse: "writer.setHeaderFooter", inversePayload, changed: { targetId: changedTarget } };
+    }
+    case "writer.insertPageBreak": {
+      const writer = requireWriter(doc, "writer.insertPageBreak");
+      const blockId = payload.id !== undefined ? validateNewBlockId(payload.id, writer.blocks) : newId("b");
+      const index = resolveBreakInsertPosition(writer, payload, true);
+      const block: WriterBlock = { id: blockId, type: "pageBreak", text: "" };
+      writer.blocks.splice(index, 0, block);
+      return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: blockId }, changed: { targetId: blockId } };
+    }
+    case "writer.addSectionBreak": {
+      const writer = requireWriter(doc, "writer.addSectionBreak");
+      const existingSections = writer.sections ?? [];
+      if (1 + existingSections.length >= MAX_WRITER_SECTIONS) {
+        throw new TfoError("E_INVALID_PAYLOAD", `A document cannot exceed ${MAX_WRITER_SECTIONS} sections`);
       }
-      if (payload.margin !== undefined) {
-        const margin = Number(payload.margin);
-        if (!Number.isFinite(margin)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid margin");
-        next.margin = Math.max(5, Math.min(40, margin));
+      if (payload.blockId !== undefined && payload.id !== undefined && payload.blockId !== payload.id) {
+        throw new TfoError("E_INVALID_PAYLOAD", "blockId and id must match when both are provided");
       }
-      if (payload.header !== undefined) next.header = String(payload.header).slice(0, 200);
-      if (payload.footer !== undefined) next.footer = String(payload.footer).slice(0, 200);
-      doc.writer.page = next;
-      return { doc, inverse: "writer.setPageSetup", inversePayload: { ...previous }, changed: { targetId: "page" } };
+      const rawBlockId = payload.blockId !== undefined ? payload.blockId : payload.id;
+      const blockId = rawBlockId !== undefined ? validateNewBlockId(rawBlockId, writer.blocks) : newId("b");
+      let sectionId: string;
+      if (payload.sectionId !== undefined) {
+        sectionId = validateSectionId(payload.sectionId);
+        if (sectionId === FIRST_SECTION_ID) throw new TfoError("E_INVALID_PAYLOAD", "sectionId sec-0 is reserved for the first section");
+        if (existingSections.some((item) => item.id === sectionId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate section id");
+      } else {
+        do {
+          sectionId = newId("sec");
+        } while (sectionId === FIRST_SECTION_ID || existingSections.some((item) => item.id === sectionId));
+        if (sectionId.length > MAX_SECTION_ID_LENGTH) sectionId = sectionId.slice(0, MAX_SECTION_ID_LENGTH);
+      }
+      let startType: WriterSectionStartType = "nextPage";
+      if (payload.startType !== undefined) {
+        if (!isWriterSectionStartType(payload.startType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid section startType");
+        startType = payload.startType;
+      }
+      const index = resolveBreakInsertPosition(writer, payload, false);
+      const breaksBefore = writer.blocks.slice(0, index).filter((block) => block.type === "sectionBreak").length;
+      const insertAt = Math.min(breaksBefore, existingSections.length);
+      let previousPage: ResolvedPageSetup;
+      if (insertAt === 0) previousPage = resolvePageSetup(writer.page ?? createDefaultPageSetup());
+      else {
+        const previousSection = existingSections[insertAt - 1];
+        previousPage = previousSection
+          ? resolvePageSetup(previousSection.page)
+          : resolvePageSetup(writer.page ?? createDefaultPageSetup());
+      }
+      let page: ResolvedPageSetup;
+      if (payload.page === undefined || payload.page === null) {
+        page = previousPage;
+      } else {
+        if (!isPlainObject(payload.page)) throw new TfoError("E_INVALID_PAYLOAD", "page must be an object");
+        page = applyPageSetupPatch(previousPage, payload.page, { mode: "command", allowStructured: true });
+      }
+      const block: WriterBlock = { id: blockId, type: "sectionBreak", text: "", sectionId };
+      const section: WriterSection = { id: sectionId, startType, page };
+      writer.blocks.splice(index, 0, block);
+      const nextSections = [...existingSections];
+      nextSections.splice(insertAt, 0, section);
+      writer.sections = nextSections;
+      return { doc, inverse: "writer.deleteSectionBreak", inversePayload: { targetId: blockId }, changed: { targetId: sectionId } };
+    }
+    case "writer.updateSection": {
+      requireWriter(doc, "writer.updateSection");
+      const sectionId = String(payload.sectionId ?? "");
+      const target = findPageTarget(doc, sectionId, "writer.updateSection");
+      const hasSection = payload.section !== undefined;
+      const hasStartType = payload.startType !== undefined;
+      const hasPage = payload.page !== undefined;
+      if (hasSection) {
+        if (hasStartType || hasPage) throw new TfoError("E_INVALID_PAYLOAD", "section cannot be combined with startType or page");
+        if (!isPlainObject(payload.section)) throw new TfoError("E_INVALID_PAYLOAD", "section must be an object");
+        const rawSection = payload.section;
+        if (rawSection.id !== undefined && rawSection.id !== sectionId) {
+          throw new TfoError("E_INVALID_PAYLOAD", "section.id must match sectionId");
+        }
+        if (target.isFirst) {
+          if (rawSection.startType !== undefined) throw new TfoError("E_INVALID_PAYLOAD", "First section cannot have startType");
+          if (!isPlainObject(rawSection.page)) throw new TfoError("E_INVALID_PAYLOAD", "section.page must be an object");
+          const previousPage = target.previous;
+          const nextPage = applyPageSetupPatch(previousPage, rawSection.page, { mode: "command", allowStructured: true });
+          target.set(nextPage);
+          return { doc, inverse: "writer.setPageSetup", inversePayload: { page: previousPage }, changed: { targetId: sectionId } };
+        }
+        const nextStartType = rawSection.startType;
+        if (!isWriterSectionStartType(nextStartType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid section startType");
+        if (!isPlainObject(rawSection.page)) throw new TfoError("E_INVALID_PAYLOAD", "section.page must be an object");
+        const previousSection = target.section!;
+        const previousFull: WriterSection = { id: previousSection.id, startType: previousSection.startType, page: target.previous };
+        const nextPage = normalizePageSetup(rawSection.page, { mode: "command" });
+        previousSection.startType = nextStartType;
+        previousSection.page = nextPage;
+        return { doc, inverse: "writer.updateSection", inversePayload: { sectionId, section: previousFull }, changed: { targetId: sectionId } };
+      }
+      if (target.isFirst) {
+        if (hasStartType) throw new TfoError("E_INVALID_PAYLOAD", "First section cannot have startType");
+        const previousPage = target.previous;
+        if (hasPage) {
+          if (!isPlainObject(payload.page)) throw new TfoError("E_INVALID_PAYLOAD", "page must be an object");
+          const nextPage = applyPageSetupPatch(previousPage, payload.page, { mode: "command", allowStructured: true });
+          target.set(nextPage);
+        }
+        return { doc, inverse: "writer.setPageSetup", inversePayload: { page: previousPage }, changed: { targetId: sectionId } };
+      }
+      const previousSection = target.section!;
+      const previousFull: WriterSection = { id: previousSection.id, startType: previousSection.startType, page: target.previous };
+      const nextStartType = payload.startType;
+      if (hasStartType) {
+        if (!isWriterSectionStartType(nextStartType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid section startType");
+      }
+      let nextPage: ResolvedPageSetup | undefined;
+      if (hasPage) {
+        if (!isPlainObject(payload.page)) throw new TfoError("E_INVALID_PAYLOAD", "page must be an object");
+        nextPage = applyPageSetupPatch(target.previous, payload.page, { mode: "command", allowStructured: true });
+      }
+      if (hasStartType) previousSection.startType = nextStartType as WriterSectionStartType;
+      if (nextPage) previousSection.page = nextPage;
+      return { doc, inverse: "writer.updateSection", inversePayload: { sectionId, section: previousFull }, changed: { targetId: sectionId } };
+    }
+    case "writer.deleteSectionBreak": {
+      const writer = requireWriter(doc, "writer.deleteSectionBreak");
+      const targetId = String(payload.targetId ?? "");
+      const blockIndex = writer.blocks.findIndex((block) => block.id === targetId);
+      if (blockIndex < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      const block = writer.blocks[blockIndex]!;
+      if (block.type !== "sectionBreak") throw new TfoError("E_INVALID_PAYLOAD", "Target block is not a section break");
+      const sections = writer.sections ?? [];
+      const sectionIndex = sections.findIndex((item) => item.id === block.sectionId);
+      if (sectionIndex < 0) throw new TfoError("E_TARGET_NOT_FOUND", "Section not found for section break");
+      const removed = sections[sectionIndex]!;
+      const previousPage = resolvePageSetup(removed.page);
+      writer.blocks.splice(blockIndex, 1);
+      const nextSections = sections.filter((_, index) => index !== sectionIndex);
+      if (nextSections.length) writer.sections = nextSections;
+      else delete writer.sections;
+      return {
+        doc,
+        inverse: "writer.addSectionBreak",
+        inversePayload: { blockId: targetId, sectionId: removed.id, startType: removed.startType, page: previousPage, index: blockIndex },
+        changed: { targetId }
+      };
     }
     case "table.setCell": {
       const block = findTableBlock(doc, String(payload.targetId ?? ""));
@@ -786,6 +1056,7 @@ export function plainText(doc: DocData): string {
   switch (doc.kind) {
     case "writer":
       return (doc.writer?.blocks ?? [])
+        .filter((b) => b.type !== "pageBreak" && b.type !== "sectionBreak")
         .map((b) => {
           if (b.type === "table" && b.rows) return b.rows.map((row) => row.join("\t")).join("\n");
           return b.text;
