@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/view-close.schema.json",
+  "title": "TheFreeOffice View API v0 view.close / view.closed",
+  "description": "Client request to release a view and the server acknowledgement. When view_id is omitted the server uses the connection's current view id.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "view.close" },
+        "view_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "view_id"],
+      "properties": {
+        "type": { "const": "view.closed" },
+        "view_id": { "type": "string" }
+      }
+    }
+  }
+}

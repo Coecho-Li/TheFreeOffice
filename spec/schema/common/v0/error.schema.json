@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/common/v0/error.schema.json",
+  "title": "TheFreeOffice common protocol error v0",
+  "description": "Shared error object used by HTTP error bodies ({error:{...}}) and planned JSON-RPC 2.0 error.data mapping. Codes are stable E_* identifiers catalogued by the relevant protocol spec; clients must treat unknown E_* codes as non-retryable unless retryable is true.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message", "retryable"],
+  "properties": {
+    "code": {
+      "type": "string",
+      "pattern": "^E_[A-Z0-9_]+$",
+      "description": "Stable TFO error code (for example E_FORBIDDEN, E_INVALID_PAYLOAD, E_RATE_LIMITED)."
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable diagnostic message; never contains secrets or document content."
+    },
+    "retryable": {
+      "type": "boolean",
+      "description": "Whether retrying the same request may succeed."
+    },
+    "retry_after_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional hint for retryable errors (for example rate limiting)."
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Optional structured error details specific to the error code."
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional correlation/request identifier echoed by the peer."
+    }
+  }
+}

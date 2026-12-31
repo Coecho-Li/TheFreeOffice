@@ -45,7 +45,9 @@
 }
 ```
 
-能力协商：双方支持的集合取交集；服务端强制字段（`a11y: true`、`compression: ["png"]`）在 v0 不可降级；未知字段忽略。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
+- 消息、字段与状态以 `spec/schema/view/v0/*.schema.json` 为准；当前 schema 覆盖 handshake（`hello`、`welcome`）、文档 attach/sync、view 生命周期、`input.command`/`ack`、`error` 通用事件信封、`snapshot` 与 `rev.committed`。
+
+能力协商：双方支持的集合取交集；服务端默认能力（`a11y: true`、`compression: ["png"]`、`replay: true`、`max_frame_bytes: 8388608`、`heartbeat_ms: 15000`）在 v0 目标中不可降级；当前实现接受客户端将 `command_extensions`/`a11y` 置为 `false` 并忽略未知能力字段。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
 
 ## 2. 控制消息（JSON 文本帧）
 
@@ -53,22 +55,24 @@
 
 | 类型 | 方向 | 说明 |
 | --- | --- | --- |
-| `doc.attach` | C→S | `{doc_id, request_id?}`；回复 `doc.attached` 含 `rev`、`permission`、`readonly`、`snapshot`、`local?` |
-| `doc.sync` | C→S | 请求权威快照；回复 `doc.sync` |
+| `doc.attach` | C→S | `{doc_id, request_id?}`；回复 `doc.attached` 含 `rev`、`permission`、`readonly`、`snapshot`；Host 本地网关额外返回 `local:true` 与相对 `path?` |
+| `doc.sync` | C→S / S→C | 请求 `{type:"doc.sync", request_id?}`；回复同类型消息含 `snapshot`、`rev`（server 还含 `seq`，Host 当前省略 `seq`） |
 | `view.create` | C→S | 创建用户 view；回复 `view.created`（`view_id`、`user_id`、`permission`） |
-| `view.close` | C→S | 释放 view |
+| `view.close` | C→S | 释放 view（`view_id?`，省略时使用连接当前 view）；回复 `view.closed`（`view_id`） |
 | `input.command` | C→S | 语义输入事务，见 §3 |
-| `tile.get` | C→S | 请求区域 tile；服务器先发二进制 PNG 帧，再发 `tile.data` |
+| `tile.get` | C→S | 请求区域 tile；服务器先发二进制 PNG 帧，再发 `tile.data`（当前为合成 64×64 PNG） |
 | `cursor.update` | C→S | 广播 presence；服务器对其他连接发 `cursor.updated` |
 | `save.request` | C→S | 原子保存并推进持久化 ETag；回复 `save.status` |
 | `ping` / `pong` | C↔S | 应用层心跳；服务器同时每 15s 发 WebSocket ping |
-| `rev.committed` | S→all | 权威提交事件（含 `rev`、`parent_rev`、`hash`、`ts`、`author`、`attribution`、`view_id`、`changed_ranges`） |
+| `rev.committed` | S→all | 权威提交事件（含 `rev`、`parent_rev`、`hash`、`ts`、`author`、`attribution`、`view_id`、`changed_ranges`；schema 见 `rev-committed.schema.json`） |
 | `tiles.invalidated` | S→all | `{rev, seq, rect}` |
-| `session.closed` | S→all | 会话撤销/权限回收/文档删除 |
-| `permission.changed` | S→all | 权限降级；编辑器立即变只读 |
-| `resync_required` | S→C | 重放缓冲不足，客户端应 `doc.sync` |
-| `replay.complete` | S→C | 重连后重放结束 |
-| `error` | S→C | `{error: {code, message, retryable, retry_after_ms?}}` |
+| `save.status` | S→C/all | `{status:"saved", rev, etag}`（可带 `request_id`） |
+| `cursor.updated` | S→others | `{view_id, user_id, cursor:{view_id,user_id,anchor,head}}` |
+| `session.closed` | S→all | 会话撤销/权限回收/文档删除（`reason` 如 `E_FORBIDDEN`、`E_DOC_DELETED`、`E_SESSION_REVOKED`） |
+| `permission.changed` | S→all | 权限降级（`doc_id`、`permission`）；编辑器立即变只读 |
+| `resync_required` | S→C | 重放缓冲不足（`rev`、`seq`），客户端应 `doc.sync` |
+| `replay.complete` | S→C | 重连后重放结束（`seq`） |
+| `error` | S→C | `{request_id?, error: {code, message, retryable?, retry_after_ms?}}`；`TfoError` 派生错误包含 `retryable`，部分内联错误当前省略该字段（客户端按 `false` 处理）；schema 见 `error.schema.json` |
 
 未知消息类型必须被忽略或返回 `E_UNKNOWN_MESSAGE`，不得断开连接（协议错误除外）。
 
@@ -161,4 +165,4 @@ v0 payload 为 PNG tile。“最小 PNG”实现用于合成数据；接入 LOK 
 
 ## 7. 一致性套件
 
-`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts` 与 `packages/core/test/core.test.ts` 为可执行证据。机器可读 Schema 位于 `spec/schema/view/v0/`（`input-command.schema.json`、`rev-committed.schema.json`）。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`、`packages/core/src/capabilities.json`、本规范、Schema 与一致性用例。
+`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts` 与 `packages/core/test/core.test.ts` 为可执行证据。机器可读 Schema 位于 `spec/schema/view/v0/`：`snapshot.schema.json`、`hello.schema.json`、`welcome.schema.json`、`doc-attach.schema.json`、`doc-attached.schema.json`、`doc-sync.schema.json`、`view-create.schema.json`、`view-close.schema.json`、`input-command.schema.json`、`ack.schema.json`、`error.schema.json`、`event.schema.json`、`rev-committed.schema.json`。`scripts/validate-protocols.mjs` 静态校验 schema/JSON/catalog 引用；二进制 IDL、AsyncAPI 与可执行 schema runner 仍为后续项。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`、`packages/core/src/capabilities.json`、本规范、Schema 与一致性用例。

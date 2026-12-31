@@ -9,17 +9,26 @@ machine-readable contracts.
   `../docs/architecture/interface-protocols.md` for the rule and required
   sections.
 - `view-api-v0.md` — View API v0 baseline (public WSS protocol).
+- `server-api-v0.md` — embedded server `/api/*` HTTP API v0 (auth, docs, embed,
+  connectors, health); OpenAPI contract `openapi/server-v0.yaml`.
+- `host-api-v0.md` — Host loopback `/host/*` + `/app` bootstrap HTTP API v0 and
+  `/view` WebSocket reuse; OpenAPI contract `openapi/host-v0.yaml`.
+- `engine-ipc-v0.md` — current private Host↔local-engine IPC (4-byte big-endian
+  length-prefixed JSON frames; NOT JSON-RPC 2.0 yet) with planned JSON-RPC 2.0 target.
+- `local-doc-v0.md` — internal `.tfo` local document envelope `tfo-doc-v1`.
 - `ai-agent-v0.md` — AI provider / whole-document agent v0 contract and AI
   content-attribution rules (`username_AI` pseudo identity; real usernames
   forbid `_`).
 - `office-formats-v0.md` — clean-room standard office format contract
   (DOCX/XLSX/PPTX, ODT/ODS/ODP, text/Markdown/CSV/HTML import) and the server
-  import/export plus Host local import endpoints.
+  import/export plus Host local import endpoints; format options/import-result
+  schemas and `.tfo` envelope link.
 - `../docs/architecture/feature-audit.md` — LibreOffice client feature audit
   mapped to the 33-command semantic catalog, UI, schemas and conformance cases.
-- `schema/`, `openapi/`, `asyncapi/`, `idl/` (planned) — normative JSON Schema
-  2020-12, OpenAPI 3.1, AsyncAPI 3 and binary frame IDL artifacts referenced by
-  the catalog.
+- `schema/` — normative JSON Schema 2020-12 artifacts (`common/v0`, `view/v0`,
+  `ai/v0`, `office-formats/v0`, `engine/v0`, `local-doc/v1`).
+- `openapi/` — OpenAPI 3.1 contracts (`server-v0.yaml`, `host-v0.yaml`);
+  `asyncapi/` and `idl/` remain planned/placeholder directories.
 
 ## Rules
 

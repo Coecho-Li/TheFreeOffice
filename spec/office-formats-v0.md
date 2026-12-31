@@ -33,10 +33,22 @@ Import-only text formats:
 `pdf` is export-only for the semantic model. PDF import and legacy binary
 formats (`.doc`, `.xls`, `.ppt`) are explicitly unsupported.
 
+Machine-readable operation contracts:
+
+- [`spec/schema/office-formats/v0/format-descriptor.schema.json`](../schema/office-formats/v0/format-descriptor.schema.json) — format descriptors.
+- [`spec/schema/office-formats/v0/format-options.schema.json`](../schema/office-formats/v0/format-options.schema.json) — format/kind/direction and implemented import/export options (`locale`, `titleOverride`, `filename`).
+- [`spec/schema/office-formats/v0/import-result.schema.json`](../schema/office-formats/v0/import-result.schema.json) — structured import result with `warnings[]` (`code`/`message`/`path`) and `errors[]` (shared error schema).
+- [`spec/schema/common/v0/error.schema.json`](../schema/common/v0/error.schema.json) — shared `E_*` error object.
+
+Current importers throw `TfoError` and return `DocData`; they do not yet emit structured
+`warnings[]`. The options/import-result schemas are the draft contract for adding lossless
+degradation diagnostics in follow-up work without silently dropping content.
+
 ## 2. Core facade (`@tfo/core`, `packages/core/src/office-formats.ts`)
 
 Machine-readable descriptor schema:
 [`spec/schema/office-formats/v0/format-descriptor.schema.json`](../schema/office-formats/v0/format-descriptor.schema.json).
+Options and import-result/warning contracts are listed in §1 above.
 
 ```ts
 type OfficeFormat = "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp";
@@ -140,6 +152,17 @@ exactly like other `/api/docs` mutations. No embedded bearer tokens accepted.
   in the file's extension format (`docx`/`odt`/`xlsx`/`ods`/`pptx`/`odp`/
   `txt`/`md`/`html`/`csv`) or a `tfo-doc-v1` JSON envelope for `.tfo` files.
 
+### 2.1 `.tfo` local document envelope (`tfo-doc-v1`)
+
+`.tfo` files and non-standard persistence extensions use the internal JSON envelope
+`{ "format": "tfo-doc-v1", "kind": DocKind, "title": string, "data": DocData }`.
+It is documented as a separate internal protocol boundary:
+[`spec/local-doc-v0.md`](local-doc-v0.md) (catalog entry `tfo-local-doc-v0@1`) with schema
+[`spec/schema/local-doc/v1/envelope.schema.json`](../schema/local-doc/v1/envelope.schema.json).
+Current loader checks only `format === "tfo-doc-v1" && data`; schema validation, size limits
+and version migrations are not implemented yet, and this envelope is not exposed through the
+public `/api/docs/import` endpoint.
+
 ## 7. UI surfaces
 
 - Editor File menu and command palette offer `DOCX`/`ODT` (Writer),
@@ -151,16 +174,22 @@ exactly like other `/api/docs` mutations. No embedded bearer tokens accepted.
 
 ## 8. Error catalog
 
-| Code | Meaning |
-| --- | --- |
-| `E_IMPORT_FAILED` | Corrupt package, missing required part or empty file |
-| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.doc/.xls/.ppt`) |
-| `E_IMPORT_TOO_LARGE` | File or archive expansion exceeds limits |
-| `E_INVALID_ARCHIVE` | Invalid ZIP structure, CRC mismatch or truncated entry |
-| `E_UNSUPPORTED_COMPRESSION` | ZIP method other than STORE/DEFLATE or no `DecompressionStream` |
-| `E_INVALID_XML` | Malformed XML package part |
-| `E_FORMAT_MISMATCH` | Document kind cannot be serialized in the requested format |
-| `E_INVALID_PAYLOAD` | Unknown format identifier |
+| Code | Meaning | Retryable |
+| --- | --- | --- |
+| `E_IMPORT_FAILED` | Corrupt package, missing required part or empty file | no |
+| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.doc/.xls/.ppt`) | no |
+| `E_IMPORT_TOO_LARGE` | File or archive expansion exceeds limits | no |
+| `E_INVALID_ARCHIVE` | Invalid ZIP structure, CRC mismatch or truncated entry | no |
+| `E_UNSUPPORTED_COMPRESSION` | ZIP method other than STORE/DEFLATE or no `DecompressionStream` | no |
+| `E_INVALID_XML` | Malformed XML package part | no |
+| `E_FORMAT_MISMATCH` | Document kind cannot be serialized in the requested format | no |
+| `E_INVALID_PAYLOAD` | Unknown format identifier | no |
+| `E_PAYLOAD_TOO_LARGE` | HTTP upload exceeds the 64 MiB body limit | no |
+
+Shared error object schema: [`spec/schema/common/v0/error.schema.json`](../schema/common/v0/error.schema.json)
+(`code`/`message`/`retryable`, optional `retry_after_ms`/`details`). Import warnings (when
+emitted in a future structured import result) use `import-result.schema.json` with
+`warnings[].code`/`message`/`path`.
 
 ## 9. Limitations and follow-up
 

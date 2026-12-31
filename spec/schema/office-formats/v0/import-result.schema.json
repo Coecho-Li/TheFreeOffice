@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/office-formats/v0/import-result.schema.json",
+  "title": "TheFreeOffice standard format import result v0",
+  "description": "Structured result envelope for standard-format import: selected format/kind, non-fatal warnings (code/message/path) and error codes. The current clean-room facade throws TfoError and returns DocData directly, so warnings are a forward contract that existing importers do not emit yet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "warnings", "errors"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "enum": ["docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "md", "csv", "html"],
+      "description": "Detected/imported format."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["writer", "calc", "impress", "pdf"],
+      "description": "Document kind determined by the import (pdf import is currently unsupported and reported in errors)."
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Derived or overridden document title."
+    },
+    "warnings": {
+      "type": "array",
+      "description": "Non-fatal diagnostics for content that was degraded or skipped during import.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^E_[A-Z0-9_]+$",
+            "description": "Stable warning code, for example E_UNSUPPORTED_FEATURE or E_DEGRADED_LAYOUT."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional archive part, XML element path or JSON Pointer locating the affected content."
+          }
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "description": "Fatal or collected error codes (empty on success). Entries use the shared common error schema.",
+      "items": {
+        "$ref": "https://thefreeoffice.org/spec/schema/common/v0/error.schema.json"
+      }
+    }
+  }
+}

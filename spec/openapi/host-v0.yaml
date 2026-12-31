@@ -1,0 +1,515 @@
+openapi: 3.1.0
+info:
+  title: TheFreeOffice Host Local Loopback API
+  version: "0"
+  description: |
+    Minimal but accurate OpenAPI 3.1 contract for the Host loopback gateway
+    implemented in apps/host-gateway/src/app.ts (protocol tfo-host-api@0,
+    spec/host-api-v0.md). Loopback only. Auth is a one-time bootstrap token
+    exchanged for the HttpOnly SameSite=Strict tfo_host cookie; all POST routes
+    require x-csrf-token from GET /host/me. The /view WebSocket on the same
+    loopback server implements tfo-view.v0 (spec/view-api-v0.md) and is not
+    modelled as an OpenAPI path here. Error bodies are {error:{code,message}}
+    (optional retryable); the shared common error schema is the HTTP target.
+  license:
+    name: CC BY-SA 4.0
+servers:
+  - url: http://127.0.0.1:0
+    description: Loopback listener with an ephemeral port; use the port from bootstrapUrl
+paths:
+  /app:
+    get:
+      operationId: appBootstrap
+      summary: Exchange a one-time bootstrap token for a Host session cookie
+      description: |
+        Valid only once per process. On success sets tfo_host (HttpOnly,
+        SameSite=Strict, Path=/, 12h) and redirects 302 to /app/. The same
+        handler serves the bundled UI at /app, /, /m without bootstrap query.
+      security: []
+      parameters:
+        - name: bootstrap
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to /app/ with tfo_host cookie
+          headers:
+            Set-Cookie:
+              description: tfo_host=<session>; Path=/; SameSite=Strict; HttpOnly; Max-Age=43200
+              schema:
+                type: string
+            Location:
+              schema:
+                type: string
+                const: /app/
+        "401":
+          description: Bootstrap token invalid or already used (E_BOOTSTRAP_INVALID)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/me:
+    get:
+      operationId: hostMe
+      summary: Current local user, CSRF token and capability flags
+      security:
+        - hostCookie: []
+      responses:
+        "200":
+          description: Host session context
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostMeResponse"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+  /host/logout:
+    post:
+      operationId: hostLogout
+      summary: Revoke the Host session and clear the cookie
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+  /host/files:
+    get:
+      operationId: hostListFiles
+      summary: List files under the local workspace root
+      description: Recurses to depth 3, skips dot-prefixed names, sorted by mtimeMs descending.
+      security:
+        - hostCookie: []
+      responses:
+        "200":
+          description: File list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [files]
+                properties:
+                  files:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FileItem"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+  /host/files/create:
+    post:
+      operationId: hostCreateFile
+      summary: Create and save a new local document
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Sanitized filename; .tfo appended when no extension is given.
+                title:
+                  type: string
+                  maxLength: 200
+                kind:
+                  $ref: "#/components/schemas/DocKind"
+      responses:
+        "201":
+          description: Created document opened with a one-time ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenResult"
+        "400":
+          $ref: "#/components/responses/HostBadRequest"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "409":
+          description: File already exists (E_FILE_EXISTS)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/files/import:
+    post:
+      operationId: hostImportFile
+      summary: Import a standard format document into the local workspace
+      description: |
+        Raw request bytes (maximum 64 MiB). Filename comes from query filename
+        or header x-tfo-filename; existing names receive " (n)" suffixes.
+        Imported bytes are written to localRoot and opened via the local engine.
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: x-tfo-filename
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Imported document opened with a one-time ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenResult"
+        "400":
+          $ref: "#/components/responses/HostBadRequest"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "413":
+          description: File too large (E_IMPORT_TOO_LARGE / E_PAYLOAD_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Unsupported format or compression
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/files/open:
+    post:
+      operationId: hostOpenFile
+      summary: Open an existing file under the local workspace root
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  description: Workspace-relative path; traversal rejected with E_PATH_TRAVERSAL.
+                kind:
+                  $ref: "#/components/schemas/DocKind"
+      responses:
+        "200":
+          description: Opened document with a one-time ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpenResult"
+        "400":
+          $ref: "#/components/responses/HostBadRequest"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "404":
+          description: File not found (E_DOC_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/files/ticket:
+    post:
+      operationId: hostIssueTicket
+      summary: Issue a one-time View API ticket for an opened document
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [docId]
+              properties:
+                docId:
+                  type: string
+      responses:
+        "200":
+          description: One-time ticket (60s TTL, bound to docId and loopback Origin)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketResponse"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "404":
+          description: Document not opened (E_DOC_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/files/save:
+    post:
+      operationId: hostSaveFile
+      summary: Save an opened document through the local engine
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [docId]
+              properties:
+                docId:
+                  type: string
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveResult"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "404":
+          description: Document not opened (E_DOC_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /host/files/delete:
+    post:
+      operationId: hostDeleteFile
+      summary: Delete a file or directory under the local workspace root
+      security:
+        - hostCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  description: Workspace-relative path.
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/HostBadRequest"
+        "401":
+          $ref: "#/components/responses/HostAuthRequired"
+        "403":
+          $ref: "#/components/responses/HostCsrfRequired"
+        "404":
+          description: File not found (E_DOC_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    hostCookie:
+      type: apiKey
+      in: cookie
+      name: tfo_host
+      description: HttpOnly SameSite=Strict Host session cookie (12h TTL); requireHost returns 401 E_HOST_AUTH when missing/expired.
+  parameters:
+    CsrfToken:
+      name: x-csrf-token
+      in: header
+      required: true
+      description: Must equal csrfToken returned by GET /host/me; mismatch/missing returns 403 E_CSRF.
+      schema:
+        type: string
+  responses:
+    HostAuthRequired:
+      description: Missing/expired Host session (E_HOST_AUTH)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    HostCsrfRequired:
+      description: Missing/invalid CSRF header (E_CSRF)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    HostBadRequest:
+      description: Invalid payload or path traversal
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              pattern: "^E_[A-Z0-9_]+$"
+            message:
+              type: string
+              minLength: 1
+            retryable:
+              type: boolean
+              default: false
+    User:
+      type: object
+      required: [id, username, displayName, role]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [admin, user]
+    Capabilities:
+      type: object
+      required: [local_lok, offline, webdav_host, ai_sidebar, a11y_mirror]
+      properties:
+        local_lok:
+          type: boolean
+          description: Advertised by the reference gateway; currently backed by the reference local engine stand-in, not native LibreOfficeKit.
+        offline:
+          type: boolean
+        webdav_host:
+          type: boolean
+          description: Advertised capability flag; Host WebDAV sync client is not implemented yet.
+        ai_sidebar:
+          type: boolean
+        a11y_mirror:
+          type: boolean
+    HostMeResponse:
+      type: object
+      required: [mode, user, csrfToken, capabilities]
+      properties:
+        mode:
+          const: local
+        user:
+          $ref: "#/components/schemas/User"
+        csrfToken:
+          type: string
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+    DocKind:
+      type: string
+      enum: [writer, calc, impress, pdf]
+    FileItem:
+      type: object
+      required: [path, name, size, mtimeMs, kind]
+      properties:
+        path:
+          type: string
+          description: Workspace-relative path.
+        name:
+          type: string
+        size:
+          type: integer
+          minimum: 0
+        mtimeMs:
+          type: integer
+        kind:
+          $ref: "#/components/schemas/DocKind"
+    TicketResponse:
+      type: object
+      required: [docId, ticket, expiresAt]
+      properties:
+        docId:
+          type: string
+        ticket:
+          type: string
+        expiresAt:
+          type: integer
+    OpenResult:
+      type: object
+      required: [docId, path, title, kind, rev, snapshot, ticket, expiresAt]
+      properties:
+        docId:
+          type: string
+        path:
+          type: string
+          description: Workspace-relative path.
+        title:
+          type: string
+        kind:
+          $ref: "#/components/schemas/DocKind"
+        rev:
+          type: integer
+          minimum: 0
+        snapshot:
+          $ref: ../schema/view/v0/snapshot.schema.json
+        ticket:
+          type: string
+        expiresAt:
+          type: integer
+    SaveResult:
+      type: object
+      required: [status, rev, etag, path]
+      properties:
+        status:
+          const: saved
+        rev:
+          type: integer
+          minimum: 0
+        etag:
+          type: string
+        path:
+          type: string
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean

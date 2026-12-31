@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/doc-attach.schema.json",
+  "title": "TheFreeOffice View API v0 doc.attach",
+  "description": "Client request to attach to the document bound to the ticket and receive the authoritative snapshot.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "doc_id"],
+  "properties": {
+    "type": { "const": "doc.attach" },
+    "doc_id": { "type": "string", "minLength": 1 },
+    "request_id": { "type": "string", "minLength": 1 }
+  }
+}

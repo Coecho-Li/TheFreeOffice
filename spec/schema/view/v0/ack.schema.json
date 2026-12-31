@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/ack.schema.json",
+  "title": "TheFreeOffice View API v0 ack",
+  "description": "Transaction acknowledgement for input.command. status ok carries rev/seq and optional duplicate; status rejected carries error and does not advance rev/seq.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "txn_id", "status"],
+  "properties": {
+    "type": { "const": "ack" },
+    "txn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "status": { "type": "string", "enum": ["ok", "rejected"] },
+    "rev": { "type": "integer", "minimum": 1 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "duplicate": { "type": "boolean" },
+    "error": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" },
+        "message": { "type": "string", "minLength": 1 },
+        "retryable": { "type": "boolean", "default": false },
+        "retry_after_ms": { "type": "integer", "minimum": 0 },
+        "details": { "type": "object", "additionalProperties": true }
+      }
+    }
+  },
+  "if": {
+    "properties": { "status": { "const": "ok" } },
+    "required": ["status"]
+  },
+  "then": {
+    "required": ["rev", "seq"]
+  },
+  "else": {
+    "required": ["error"]
+  }
+}

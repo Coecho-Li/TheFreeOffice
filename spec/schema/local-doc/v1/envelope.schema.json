@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/local-doc/v1/envelope.schema.json",
+  "title": "TheFreeOffice local document envelope tfo-doc-v1",
+  "description": "JSON envelope written by apps/local-engine for .tfo files and non-standard persistence extensions: {format:\"tfo-doc-v1\", kind, title, data}. Current loader only checks parsed.format===\"tfo-doc-v1\" && parsed.data; it does not validate the other fields or apply migrations yet.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["format", "kind", "title", "data"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "tfo-doc-v1",
+      "description": "Envelope format identifier and version."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["writer", "calc", "impress", "pdf"],
+      "description": "Semantic document kind mirrored from data.kind."
+    },
+    "title": {
+      "type": "string",
+      "description": "Document title mirrored from data.title."
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kind", "title"],
+      "description": "Semantic DocData model (packages/core/src/types.ts). Only kind/title are required; writer/calc/impress/pdf sections are kind-specific.",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["writer", "calc", "impress", "pdf"]
+        },
+        "title": {
+          "type": "string"
+        },
+        "writer": {
+          "type": "object"
+        },
+        "calc": {
+          "type": "object"
+        },
+        "impress": {
+          "type": "object"
+        },
+        "pdf": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

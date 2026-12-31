@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/engine/v0/request.schema.json",
+  "title": "TheFreeOffice local engine IPC v0 request (current length-prefixed JSON)",
+  "description": "CURRENT v0 wire format: a UTF-8 JSON object carried in a 4-byte big-endian length-prefixed frame over a Unix domain socket. This is NOT newline-delimited JSON and NOT JSON-RPC 2.0: it has no jsonrpc field, no notifications, no cancellation and no structured error data. JSON-RPC 2.0 control plus binary frames is the planned target and is not implemented yet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["method"],
+  "properties": {
+    "id": {
+      "description": "Request correlation identifier. The Host EngineClient sends a positive integer; the engine echoes it in the response (frame-level parse errors use null).",
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "minLength": 1 }
+      ]
+    },
+    "method": {
+      "type": "string",
+      "enum": ["ping", "open", "attach", "snapshot", "command", "save", "close"],
+      "description": "Method name dispatched by a string switch in apps/local-engine/src/engine.ts."
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Method parameters. Current methods pass local filesystem paths (open/save) and document ids directly."
+    }
+  }
+}

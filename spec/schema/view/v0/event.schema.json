@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/event.schema.json",
+  "title": "TheFreeOffice View API v0 server event envelope (common)",
+  "description": "Common envelope for server-originated JSON events that do not have a dedicated schema. Specific fields vary by type and are listed in spec/view-api-v0.md; only the common type field is required. Unknown event types are ignored by clients. rev.committed has its own schema; error and ack have dedicated schemas.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "tiles.invalidated",
+        "save.status",
+        "session.closed",
+        "permission.changed",
+        "resync_required",
+        "replay.complete",
+        "tile.data",
+        "cursor.updated",
+        "pong"
+      ]
+    },
+    "request_id": { "type": "string", "minLength": 1 },
+    "rev": { "type": "integer", "minimum": 0 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "ts": { "type": "integer", "minimum": 0 }
+  }
+}

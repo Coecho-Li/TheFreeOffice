@@ -1,7 +1,7 @@
 {
   "$comment": "Machine-readable index of TheFreeOffice interface protocols. Every interface boundary (public, local, internal, plugin-facing) must have an entry here with a versioned spec/schema and conformance evidence before being marked stable. See docs/architecture/interface-protocols.md.",
   "catalogVersion": 1,
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "protocols": [
     {
       "id": "tfo-view",
@@ -19,11 +19,22 @@
       "auth": "one-time ticket in first hello frame; Origin allowlist; per-command permission re-check",
       "spec": "spec/view-api-v0.md",
       "schemas": [
+        "spec/schema/view/v0/snapshot.schema.json",
+        "spec/schema/view/v0/hello.schema.json",
+        "spec/schema/view/v0/welcome.schema.json",
+        "spec/schema/view/v0/doc-attach.schema.json",
+        "spec/schema/view/v0/doc-attached.schema.json",
+        "spec/schema/view/v0/doc-sync.schema.json",
+        "spec/schema/view/v0/view-create.schema.json",
+        "spec/schema/view/v0/view-close.schema.json",
         "spec/schema/view/v0/input-command.schema.json",
+        "spec/schema/view/v0/ack.schema.json",
+        "spec/schema/view/v0/error.schema.json",
+        "spec/schema/view/v0/event.schema.json",
         "spec/schema/view/v0/rev-committed.schema.json"
       ],
       "conformance": "conformance/view-api-v0.cases.json",
-      "notes": "MVP shape implemented incl. AI attribution metadata and schema artifacts; binary IDL/AsyncAPI and executable runner pending."
+      "notes": "MVP shape implemented incl. AI attribution metadata; v0 message schemas added for handshake/attach/sync/view lifecycle/ack/error/event/snapshot plus existing input-command/rev-committed. Binary IDL/AsyncAPI and executable schema runner pending; a11y message stream still unimplemented."
     },
     {
       "id": "tfo-host-api",
@@ -31,17 +42,20 @@
       "status": "draft",
       "visibility": "public",
       "boundary": "bundled Web UI <-> native Host loopback gateway (/host, /view)",
-      "transport": "HTTP/1.1 loopback + WebSocket; JSON bodies/events",
+      "transport": "HTTP/1.1 loopback + WebSocket (/view, tfo-view.v0); JSON bodies/events",
       "standards": [
-        "OpenAPI 3.1 (planned)",
+        "OpenAPI 3.1",
         "JSON Schema 2020-12",
         "AsyncAPI 3 (events, planned)"
       ],
-      "auth": "one-time bootstrap -> HttpOnly SameSite=Strict tfo_host cookie + CSRF token; Origin exact check; loopback only",
-      "spec": "docs/architecture/host-web-bridge.md",
-      "schemas": [],
+      "auth": "one-time bootstrap token -> HttpOnly SameSite=Strict tfo_host cookie + x-csrf-token for mutations; loopback bind only; Origin exact check on /view WebSocket upgrade",
+      "spec": "spec/host-api-v0.md",
+      "schemas": [
+        "spec/openapi/host-v0.yaml",
+        "spec/schema/view/v0/snapshot.schema.json"
+      ],
       "conformance": "apps/host-gateway/test/gateway.test.ts",
-      "notes": "Reference Node gateway exists; OpenAPI/schema files and FAL/PlatformPort protocol pending."
+      "notes": "Reference Node gateway implements bootstrap, /host/me, /host/logout, /host/files* and /view; OpenAPI 3.1 added. FAL/PlatformPort method catalog and native Qt/Android Host remain pending; advertised local_lok capability currently routes to the reference engine stand-in."
     },
     {
       "id": "tfo-host-bridge",
@@ -61,22 +75,47 @@
       "notes": "PlatformPort method catalog to be frozen before Qt/Android Host implementation."
     },
     {
+      "id": "tfo-server-api",
+      "version": "0",
+      "status": "draft",
+      "visibility": "public",
+      "boundary": "browser UI / embed clients / Nextcloud connectors <-> embedded server HTTP API (/api/*)",
+      "transport": "HTTP/1.1 JSON over loopback/HTTPS; raw byte import/export bodies; /view WebSocket and /webdav/* are separate protocol entries",
+      "standards": [
+        "OpenAPI 3.1",
+        "JSON Schema 2020-12",
+        "HTTP Cookie + CSRF / Bearer tokens",
+        "HMAC-SHA256 connector signatures"
+      ],
+      "auth": "top-level Cookie tfo_session + x-csrf-token for mutations, or PAT Bearer tfo_pat_*; /api/embed/* accepts only in-memory Bearer from one-time embed ticket (never top-level cookie); POST /api/connectors accepts admin session or x-tfo-admin-secret; connector embed-ticket requires x-tfo-timestamp + x-tfo-signature",
+      "spec": "spec/server-api-v0.md",
+      "schemas": [
+        "spec/openapi/server-v0.yaml",
+        "spec/schema/common/v0/error.schema.json"
+      ],
+      "conformance": "apps/server/test/server.test.ts",
+      "notes": "Embedded server /api/auth/*, /api/docs/*, /api/embed/*, /api/connectors/* and /api/health implemented in apps/server/src/app.ts; OpenAPI 3.1 and shared error schema added. /api/embed/renew-bearer currently always returns E_REOPEN_REQUIRED; WOPI endpoints remain tracked under wopi-nextcloud."
+    },
+    {
       "id": "tfo-engine-ipc",
       "version": "0",
-      "status": "planned",
+      "status": "draft",
       "visibility": "internal",
-      "boundary": "Host main process <-> local engine process",
-      "transport": "length-prefixed frames over UDS (Linux) / named pipe (Windows) / Binder or local socket (Android); JSON-RPC 2.0 control + binary frames",
+      "boundary": "Host main process <-> local engine process (apps/local-engine)",
+      "transport": "Unix domain socket (TFO_ENGINE_SOCKET override) with 4-byte big-endian length-prefixed UTF-8 JSON frames (not newline JSON, not JSON-RPC 2.0); current envelope {id,method,params} -> {id,ok,result|error}; JSON-RPC 2.0 control + binary frames over UDS/named pipe/Binder is the planned target",
       "standards": [
-        "JSON-RPC 2.0",
-        "JSON Schema 2020-12",
-        "binary frame IDL"
+        "length-prefixed JSON framing (current v0)",
+        "JSON-RPC 2.0 (planned target)",
+        "JSON Schema 2020-12"
       ],
-      "auth": "OS peer permissions + per-launch connection token; opaque storage capability handles (no raw paths)",
-      "spec": "docs/architecture/host-engine-ipc.md",
-      "schemas": [],
-      "conformance": "planned",
-      "notes": "Replaces apps/local-engine newline JSON string switch; needs framing/handshake/cancel/reconnect/binary tiles."
+      "auth": "current: UDS filesystem permissions only, no per-launch token/peer verification, local paths passed to open/save; target: peer credentials + per-launch connection token + opaque capability handles (no raw paths)",
+      "spec": "spec/engine-ipc-v0.md",
+      "schemas": [
+        "spec/schema/engine/v0/request.schema.json",
+        "spec/schema/engine/v0/response.schema.json"
+      ],
+      "conformance": "planned (covered indirectly by apps/host-gateway/test/gateway.test.ts)",
+      "notes": "Corrected to actual framing in apps/local-engine/src/protocol.ts: 4-byte BE length-prefixed JSON (max 16 MiB), methods ping/open/attach/snapshot/command/save/close. This is NOT newline JSON and NOT JSON-RPC 2.0. JSON-RPC 2.0 envelope, notifications/cancellation, multi-connection, binary tile frames and capability handles are planned follow-ups."
     },
     {
       "id": "tfo-kit-ipc",
@@ -219,10 +258,32 @@
       "auth": "Server endpoints require top-level Cookie session + CSRF header; Host endpoint requires Host cookie + CSRF; archive/XML parsers are clean-room, reject encrypted entries and enforce size/entry/CRC limits",
       "spec": "spec/office-formats-v0.md",
       "schemas": [
-        "spec/schema/office-formats/v0/format-descriptor.schema.json"
+        "spec/schema/office-formats/v0/format-descriptor.schema.json",
+        "spec/schema/office-formats/v0/format-options.schema.json",
+        "spec/schema/office-formats/v0/import-result.schema.json",
+        "spec/schema/common/v0/error.schema.json"
       ],
       "conformance": "conformance/office-formats-v0.cases.json",
-      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import implemented in core, UI, server and Host/local engine; legacy binary Office and PDF import remain unsupported (PDF export stays server-side)."
+      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import implemented in core, UI, server and Host/local engine; legacy binary Office and PDF import remain unsupported (PDF export stays server-side). Format options + import-result/warnings/error schema added as draft contract; warnings are not emitted by current importers yet."
+    },
+    {
+      "id": "tfo-local-doc-v0",
+      "version": "1",
+      "status": "draft",
+      "visibility": "internal",
+      "boundary": "local engine .tfo workspace file <-> local engine loadFile/persistDoc; Host local workspace files",
+      "transport": "UTF-8 JSON file envelope {format:\"tfo-doc-v1\",kind,title,data} written atomically via temp file + rename",
+      "standards": [
+        "JSON Schema 2020-12",
+        "tfo-doc-v1 envelope"
+      ],
+      "auth": "local filesystem only under Host localRoot; not exposed through public HTTP API",
+      "spec": "spec/local-doc-v0.md",
+      "schemas": [
+        "spec/schema/local-doc/v1/envelope.schema.json"
+      ],
+      "conformance": "planned (envelope save covered by apps/host-gateway/test/gateway.test.ts)",
+      "notes": "Current loader checks only format===\"tfo-doc-v1\" && data; no schema validation, size limit or migration chain yet, and unknown fields are ignored. Envelope schema documented as draft; migration/validation planned."
     },
     {
       "id": "wopi-nextcloud",

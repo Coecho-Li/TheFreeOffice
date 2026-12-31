@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/snapshot.schema.json",
+  "title": "TheFreeOffice View API v0 StoredSnapshot",
+  "description": "Authoritative snapshot carried by doc.attached/doc.sync and returned by HTTP document routes. Matches StoredSnapshot in packages/core/src/types.ts (parentRev is camelCase).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["rev", "parentRev", "hash", "ts", "author", "data"],
+  "properties": {
+    "rev": { "type": "integer", "minimum": 0 },
+    "parentRev": { "type": ["integer", "null"], "minimum": 0 },
+    "hash": { "type": "string", "minLength": 1 },
+    "ts": { "type": "integer", "minimum": 0 },
+    "author": { "type": "string", "minLength": 1 },
+    "attribution": { "enum": ["user", "ai"] },
+    "data": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kind", "title"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["writer", "calc", "impress", "pdf"] },
+        "title": { "type": "string" },
+        "writer": { "type": "object" },
+        "calc": { "type": "object" },
+        "impress": { "type": "object" },
+        "pdf": { "type": "object" }
+      }
+    }
+  }
+}

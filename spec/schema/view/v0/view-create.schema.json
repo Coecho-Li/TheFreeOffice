@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/view-create.schema.json",
+  "title": "TheFreeOffice View API v0 view.create / view.created",
+  "description": "Client request to create a user view and the server response with the assigned view id.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "view.create" },
+        "request_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "view_id", "user_id", "permission"],
+      "properties": {
+        "type": { "const": "view.created" },
+        "request_id": { "type": "string", "minLength": 1 },
+        "view_id": { "type": "string", "minLength": 1 },
+        "user_id": { "type": "string", "minLength": 1 },
+        "permission": { "type": "string", "enum": ["owner", "editor", "viewer"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,1330 @@
+openapi: 3.1.0
+info:
+  title: TheFreeOffice Embedded Server HTTP API
+  version: "0"
+  description: |
+    Minimal but accurate OpenAPI 3.1 contract for the embedded server /api/*
+    routes implemented in apps/server/src/app.ts (protocol tfo-server-api@0,
+    spec/server-api-v0.md). Auth uses top-level Cookie (tfo_session) plus
+    x-csrf-token for mutations, PAT Bearer (tfo_pat_*), or embedded in-memory
+    Bearer for /api/embed/*. Errors use the shared common error schema.
+    /view WebSocket is specified by spec/view-api-v0.md; /webdav is covered by
+    the webdav protocol entry.
+  license:
+    name: CC BY-SA 4.0
+servers:
+  - url: http://127.0.0.1:8787
+    description: Default loopback listener
+paths:
+  /api/health:
+    get:
+      operationId: health
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Server status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/auth/register:
+    post:
+      operationId: authRegister
+      summary: Register a new account and create a session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                displayName:
+                  type: string
+      responses:
+        "201":
+          description: Account created and signed in
+          headers:
+            Set-Cookie:
+              description: tfo_session HttpOnly SameSite=Lax cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/login:
+    post:
+      operationId: authLogin
+      summary: Sign in with username and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/logout:
+    post:
+      operationId: authLogout
+      summary: Revoke the current session and clear the cookie
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Signed out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/auth/me:
+    get:
+      operationId: authMe
+      summary: Current user and CSRF token
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      responses:
+        "200":
+          description: Current authentication context
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/auth/sessions:
+    get:
+      operationId: authListSessions
+      summary: List active sessions for the current user
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      responses:
+        "200":
+          description: Session list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/auth/sessions/{id}:
+    delete:
+      operationId: authRevokeSession
+      summary: Revoke a session ("current" targets the current session)
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Revocation result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/auth/password:
+    post:
+      operationId: authChangePassword
+      summary: Change password and rotate sessions
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  type: string
+                newPassword:
+                  type: string
+      responses:
+        "200":
+          description: Password changed; caller must sign in again
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, relogin]
+                properties:
+                  ok:
+                    const: true
+                  relogin:
+                    const: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/auth/tokens:
+    get:
+      operationId: authListTokens
+      summary: List personal access tokens (cookie session only)
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Token records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PatRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: authCreateToken
+      summary: Create a personal access token (cookie session only)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                expiresAt:
+                  type: integer
+      responses:
+        "201":
+          description: Token created (plaintext token returned once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, record]
+                properties:
+                  token:
+                    type: string
+                  record:
+                    $ref: "#/components/schemas/PatRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/auth/tokens/{id}:
+    delete:
+      operationId: authRevokeToken
+      summary: Revoke a personal access token (cookie session only)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Revocation result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/auth/oidc/start:
+    get:
+      operationId: authOidcStart
+      summary: Start OIDC authorization code + PKCE flow
+      security: []
+      responses:
+        "302":
+          description: Redirect to configured OIDC authorization endpoint
+          headers:
+            Location:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: OIDC discovery failed (E_OIDC_DISCOVERY)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/auth/oidc/callback:
+    get:
+      operationId: authOidcCallback
+      summary: Complete OIDC callback, create session and redirect to /
+      security: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to /
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: OIDC discovery failed (E_OIDC_DISCOVERY)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/docs:
+    get:
+      operationId: listDocs
+      summary: List documents visible to the current user
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      responses:
+        "200":
+          description: Document list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [docs]
+                properties:
+                  docs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DocWithPermission"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createDoc
+      summary: Create a new document
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                kind:
+                  $ref: "#/components/schemas/DocKind"
+      responses:
+        "201":
+          description: Created document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/docs/import:
+    post:
+      operationId: importDoc
+      summary: Import a standard format document
+      description: |
+        Request body is raw file bytes (maximum 64 MiB). Filename comes from
+        query filename or header x-tfo-filename. See spec/office-formats-v0.md.
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: title
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: x-tfo-filename
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Imported document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Payload or import too large (E_PAYLOAD_TOO_LARGE/E_IMPORT_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Unsupported format or compression
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/docs/{id}:
+    get:
+      operationId: getDoc
+      summary: Get document metadata, permission and current snapshot
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+      responses:
+        "200":
+          description: Document metadata and snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteDoc
+      summary: Delete a document (owner only)
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/snapshot:
+    get:
+      operationId: getDocSnapshot
+      summary: Get a snapshot by optional rev query
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - name: rev
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshot]
+                properties:
+                  snapshot:
+                    $ref: "#/components/schemas/StoredSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/history:
+    get:
+      operationId: getDocHistory
+      summary: List available document revisions
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+      responses:
+        "200":
+          description: Revision history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [history, current_rev]
+                properties:
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  current_rev:
+                    type: integer
+                    minimum: 0
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/history/{rev}:
+    get:
+      operationId: getDocHistoryRev
+      summary: Get a specific stored revision snapshot
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - name: rev
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Snapshot at rev
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshot]
+                properties:
+                  snapshot:
+                    $ref: "#/components/schemas/StoredSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/share:
+    post:
+      operationId: shareDoc
+      summary: Share a document with another user (owner only)
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, permission]
+              properties:
+                username:
+                  type: string
+                permission:
+                  type: string
+                  enum: [editor, viewer]
+      responses:
+        "200":
+          description: Shared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/view-ticket:
+    post:
+      operationId: createViewTicket
+      summary: Issue a one-time View API WebSocket ticket
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: One-time ticket bound to document, user, permission and Origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewTicket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/docs/{id}/save:
+    post:
+      operationId: saveDoc
+      summary: Save the current in-memory document state
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/docs/{id}/export:
+    get:
+      operationId: exportDoc
+      summary: Export a document in a standard or text format
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/DocId"
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [docx, xlsx, pptx, odt, ods, odp, txt, md, html, csv, pdf]
+            default: txt
+        - name: locale
+          in: query
+          required: false
+          schema:
+            type: string
+            default: en
+      responses:
+        "200":
+          description: Exported bytes with Content-Disposition attachment
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+            text/markdown:
+              schema:
+                type: string
+            text/html:
+              schema:
+                type: string
+            text/csv:
+              schema:
+                type: string
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/embed/exchange:
+    post:
+      operationId: embedExchange
+      summary: Exchange a one-time embed ticket for an in-memory Bearer token
+      description: Must not be called with a top-level tfo_session cookie (400 E_COOKIE_NOT_ACCEPTED).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket]
+              properties:
+                ticket:
+                  type: string
+      responses:
+        "200":
+          description: Bearer token issued (20 minute default TTL)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbedExchangeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/embed/refresh:
+    post:
+      operationId: embedRefresh
+      summary: Refresh the expiry of the current embed Bearer
+      security:
+        - embedBearer: []
+      responses:
+        "200":
+          description: Extended expiry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expiresAt]
+                properties:
+                  expiresAt:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/embed/me:
+    get:
+      operationId: embedMe
+      summary: Current embedded user, document and permission
+      security:
+        - embedBearer: []
+      responses:
+        "200":
+          description: Embed context
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, docId, permission, expiresAt]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+                  docId:
+                    type: string
+                  permission:
+                    $ref: "#/components/schemas/Permission"
+                  expiresAt:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/embed/doc:
+    get:
+      operationId: embedDoc
+      summary: Get the embedded document metadata and current snapshot
+      security:
+        - embedBearer: []
+      responses:
+        "200":
+          description: Embedded document
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [meta, permission, snapshot, readonly]
+                properties:
+                  meta:
+                    $ref: "#/components/schemas/DocMeta"
+                  permission:
+                    $ref: "#/components/schemas/Permission"
+                  snapshot:
+                    $ref: "#/components/schemas/StoredSnapshot"
+                  readonly:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/embed/ws-ticket:
+    post:
+      operationId: embedWsTicket
+      summary: Issue a View API ticket for the embedded document (Origin checked)
+      security:
+        - embedBearer: []
+      responses:
+        "200":
+          description: One-time View API ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewTicket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/embed/renew-bearer:
+    post:
+      operationId: embedRenewBearer
+      summary: Disabled renewal endpoint; reopen from Nextcloud instead
+      security:
+        - embedBearer: []
+      responses:
+        "401":
+          description: Always rejected with E_REOPEN_REQUIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/connectors:
+    post:
+      operationId: registerConnector
+      summary: Register a Nextcloud connector (admin session or admin secret)
+      security:
+        - cookieAuth: []
+        - patBearer: []
+        - adminSecret: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instanceUuid, origins]
+              properties:
+                instanceUuid:
+                  type: string
+                secret:
+                  type: string
+                origins:
+                  type: array
+                  items:
+                    type: string
+                    format: uri
+      responses:
+        "201":
+          description: Connector registered; generated secret returned only when not supplied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connector]
+                properties:
+                  connector:
+                    type: object
+                    required: [instanceUuid, origins, createdAt]
+                    properties:
+                      instanceUuid:
+                        type: string
+                      origins:
+                        type: array
+                        items:
+                          type: string
+                      createdAt:
+                        type: integer
+                  secret:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/connectors/{id}/embed-ticket:
+    post:
+      operationId: connectorEmbedTicket
+      summary: Exchange an HMAC-signed connector request for an embed ticket
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-tfo-timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-tfo-signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nextcloudUid]
+              properties:
+                nextcloudUid:
+                  type: string
+                displayName:
+                  type: string
+                email:
+                  type: string
+                docId:
+                  type: string
+                title:
+                  type: string
+                kind:
+                  $ref: "#/components/schemas/DocKind"
+                permission:
+                  type: string
+                  enum: [editor, viewer]
+      responses:
+        "201":
+          description: Embed ticket issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, expiresAt, viewerUrl, docId, userId, createdAccount]
+                properties:
+                  ticket:
+                    type: string
+                  expiresAt:
+                    type: integer
+                  viewerUrl:
+                    type: string
+                  docId:
+                    type: string
+                  userId:
+                    type: string
+                  createdAccount:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: tfo_session
+      description: Top-level session cookie; mutations require x-csrf-token.
+    patBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: tfo_pat_*
+      description: Personal access token (no CSRF required).
+    embedBearer:
+      type: http
+      scheme: bearer
+      description: In-memory Bearer obtained from POST /api/embed/exchange; no top-level cookie.
+    adminSecret:
+      type: apiKey
+      in: header
+      name: x-tfo-admin-secret
+      description: Server-configured connector admin secret.
+  parameters:
+    CsrfToken:
+      name: x-csrf-token
+      in: header
+      required: false
+      description: Required for cookie-authenticated mutating requests (403 E_CSRF when missing/invalid); not required for PAT requests.
+      schema:
+        type: string
+    DocId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Invalid request or payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Authentication required or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Permission denied or CSRF token invalid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Conflict (for example E_USER_EXISTS or E_CONFLICT)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Rate limited (E_RATE_LIMITED or E_LOGIN_BACKOFF)
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: ../schema/common/v0/error.schema.json
+    User:
+      type: object
+      required: [id, username, displayName, role, createdAt]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [admin, user]
+        createdAt:
+          type: integer
+    AuthResponse:
+      type: object
+      required: [user, csrfToken]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        csrfToken:
+          type: string
+    MeResponse:
+      type: object
+      required: [user, csrfToken, auth_kind]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        csrfToken:
+          type: [string, "null"]
+        auth_kind:
+          type: string
+          enum: [cookie, pat]
+    SessionInfo:
+      type: object
+      required: [id, current, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          description: '"current" for the current session, otherwise the session id.'
+        current:
+          type: boolean
+        createdAt:
+          type: integer
+        expiresAt:
+          type: integer
+        ip:
+          type: string
+        userAgent:
+          type: string
+    PatRecord:
+      type: object
+      additionalProperties: true
+      required: [id, label, scopes, createdAt]
+      properties:
+        id:
+          type: string
+        userId:
+          type: string
+        label:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: integer
+        expiresAt:
+          type: integer
+        lastUsedAt:
+          type: integer
+        revokedAt:
+          type: integer
+    DocKind:
+      type: string
+      enum: [writer, calc, impress, pdf]
+    Permission:
+      type: string
+      enum: [owner, editor, viewer]
+    DocMeta:
+      type: object
+      required: [id, ownerId, title, kind, rev, createdAt, updatedAt, etag, mtimeMs]
+      properties:
+        id:
+          type: string
+        ownerId:
+          type: string
+        title:
+          type: string
+        kind:
+          $ref: "#/components/schemas/DocKind"
+        rev:
+          type: integer
+          minimum: 0
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+        etag:
+          type: string
+        mtimeMs:
+          type: integer
+        deleted:
+          type: boolean
+    StoredSnapshot:
+      type: object
+      additionalProperties: true
+      required: [rev, parentRev, hash, ts, author, data]
+      properties:
+        rev:
+          type: integer
+          minimum: 0
+        parentRev:
+          type: [integer, "null"]
+        hash:
+          type: string
+        ts:
+          type: integer
+        author:
+          type: string
+        attribution:
+          type: string
+          enum: [user, ai]
+        data:
+          type: object
+          additionalProperties: true
+          required: [kind, title]
+          properties:
+            kind:
+              $ref: "#/components/schemas/DocKind"
+            title:
+              type: string
+    DocWithPermission:
+      allOf:
+        - $ref: "#/components/schemas/DocMeta"
+        - type: object
+          required: [permission]
+          properties:
+            permission:
+              $ref: "#/components/schemas/Permission"
+            shared:
+              type: integer
+    DocDetail:
+      type: object
+      required: [meta, permission, snapshot]
+      properties:
+        meta:
+          $ref: "#/components/schemas/DocMeta"
+        permission:
+          $ref: "#/components/schemas/Permission"
+        snapshot:
+          $ref: "#/components/schemas/StoredSnapshot"
+    DocResult:
+      type: object
+      required: [doc, snapshot]
+      properties:
+        doc:
+          $ref: "#/components/schemas/DocWithPermission"
+        snapshot:
+          $ref: "#/components/schemas/StoredSnapshot"
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+    SaveResult:
+      type: object
+      required: [status, rev, etag]
+      properties:
+        status:
+          const: saved
+        rev:
+          type: integer
+          minimum: 0
+        etag:
+          type: string
+    ViewTicket:
+      type: object
+      required: [ticket, expiresAt, subprotocol]
+      properties:
+        ticket:
+          type: string
+        expiresAt:
+          type: integer
+        subprotocol:
+          const: tfo-view.v0
+    EmbedExchangeResponse:
+      type: object
+      required: [token, expiresAt, docId, permission, user]
+      properties:
+        token:
+          type: string
+        expiresAt:
+          type: integer
+        docId:
+          type: string
+        permission:
+          $ref: "#/components/schemas/Permission"
+        user:
+          $ref: "#/components/schemas/User"
+    HealthResponse:
+      type: object
+      required: [ok, name, version, protocol, stats]
+      properties:
+        ok:
+          const: true
+        name:
+          type: string
+        version:
+          type: string
+        protocol:
+          const: tfo-view.v0
+        stats:
+          type: object
+          required: [documents, subscribers]
+          properties:
+            documents:
+              type: integer
+              minimum: 0
+            subscribers:
+              type: integer
+              minimum: 0

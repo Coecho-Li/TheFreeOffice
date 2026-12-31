@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/welcome.schema.json",
+  "title": "TheFreeOffice View API v0 welcome",
+  "description": "Server response to a valid hello. The Host local gateway adds capabilities.local: true. Matches apps/server/src/view-ws.ts and apps/host-gateway/src/app.ts.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "connection_id", "protocol", "capabilities", "warnings", "heartbeat_ms"],
+  "properties": {
+    "type": { "const": "welcome" },
+    "connection_id": { "type": "string", "minLength": 1 },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "major", "minor"],
+      "properties": {
+        "name": { "const": "tfo-view" },
+        "major": { "const": 0 },
+        "minor": { "const": 0 }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["tile_sizes", "compression", "command_extensions", "a11y", "replay", "max_frame_bytes", "heartbeat_ms"],
+      "properties": {
+        "tile_sizes": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "compression": { "type": "array", "items": { "type": "string" } },
+        "command_extensions": { "type": "boolean" },
+        "a11y": { "type": "boolean" },
+        "replay": { "type": "boolean" },
+        "max_frame_bytes": { "type": "integer", "minimum": 4096 },
+        "heartbeat_ms": { "type": "integer", "minimum": 1 },
+        "local": { "type": "boolean", "description": "Present and true on the Host local gateway." }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "heartbeat_ms": { "type": "integer", "minimum": 1 }
+  }
+}

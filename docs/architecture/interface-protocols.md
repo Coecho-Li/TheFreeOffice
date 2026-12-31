@@ -23,8 +23,8 @@ reading our implementation.
 | Interface class | Standard wire/contract format | Notes |
 | --- | --- | --- |
 | Public WebSocket / event API (View API) | WebSocket subprotocol `tfo-view.v0`; JSON text frames validated by **JSON Schema 2020-12**; server→client binary frames defined by a versioned binary IDL; optional **AsyncAPI 3** channel document for discovery | `spec/schema/view/v0/*.json`, `spec/idl/view-frame-v0.md`, `spec/view-api-v0.md`; conformance traces in `conformance/` |
-| Public/loopback HTTP APIs (server admin/API, Host `/host`) | **OpenAPI 3.1** + JSON Schema 2020-12 request/response bodies; standard HTTP status codes; RFC 7807-style error body with TFO code; SSE/WS events covered by AsyncAPI | Host API served by native Host loopback gateway; auth via Cookie+CSRF or Host bootstrap, never ambient |
-| Local / plugin / provider RPC (Host bridge, Host↔engine control channel, extension host ABI, PDF worker API, storage provider/FAL/Lock Manager, AI provider adapters) | **JSON-RPC 2.0** over length-prefixed stdio / UDS / named pipe / Binder-local socket / WebSocket; method namespaces; params/result validated by JSON Schema 2020-12; binary payloads via base64 only when interface is control-plane (tile/data streams use binary frames) | JSON-RPC error uses standard `code`/`message`/`data`; `data` carries `{ tfo_code, retryable, retry_after_ms?, details? }`. Notifications have no `id`. Request cancellation via `$/cancelRequest` or explicit `cancel` method with request id |
+| Public/loopback HTTP APIs (server admin/API, Host `/host`) | **OpenAPI 3.1** + JSON Schema 2020-12 request/response bodies; standard HTTP status codes; RFC 7807-style error body with TFO code; SSE/WS events covered by AsyncAPI | `spec/openapi/server-v0.yaml` (`tfo-server-api`, spec `spec/server-api-v0.md`) and `spec/openapi/host-v0.yaml` (`tfo-host-api`, spec `spec/host-api-v0.md`); shared error schema `spec/schema/common/v0/error.schema.json`. Host API served by native Host loopback gateway; auth via Cookie+CSRF or Host bootstrap, never ambient |
+| Local / plugin / provider RPC (Host bridge, Host↔engine control channel, extension host ABI, PDF worker API, storage provider/FAL/Lock Manager, AI provider adapters) | **JSON-RPC 2.0** over length-prefixed stdio / UDS / named pipe / Binder-local socket / WebSocket; method namespaces; params/result validated by JSON Schema 2020-12; binary payloads via base64 only when interface is control-plane (tile/data streams use binary frames) | JSON-RPC error uses standard `code`/`message`/`data`; `data` carries `{ tfo_code, retryable, retry_after_ms?, details? }`. Notifications have no `id`. Request cancellation via `$/cancelRequest` or explicit `cancel` method with request id. **Exception (current implementation):** private local-engine IPC v0 (`tfo-engine-ipc@0`) uses 4-byte big-endian length-prefixed JSON frames with a custom `{id, ok, result|error}` envelope (not newline JSON and not JSON-RPC 2.0); JSON-RPC 2.0 + binary frames is the planned target and requires a protocol revision |
 | Binary frames (tiles, local engine data) | Versioned binary frame IDL (magic, version, type, flags, sequence, length, payload) + shared codec package and golden vectors; PNG/WebP payload magic verified | One canonical codec in shared core; both server and Host import it |
 | WOPI / Nextcloud | Microsoft WOPI REST/JSON protocol subset documented with our extension points (locks, callbacks, proof-key/validation); connector-side protocol uses HMAC-signed JSON over HTTPS with timestamp/nonce | Separate endpoint namespace and token type; see [server-security.md](server-security.md) |
 | WebDAV | RFC 4918 WebDAV (HTTP methods, multistatus XML, locks, ETag/If-Match) plus our quota/PAT conventions | Server and Host client share conformance cases |
@@ -82,19 +82,46 @@ Proposed catalog entries (see the JSON file for current status):
 
 | Protocol | Boundary | Standard | Status |
 | --- | --- | --- | --- |
-| `tfo-view.v0` | Browser/desktop/mobile UI ↔ server or Host local gateway (WSS) | WS + JSON Schema + binary frame IDL + AsyncAPI (planned) | draft (spec summary + MVP code/tests; `input-command`/`rev-committed` schemas added; IDL/runner pending) |
-| `tfo-host-api.v0` | Bundled Web UI ↔ native Host loopback (`/host`) | HTTP OpenAPI 3.1 + WS/events + JSON Schema | draft (MVP reference gateway; OpenAPI pending) |
+| `tfo-view.v0` | Browser/desktop/mobile UI ↔ server or Host local gateway (WSS) | WS + JSON Schema + binary frame IDL + AsyncAPI (planned) | draft (spec summary + MVP code/tests; schemas for handshake/attach/sync/view/ack/error/event/snapshot/input-command/rev-committed added; IDL/AsyncAPI/runner pending) |
+| `tfo-host-api.v0` | Bundled Web UI ↔ native Host loopback (`/host`, `/view`) | HTTP OpenAPI 3.1 + WS events + JSON Schema | draft (MVP reference gateway; `spec/host-api-v0.md` + `spec/openapi/host-v0.yaml` added; native Qt/Android Host pending) |
+| `tfo-server-api.v0` | Browser UI / embed / Nextcloud connectors ↔ embedded server `/api/*` | HTTP OpenAPI 3.1 + JSON Schema + Cookie/CSRF + Bearer | draft (implemented in `apps/server`; `spec/server-api-v0.md` + `spec/openapi/server-v0.yaml` added) |
+| `tfo-engine-ipc.v0` | Host main ↔ local engine process | **current:** 4-byte BE length-prefixed JSON frames over UDS (custom `{id,ok,result\|error}`, not newline JSON); **planned:** JSON-RPC 2.0 + binary frames | draft (reference `apps/local-engine` + `host-gateway` client; `spec/engine-ipc-v0.md` + request/response schemas added; JSON-RPC 2.0/capability handles planned) |
 | `tfo-host-bridge.v0` | WebView ↔ Qt/Kotlin Host `PlatformPort` | JSON-RPC 2.0 + JSON Schema | planned |
-| `tfo-engine-ipc.v0` | Host main ↔ local engine process | JSON-RPC 2.0 control + binary frames over UDS/named pipe/Binder/socket | planned |
 | `tfo-kit-ipc.v0` | WSD ↔ ForKit/Kit processes | Private JSON-RPC 2.0 + binary frames | planned |
 | `tfo-pdf-worker.v0` | WSD/Host/engine adapter ↔ PDF surgery worker | Internal HTTP/JSON-RPC 2.0 + OpenAPI/JSON Schema + binary result | planned (spike docs in 0041) |
-| `tfoext-manifest.v1` | Extension package/manifest | JSON Schema 2020-12 + zip layout + Ed25519/minisign | planned/draft (MVP validation in `packages/extensions`) |
+| `tfoext-manifest.v1` | Extension package/manifest | JSON Schema 2020-12 + zip layout + Ed25519/minisign | draft (MVP validation in `packages/extensions`; schema file pending) |
 | `tfo-ext-rpc.v1` | Extension Wasm worker ↔ host supervisor/broker | JSON-RPC 2.0 over framed stdio/pipe + JSON Schema + permission mapping + binary/tile limits | planned |
 | `tfo-storage-provider.v0` | Host/engine ↔ local/SAF/WebDAV storage provider; server storage adapters | JSON-RPC 2.0 + JSON Schema (or internal TS interface with schema) | planned |
 | `tfo-lock-manager.v0` | Host/server ↔ document/lock manager | JSON Schema over JSON-RPC 2.0/HTTP; fencing tokens | planned |
 | `tfo-ai-provider.v0` | AI sidebar/extension ↔ OpenAI-compatible endpoint/adapter; agent reply ↔ document command stream | OpenAI-compatible REST / Ollama + JSON Schema + `tfo-view.v0` commands | draft (agent + attribution implemented; schemas/conformance added; streaming/extension adapter pending) |
-| WOPI/Nextcloud | Server ↔ Nextcloud plugin/WOPI host | WOPI REST/JSON subset + HMAC-signed connector JSON/OpenAPI | planned/draft (connector ticket only) |
+| `tfo-office-formats.v0` | Core facade / HTTP import-export / Host local import / local engine persistence | OOXML/ODF/ZIP + JSON Schema 2020-12 | draft (clean-room converters + descriptor/options/import-result schemas; warning emission/runner pending) |
+| `tfo-local-doc-v0@1` | `.tfo` local workspace file ↔ local engine persistence (`tfo-doc-v1` envelope) | JSON envelope + JSON Schema 2020-12 | draft (written/read by local engine; schema documented; validation/migration pending) |
+| WOPI/Nextcloud | Server ↔ Nextcloud plugin/WOPI host | WOPI REST/JSON subset + HMAC-signed connector JSON/OpenAPI | draft (connector ticket only; `/api/connectors` covered by `tfo-server-api`) |
 | WebDAV | Server WebDAV endpoint; Host WebDAV client | RFC 4918 + ETag/lock/quota conventions | draft (server endpoint; client planned) |
+
+Catalog IDs/versions are authoritative in `spec/protocols/catalog.json`; the table above
+summarizes boundaries. `tfo-server-api` captures `/api/*`, while `/view` and `/webdav`
+remain separate protocol entries on the same server process.
+
+### Versioning and artifact policy
+
+- Each catalog entry has a protocol ID and version; wire/spec names use the major version
+  (`spec/view-api-v0.md`, `spec/openapi/server-v0.yaml`, schema path `<area>/v<major>/`).
+- Within a major version only additive, compatible changes are allowed (optional request/
+  response fields, new enum values handled with fallback, new methods/routes). Breaking
+  changes require a new major version/namespace, a migration note and an explicit
+  architecture decision; deprecations get a documented window.
+- `status` semantics: `planned` entries must keep `schemas: []` (no dangling schema paths)
+  and `conformance: "planned..."` until artifacts exist; `draft` entries may have partial
+  schemas/specs and must reference only existing files; `stable` requires at least one
+  machine-readable schema, normative spec and executable conformance evidence.
+- Schema `$id` values live under `https://thefreeoffice.org/spec/schema/...`; shared errors
+  use `spec/schema/common/v0/error.schema.json`. OpenAPI contracts are versioned per service
+  (`server-v0.yaml`, `host-v0.yaml`). Engine IPC current v0 framing is documented as-is;
+  moving to JSON-RPC 2.0 is a planned protocol revision, not a silent v0 wire change.
+- `node scripts/validate-protocols.mjs` statically verifies catalog fields, file existence,
+  JSON/JSON Schema 2020-12 basics, `$ref` file targets, planned-entry schema policy and basic
+  OpenAPI YAML presence in CI.
 
 ## Plugin-facing API requirements (0044)
 
@@ -140,8 +167,9 @@ extension system must expose:
 
 | Current code | Problem | Protocol target |
 | --- | --- | --- |
-| `apps/local-engine/src/protocol.ts` / `engine.ts` | newline JSON, string switch, single connection, raw path/envelope save | `tfo-engine-ipc.v0` framed JSON-RPC + binary tiles; capability handles |
-| `apps/host-gateway/src/app.ts` `/host/*` routes | hand-written routes, no OpenAPI, crosses app import | `tfo-host-api.v0` OpenAPI + shared View API gateway |
+| `apps/local-engine/src/protocol.ts` / `engine.ts` | 4-byte BE length-prefixed JSON frames (not newline JSON) with custom `{id, ok, result\|error}` envelope, string switch, single connection, raw path/envelope save | `tfo-engine-ipc.v0` current framing documented; framed JSON-RPC 2.0 + binary tiles + capability handles planned |
+| `apps/host-gateway/src/app.ts` `/host/*` routes | hand-written routes, no OpenAPI, crosses app import | `tfo-host-api.v0` OpenAPI (`spec/openapi/host-v0.yaml`) + shared View API gateway |
+| `apps/server/src/app.ts` `/api/*` routes | hand-written routes, no OpenAPI, ad-hoc error mapping | `tfo-server-api.v0` OpenAPI (`spec/openapi/server-v0.yaml`) + shared `E_*` error schema |
 | `packages/extensions/src/wasm-worker.ts` / `broker.ts` | Node worker scalar call, broker not on RPC path | `tfo-ext-rpc.v1` + `tfoext-manifest.v1` native runtime |
 | `apps/server/src/view-ws.ts` | JSON shapes only in TS; no schema files/runner | `tfo-view.v0` JSON Schema + IDL + AsyncAPI + conformance |
 | Internal storage/auth/locks | TS classes/files, in-memory state | `tfo-storage-provider.v0`/`tfo-lock-manager.v0` interfaces + adapter conformance |

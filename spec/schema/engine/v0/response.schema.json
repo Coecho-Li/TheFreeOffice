@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/engine/v0/response.schema.json",
+  "title": "TheFreeOffice local engine IPC v0 response (current length-prefixed JSON)",
+  "description": "CURRENT v0 response envelope {id, ok, result|error} carried as UTF-8 JSON inside a 4-byte big-endian length-prefixed frame. This is not JSON-RPC 2.0; target JSON-RPC 2.0 result/error shapes (with error.data.tfo_code/retryable) are planned and not implemented yet.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ok", "result"],
+      "properties": {
+        "id": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "ok": { "const": true },
+        "result": {
+          "description": "Method-specific result object."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ok", "error"],
+      "properties": {
+        "id": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ],
+          "description": "Echoed request id, or null for frame-level failures."
+        },
+        "ok": { "const": false },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^E_[A-Z0-9_]+$",
+              "description": "Current error code (for example E_FRAME, E_FRAME_TOO_LARGE, E_ENGINE_METHOD, or a @tfo/core TfoError code)."
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  ]
+}

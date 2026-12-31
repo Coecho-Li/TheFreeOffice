@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/office-formats/v0/format-options.schema.json",
+  "title": "TheFreeOffice standard format operation options v0",
+  "description": "Selects a standard-format import or export operation and its supported options. The options block documents the currently implemented facade/HTTP options; it does not add unimplemented page or style conversion options.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "direction"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "enum": ["docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "md", "csv", "html", "pdf"],
+      "description": "Standard format identifier. pdf is export-only; txt/md/csv/html are import-only through the standard-format facade (text/md/html/csv exports use the text export facade)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["writer", "calc", "impress", "pdf"],
+      "description": "Target document kind (DocData.kind)."
+    },
+    "direction": {
+      "type": "string",
+      "enum": ["import", "export"],
+      "description": "Operation direction."
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional operation parameters. locale is only meaningful for export; titleOverride and filename are only meaningful for import.",
+      "properties": {
+        "locale": {
+          "type": "string",
+          "minLength": 2,
+          "default": "en",
+          "description": "Export locale for text/Markdown/HTML/CSV rendering (matches GET /api/docs/:id/export?locale=)."
+        },
+        "titleOverride": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Import-only title override passed to importDocumentFile(fileName, data, titleOverride)."
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Import-only source filename used for format detection and title derivation."
+        }
+      }
+    }
+  }
+}

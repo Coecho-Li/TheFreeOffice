@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/doc-sync.schema.json",
+  "title": "TheFreeOffice View API v0 doc.sync",
+  "description": "Client request {type:\"doc.sync\"} and authoritative server response carrying the latest snapshot and rev. The server response includes seq; the Host local gateway response currently omits seq. Tolerates both via oneOf.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "doc.sync" },
+        "request_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "rev", "snapshot"],
+      "properties": {
+        "type": { "const": "doc.sync" },
+        "request_id": { "type": "string", "minLength": 1 },
+        "rev": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "snapshot": { "$ref": "https://thefreeoffice.org/spec/schema/view/v0/snapshot.schema.json" }
+      }
+    }
+  }
+}

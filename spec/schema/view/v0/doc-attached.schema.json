@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/doc-attached.schema.json",
+  "title": "TheFreeOffice View API v0 doc.attached",
+  "description": "Server response to doc.attach with rev, effective permission, readonly flag and snapshot. Host local gateway also returns local:true and path (relative to localRoot).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "doc_id", "rev", "permission", "readonly", "snapshot"],
+  "properties": {
+    "type": { "const": "doc.attached" },
+    "request_id": { "type": "string", "minLength": 1 },
+    "doc_id": { "type": "string", "minLength": 1 },
+    "rev": { "type": "integer", "minimum": 0 },
+    "permission": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+    "readonly": { "type": "boolean" },
+    "snapshot": { "$ref": "https://thefreeoffice.org/spec/schema/view/v0/snapshot.schema.json" },
+    "local": { "type": "boolean", "description": "Present and true on the Host local gateway." },
+    "path": { "type": "string", "description": "Host local gateway only: workspace-relative path of the opened file." }
+  }
+}

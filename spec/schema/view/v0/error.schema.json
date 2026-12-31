@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/error.schema.json",
+  "title": "TheFreeOffice View API v0 error",
+  "description": "Server-to-client error envelope. TfoError-derived errors include retryable; some inline errors currently omit retryable, so clients MUST treat a missing retryable as false. New emitters SHOULD include the full common error shape.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "error"],
+  "properties": {
+    "type": { "const": "error" },
+    "request_id": { "type": "string", "minLength": 1 },
+    "error": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" },
+        "message": { "type": "string", "minLength": 1 },
+        "retryable": { "type": "boolean", "default": false },
+        "retry_after_ms": { "type": "integer", "minimum": 0 },
+        "details": { "type": "object", "additionalProperties": true }
+      }
+    }
+  }
+}
