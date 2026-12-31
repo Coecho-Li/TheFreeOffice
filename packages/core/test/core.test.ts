@@ -62,6 +62,31 @@ test("calc/slide/title commands work and reject invalid targets", () => {
   assert.equal(plainText(titled.doc).includes("Budget"), false);
 });
 
+test("structural writer/impress commands apply, invert and reject duplicate ids", () => {
+  const writer = createDocData("writer", "Outline");
+  const firstId = writer.writer!.blocks[0]!.id;
+  const added = applyCommand(writer, "writer.addBlock", { id: "block-new", afterId: firstId, blockType: "list", text: "item" });
+  assert.equal(added.doc.writer!.blocks[1]!.id, "block-new");
+  assert.equal(added.doc.writer!.blocks[1]!.type, "list");
+  assert.equal(added.inverse, "writer.deleteBlock");
+  assert.throws(() => applyCommand(added.doc, "writer.addBlock", { id: "block-new", blockType: "paragraph" }), TfoError);
+  const removed = applyCommand(added.doc, added.inverse, added.inversePayload);
+  assert.equal(removed.doc.writer!.blocks.some((b) => b.id === "block-new"), false);
+  const formatted = applyCommand(writer, "format.block", { targetId: firstId, bold: true, align: "center" });
+  assert.equal(formatted.doc.writer!.blocks[0]!.bold, true);
+  assert.equal(formatted.doc.writer!.blocks[0]!.align, "center");
+  assert.equal(formatted.doc.writer!.blocks[0]!.text, "Outline");
+
+  const deck = createDocData("impress", "Deck");
+  const slideId = deck.impress!.slides[0]!.id;
+  const slideAdded = applyCommand(deck, "impress.addSlide", { id: "slide-new", afterId: slideId, title: "Two", body: "Body" });
+  assert.equal(slideAdded.doc.impress!.slides[1]!.id, "slide-new");
+  assert.equal(slideAdded.inverse, "impress.deleteSlide");
+  assert.throws(() => applyCommand(slideAdded.doc, "impress.addSlide", { id: "slide-new", title: "Dup" }), TfoError);
+  const slideRemoved = applyCommand(slideAdded.doc, slideAdded.inverse, slideAdded.inversePayload);
+  assert.equal(slideRemoved.doc.impress!.slides.some((s) => s.id === "slide-new"), false);
+});
+
 test("DocSession: revision commits, txn idempotency, replay and per-user undo/redo", () => {
   const doc = createDocData("writer", "Doc");
   const bid = doc.writer!.blocks[1]!.id;

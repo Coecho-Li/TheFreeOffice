@@ -6,11 +6,22 @@
 export type DocKind = "writer" | "calc" | "impress" | "pdf";
 export type Permission = "owner" | "editor" | "viewer";
 
+export type TextAlign = "left" | "center" | "right" | "justify";
+
 export interface WriterBlock {
   id: string;
   type: "paragraph" | "heading" | "list";
   text: string;
   level?: number;
+  /** Optional whole-block character/paragraph formatting (v0 synthetic engine). */
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  align?: TextAlign;
+  fontSize?: number;
+  fontFamily?: string;
+  color?: string;
 }
 
 export interface CalcSheet {
@@ -68,8 +79,14 @@ export type InputKind =
   | "text.insert"
   | "text.delete"
   | "format.block"
+  | "writer.addBlock"
+  | "writer.deleteBlock"
+  | "writer.insertBlock"
   | "calc.set"
   | "slide.update"
+  | "impress.addSlide"
+  | "impress.deleteSlide"
+  | "impress.insertSlide"
   | "doc.setTitle"
   | "undo"
   | "redo";

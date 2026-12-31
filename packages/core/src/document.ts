@@ -3,7 +3,7 @@
  * The same code drives server authoritative state and the local engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { TfoError, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type StoredSnapshot } from "./types.ts";
+import { TfoError, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type StoredSnapshot, type TextAlign, type WriterBlock } from "./types.ts";
 
 let idCounter = 0;
 export function newId(prefix = "id"): string {
@@ -18,7 +18,7 @@ export function createDocData(kind: DocKind, title = "Untitled"): DocData {
     case "calc":
       return { kind, title, calc: { sheet: { name: "Sheet1", rows: 50, cols: 12, cells: { "0,0": "A1", "0,1": "B1" } } } };
     case "impress":
-      return { kind, title, impress: { slides: [{ id: newId("s"), title, body: "Click to add body text", notes: "" }] } };
+      return { kind, title, impress: { slides: [{ id: newId("s"), title, body: "", notes: "" }] } };
     case "pdf":
       return { kind, title, pdf: { pages: [{ id: newId("p"), text: `${title}\n\nPDF page 1` }] } };
   }
@@ -94,19 +94,80 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const targetId = String(payload.targetId ?? "");
       const block = doc.writer.blocks.find((b) => b.id === targetId);
       if (!block) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
-      const type = String(payload.blockType ?? "paragraph") as "paragraph" | "heading" | "list";
+      const previous: WriterBlock = { ...block };
+      if (payload.blockType !== undefined) {
+        const type = String(payload.blockType) as "paragraph" | "heading" | "list";
+        if (!["paragraph", "heading", "list"].includes(type)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
+        block.type = type;
+        block.level = type === "heading" ? clamp(Number(payload.level ?? block.level ?? 1), 1, 6) : undefined;
+      } else if (payload.level !== undefined && block.type === "heading") {
+        block.level = clamp(Number(payload.level), 1, 6);
+      }
+      for (const key of ["bold", "italic", "underline", "strike"] as const) {
+        if (typeof payload[key] === "boolean") block[key] = payload[key] as boolean;
+      }
+      if (payload.align !== undefined) {
+        const align = String(payload.align) as TextAlign;
+        if (!["left", "center", "right", "justify"].includes(align)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid align");
+        block.align = align;
+      }
+      if (payload.fontSize !== undefined) {
+        const size = Number(payload.fontSize);
+        if (!Number.isFinite(size)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid fontSize");
+        block.fontSize = clamp(size, 8, 96);
+      }
+      if (payload.fontFamily !== undefined) {
+        const family = String(payload.fontFamily).slice(0, 80);
+        if (!family) delete block.fontFamily;
+        else block.fontFamily = family;
+      }
+      if (payload.color !== undefined) {
+        const color = String(payload.color).slice(0, 32);
+        if (!/^#[0-9a-fA-F]{3,8}$/.test(color)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid color");
+        block.color = color;
+      }
+      const inversePayload: Record<string, unknown> = { targetId };
+      for (const key of ["type", "level", "bold", "italic", "underline", "strike", "align", "fontSize", "fontFamily", "color"] as const) {
+        if (key === "type") inversePayload.blockType = previous.type;
+        else if (previous[key] !== undefined) inversePayload[key] = previous[key];
+      }
+      return { doc, inverse: "format.block", inversePayload, changed: { targetId } };
+    }
+    case "writer.addBlock": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.addBlock requires writer");
+      const rawType = String(payload.blockType ?? "paragraph");
+      if (!["paragraph", "heading", "list"].includes(rawType)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
+      const type = rawType as "paragraph" | "heading" | "list";
+      const afterId = payload.afterId === undefined ? undefined : String(payload.afterId);
+      const index = afterId ? doc.writer.blocks.findIndex((b) => b.id === afterId) + 1 : doc.writer.blocks.length;
+      if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${afterId}`);
+      const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
+      if (explicitId && doc.writer.blocks.some((b) => b.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
+      const block: WriterBlock = { id: explicitId ?? newId("b"), type, text: String(payload.text ?? "").slice(0, 100_000) };
+      if (type === "heading") block.level = clamp(Number(payload.level ?? 1), 1, 6);
+      doc.writer.blocks.splice(Math.max(0, index), 0, block);
+      return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
+    }
+    case "writer.deleteBlock": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.deleteBlock requires writer");
+      const targetId = String(payload.targetId ?? "");
+      const index = doc.writer.blocks.findIndex((b) => b.id === targetId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Writer block not found: ${targetId}`);
+      if (doc.writer.blocks.length <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A document needs at least one block");
+      const [removed] = doc.writer.blocks.splice(index, 1);
+      return { doc, inverse: "writer.insertBlock", inversePayload: { index, block: removed }, changed: { targetId } };
+    }
+    case "writer.insertBlock": {
+      if (doc.kind !== "writer" || !doc.writer) throw new TfoError("E_TARGET_NOT_FOUND", "writer.insertBlock requires writer");
+      const raw = payload.block as Partial<WriterBlock> | undefined;
+      if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "block required");
+      const type = String(raw.type ?? "paragraph");
       if (!["paragraph", "heading", "list"].includes(type)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid blockType");
-      const level = type === "heading" ? clamp(Number(payload.level ?? 1), 1, 6) : undefined;
-      const prevType = block.type;
-      const prevLevel = block.level;
-      block.type = type;
-      block.level = level;
-      return {
-        doc,
-        inverse: "format.block",
-        inversePayload: { targetId, blockType: prevType, ...(prevLevel !== undefined ? { level: prevLevel } : {}) },
-        changed: { targetId }
-      };
+      const block: WriterBlock = { ...raw, id: raw.id, type: type as WriterBlock["type"], text: String(raw.text ?? "") };
+      const index = clamp(Number(payload.index ?? doc.writer.blocks.length), 0, doc.writer.blocks.length);
+      if (doc.writer.blocks.some((b) => b.id === block.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate block id");
+      doc.writer.blocks.splice(index, 0, block);
+      return { doc, inverse: "writer.deleteBlock", inversePayload: { targetId: block.id }, changed: { targetId: block.id } };
     }
     case "calc.set": {
       if (doc.kind !== "calc" || !doc.calc) throw new TfoError("E_TARGET_NOT_FOUND", "calc.set requires calc");
@@ -130,6 +191,36 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       if (typeof payload.body === "string") slide.body = payload.body;
       if (typeof payload.notes === "string") slide.notes = payload.notes;
       return { doc, inverse: "slide.update", inversePayload: { slideId, ...prev }, changed: { targetId: slideId } };
+    }
+    case "impress.addSlide": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.addSlide requires impress");
+      const afterId = payload.afterId === undefined ? undefined : String(payload.afterId);
+      const index = afterId ? doc.impress.slides.findIndex((s) => s.id === afterId) + 1 : doc.impress.slides.length;
+      if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${afterId}`);
+      const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
+      if (explicitId && doc.impress.slides.some((s) => s.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
+      const slide = { id: explicitId ?? newId("s"), title: String(payload.title ?? "New slide"), body: String(payload.body ?? ""), notes: "" };
+      doc.impress.slides.splice(Math.max(0, index), 0, slide);
+      return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: slide.id }, changed: { targetId: slide.id } };
+    }
+    case "impress.deleteSlide": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.deleteSlide requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const index = doc.impress.slides.findIndex((s) => s.id === slideId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      if (doc.impress.slides.length <= 1) throw new TfoError("E_INVALID_PAYLOAD", "A presentation needs at least one slide");
+      const [removed] = doc.impress.slides.splice(index, 1);
+      return { doc, inverse: "impress.insertSlide", inversePayload: { index, slide: removed }, changed: { targetId: slideId } };
+    }
+    case "impress.insertSlide": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.insertSlide requires impress");
+      const raw = payload.slide as { id?: string; title?: string; body?: string; notes?: string } | undefined;
+      if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) throw new TfoError("E_INVALID_PAYLOAD", "slide required");
+      if (doc.impress.slides.some((s) => s.id === raw.id)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
+      const slide = { id: raw.id, title: String(raw.title ?? ""), body: String(raw.body ?? ""), notes: String(raw.notes ?? "") };
+      const index = clamp(Number(payload.index ?? doc.impress.slides.length), 0, doc.impress.slides.length);
+      doc.impress.slides.splice(index, 0, slide);
+      return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: slide.id }, changed: { targetId: slide.id } };
     }
     case "doc.setTitle": {
       const prev = doc.title;

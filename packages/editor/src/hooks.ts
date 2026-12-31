@@ -55,8 +55,9 @@ export function useViewConnection(
     });
     const offCommitted = client.on("committed", (ev) => {
       setRev(ev.rev);
-      if (ev.author !== "__self__") {
-        // refresh authoritative snapshot on any foreign commit
+      // Our own view's optimistic changes are already applied; sync only for
+      // commits originating from other views/users.
+      if (!ev.view_id || ev.view_id !== client.viewId) {
         client
           .sync()
           .then((snap) => onSnapshot(snap.data, snap.rev))

@@ -3,10 +3,29 @@
  * Talks only to the direct server API, host gateway API, or embedded Bearer API.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ViewApiClient, type DocKind } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
 import { useT, useTheme } from "./hooks.ts";
+import {
+  IconCalc,
+  IconCheck,
+  IconClose,
+  IconDownload,
+  IconFolder,
+  IconGlobe,
+  IconImpress,
+  IconLogo,
+  IconMoon,
+  IconPdf,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconSun,
+  IconTrash,
+  IconUser,
+  IconWriter
+} from "./icons.tsx";
 
 interface PublicUser {
   id: string;
@@ -51,6 +70,21 @@ interface OpenState {
   save?: () => Promise<unknown>;
 }
 
+type HubFilter = "all" | DocKind;
+
+function defaultDocTitle(kind: DocKind, t: (key: string) => string): string {
+  switch (kind) {
+    case "writer":
+      return t("untitledWriter");
+    case "calc":
+      return t("untitledCalc");
+    case "impress":
+      return t("untitledImpress");
+    case "pdf":
+      return t("untitledPdf");
+  }
+}
+
 function baseUrl(): string {
   return window.location.origin;
 }
@@ -82,6 +116,18 @@ function checkBrowserSupport(): boolean {
   if (typeof window === "undefined") return false;
   const c = document.createElement("canvas");
   return Boolean(c.getContext && c.getContext("2d")) && typeof WebSocket !== "undefined";
+}
+
+function KindIcon({ kind, size = 20 }: { kind: DocKind; size?: number }) {
+  if (kind === "calc") return <IconCalc size={size} />;
+  if (kind === "impress") return <IconImpress size={size} />;
+  if (kind === "pdf") return <IconPdf size={size} />;
+  return <IconWriter size={size} />;
+}
+
+function userInitials(user: PublicUser): string {
+  const source = (user.displayName || user.username || "?").trim();
+  return source.slice(0, 2).toUpperCase();
 }
 
 export interface OfficeAppProps {
@@ -184,7 +230,8 @@ export function OfficeApp({ shell }: OfficeAppProps) {
   if (mode.kind === "loading") {
     return (
       <div className={shellClass}>
-        <main className="tfo-hub">
+        <main className="tfo-hub-loading">
+          <span className="loading-spinner" aria-hidden="true" />
           <p role="status">Loading TheFreeOffice…</p>
         </main>
       </div>
@@ -193,10 +240,16 @@ export function OfficeApp({ shell }: OfficeAppProps) {
   if (mode.kind === "unsupported") {
     return (
       <div className={shellClass}>
-        <main className="tfo-hub">
-          <p role="alert" className="tfo-error">
-            {t("unsupportedBrowser")}
-          </p>
+        <main className="tfo-hub-loading">
+          <div className="unsupported-card tfo-card">
+            <span className="unsupported-icon" aria-hidden="true">
+              <IconClose size={28} />
+            </span>
+            <h1>{t("unsupported")}</h1>
+            <p role="alert" className="tfo-error">
+              {t("unsupportedBrowser")}
+            </p>
+          </div>
         </main>
       </div>
     );
@@ -215,28 +268,56 @@ export function OfficeApp({ shell }: OfficeAppProps) {
     );
   }
 
+  const nextTheme = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
+  const themeLabel = theme === "system" ? t("system") : theme === "light" ? t("light") : t("dark");
+
   const topbar = (
     <header className="tfo-topbar">
       <div className="tfo-brand">
-        <span className="tfo-brand-mark" aria-hidden="true" />
-        {t("appName")}
-        {mode.kind === "host" && <span className="tfo-badge">{t("offline")}</span>}
+        <span className="brand-logo" aria-hidden="true">
+          <IconLogo size={24} />
+        </span>
+        <span className="brand-name">{t("appName")}</span>
+        {mode.kind === "host" && (
+          <span className="tfo-badge offline-badge">
+            <span className="tfo-status-dot" data-tone="muted" aria-hidden="true" />
+            {t("offline")}
+          </span>
+        )}
+        {mode.kind === "embed" && <span className="tfo-badge">Nextcloud</span>}
       </div>
-      <span className="tfo-muted">{mode.user.displayName || mode.user.username}</span>
       <div className="tfo-topbar-spacer" />
-      <select className="tfo-theme-select" aria-label={t("theme")} value={theme} onChange={(e) => setTheme(e.target.value as typeof theme)}>
-        <option value="system">{t("system")}</option>
-        <option value="light">{t("light")}</option>
-        <option value="dark">{t("dark")}</option>
-      </select>
-      <button type="button" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")} aria-label="Language">
-        {locale === "zh-CN" ? "EN" : "中文"}
-      </button>
       {mode.kind !== "embed" && (
-        <button type="button" onClick={logout}>
-          {t("logout")}
-        </button>
+        <div className="user-chip" title={mode.user.displayName || mode.user.username}>
+          <span className="avatar" aria-hidden="true">
+            {userInitials(mode.user)}
+          </span>
+          <span className="user-name">{mode.user.displayName || mode.user.username}</span>
+          {mode.user.role === "admin" && <span className="role-chip">Admin</span>}
+        </div>
       )}
+      <div className="topbar-controls">
+        <button
+          type="button"
+          className="topbar-button"
+          onClick={() => setTheme(nextTheme)}
+          aria-label={`${t("theme")}: ${themeLabel}`}
+          title={`${t("theme")}: ${themeLabel}`}
+        >
+          {theme === "dark" ? <IconMoon size={16} /> : <IconSun size={16} />}
+          <span className="topbar-button-label">{themeLabel}</span>
+        </button>
+        <button type="button" className="topbar-button" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")} aria-label="Language">
+          <IconGlobe size={16} />
+          <span className="topbar-button-label">{locale === "zh-CN" ? "EN" : "中文"}</span>
+        </button>
+        {mode.kind !== "embed" && (
+          <button type="button" className="topbar-button" onClick={() => void logout()}>
+            <IconUser size={16} />
+            <span className="topbar-button-label">{t("logout")}</span>
+          </button>
+        )}
+      </div>
     </header>
   );
 
@@ -260,7 +341,8 @@ export function OfficeApp({ shell }: OfficeAppProps) {
           />
         ) : (
           <div className="tfo-editor-loading" role="status">
-            {t("reconnecting")}…
+            <span className="loading-spinner" aria-hidden="true" />
+            {t("loadingDocument")}
           </div>
         )}
       </div>
@@ -349,64 +431,210 @@ function AuthPanel({
     }
   };
 
+  const features = [t("featureFree"), t("featureOffline"), t("featureCollab"), t("featureAi")];
+
   return (
-    <main className="tfo-auth tfo-card">
-      <div className="tfo-brand">
-        <span className="tfo-brand-mark" aria-hidden="true" />
-        <div>
-          <h1>{t("appName")}</h1>
-          <p className="tfo-muted" style={{ margin: 0 }}>
-            {t("tagline")}
-          </p>
+    <main className="auth-page">
+      <section className="auth-hero" aria-label={t("appName")}>
+        <div className="auth-hero-glow" aria-hidden="true" />
+        <div className="auth-hero-top">
+          <span className="auth-hero-logo" aria-hidden="true">
+            <IconLogo size={34} />
+          </span>
+          <span className="auth-hero-name">{t("appName")}</span>
         </div>
-        <div style={{ flex: 1 }} />
-        <button type="button" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")}>
-          {locale === "zh-CN" ? "EN" : "中文"}
-        </button>
-      </div>
-      <div className="tfo-auth-tabs" role="group" aria-label="Authentication mode">
-        <button type="button" aria-pressed={tab === "login"} onClick={() => setTab("login")}>
-          {t("signIn")}
-        </button>
-        <button type="button" aria-pressed={tab === "register"} onClick={() => setTab("register")}>
-          {t("register")}
-        </button>
-      </div>
-      <form onSubmit={submit}>
-        <label>
-          {t("username")}
-          <input autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} />
-        </label>
-        {tab === "register" && (
-          <label>
-            {t("displayName")}
-            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-          </label>
-        )}
-        <label>
-          {t("password")}
-          <input
-            type="password"
-            autoComplete={tab === "login" ? "current-password" : "new-password"}
-            required
-            minLength={tab === "register" ? 8 : 1}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {(localError || error) && (
-          <p className="tfo-error" role="alert">
-            {localError || error}
-          </p>
-        )}
-        <button type="submit" className="primary" disabled={busy}>
-          {busy ? "…" : tab === "login" ? t("signIn") : t("register")}
-        </button>
-        <a href="/api/auth/oidc/start" className="tfo-muted" style={{ fontSize: "var(--tfo-font-size-sm)" }}>
-          OIDC
-        </a>
-      </form>
+        <h1>{t("tagline")}</h1>
+        <p className="auth-hero-sub">{t("authHeroSubtitle")}</p>
+        <ul className="auth-feature-list">
+          {features.map((f) => (
+            <li key={f}>
+              <span className="auth-check" aria-hidden="true">
+                <IconCheck size={14} />
+              </span>
+              {f}
+            </li>
+          ))}
+        </ul>
+        <div className="auth-hero-art" aria-hidden="true">
+          <div className="art-sheet art-sheet-a">
+            <div className="art-line art-line-title" />
+            <div className="art-line" />
+            <div className="art-line short" />
+            <div className="art-line" />
+            <div className="art-line mid" />
+          </div>
+          <div className="art-sheet art-sheet-b">
+            <div className="art-line art-line-title" />
+            <div className="art-line" />
+            <div className="art-line short" />
+          </div>
+          <div className="art-badge">
+            <IconCheck size={16} />
+          </div>
+        </div>
+      </section>
+
+      <section className="auth-panel">
+        <div className="auth-card">
+          <div className="auth-card-head">
+            <div>
+              <h2>{tab === "login" ? t("welcomeBack") : t("createAccount")}</h2>
+              <p className="tfo-muted">{tab === "login" ? t("signInSubtitle") : t("registerSubtitle")}</p>
+            </div>
+            <button type="button" className="topbar-button compact" onClick={() => setLocale(locale === "zh-CN" ? "en" : "zh-CN")}>
+              <IconGlobe size={15} />
+              {locale === "zh-CN" ? "EN" : "中文"}
+            </button>
+          </div>
+          <div className="tfo-auth-tabs" role="group" aria-label="Authentication mode">
+            <button type="button" aria-pressed={tab === "login"} onClick={() => { setTab("login"); setLocalError(""); }}>
+              {t("signIn")}
+            </button>
+            <button type="button" aria-pressed={tab === "register"} onClick={() => { setTab("register"); setLocalError(""); }}>
+              {t("register")}
+            </button>
+          </div>
+          <form onSubmit={submit} className="auth-form">
+            <label>
+              {t("username")}
+              <input autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("username")} />
+            </label>
+            {tab === "register" && (
+              <label>
+                {t("displayName")}
+                <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t("displayName")} />
+              </label>
+            )}
+            <label>
+              {t("password")}
+              <input
+                type="password"
+                autoComplete={tab === "login" ? "current-password" : "new-password"}
+                required
+                minLength={tab === "register" ? 8 : 1}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={t("password")}
+              />
+            </label>
+            {tab === "register" && <p className="auth-hint">{t("firstUserAdminHint")}</p>}
+            {(localError || error) && (
+              <p className="tfo-error auth-error" role="alert">
+                {localError || error}
+              </p>
+            )}
+            <button type="submit" className="primary auth-submit" disabled={busy}>
+              {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+              {busy ? "…" : tab === "login" ? t("signIn") : t("createAccount")}
+            </button>
+            <a href="/api/auth/oidc/start" className="auth-oidc-link">
+              <IconGlobe size={14} /> Continue with OIDC
+            </a>
+          </form>
+        </div>
+      </section>
     </main>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared hub components                                               */
+/* ------------------------------------------------------------------ */
+function HubSidebar({
+  t,
+  filter,
+  onFilter,
+  storageLabel,
+  count
+}: {
+  t: (k: string, v?: Record<string, string | number>) => string;
+  filter: HubFilter;
+  onFilter: (f: "all" | DocKind) => void;
+  storageLabel: string;
+  count: number;
+}) {
+  const items: { id: "all" | DocKind; label: string; icon: React.ReactNode }[] = [
+    { id: "all", label: t("allFiles"), icon: <IconFolder size={18} /> },
+    { id: "writer", label: t("writer"), icon: <IconWriter size={18} /> },
+    { id: "calc", label: t("calc"), icon: <IconCalc size={18} /> },
+    { id: "impress", label: t("impress"), icon: <IconImpress size={18} /> },
+    { id: "pdf", label: t("pdf"), icon: <IconPdf size={18} /> }
+  ];
+  return (
+    <aside className="hub-sidebar" aria-label={t("files")}>
+      <nav className="hub-nav" aria-label={t("allFiles")}>
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`hub-nav-item${filter === item.id ? " is-active" : ""}`}
+            aria-current={filter === item.id ? "page" : undefined}
+            onClick={() => onFilter(item.id)}
+          >
+            <span className="hub-nav-icon">{item.icon}</span>
+            <span>{item.label}</span>
+            {item.id === "all" && <span className="hub-nav-count">{count}</span>}
+          </button>
+        ))}
+      </nav>
+      <div className="hub-sidebar-foot">
+        <div className="storage-card">
+          <span className="storage-icon" aria-hidden="true">
+            <IconFolder size={18} />
+          </span>
+          <div>
+            <strong>{storageLabel}</strong>
+            <span>{count} {t("files")}</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function TemplateGallery({
+  t,
+  onCreate,
+  disabled
+}: {
+  t: (k: string, v?: Record<string, string | number>) => string;
+  onCreate: (kind: DocKind) => void;
+  disabled?: boolean;
+}) {
+  const templates: { kind: DocKind; key: string }[] = [
+    { kind: "writer", key: "blankWriter" },
+    { kind: "calc", key: "blankCalc" },
+    { kind: "impress", key: "blankImpress" },
+    { kind: "pdf", key: "blankPdf" }
+  ];
+  return (
+    <section className="template-section" aria-label={t("newFromTemplate")}>
+      <div className="section-head">
+        <h2>{t("newFromTemplate")}</h2>
+      </div>
+      <div className="template-row">
+        {templates.map((tpl) => (
+          <button key={tpl.kind} type="button" className="template-card" onClick={() => onCreate(tpl.kind)} disabled={disabled}>
+            <span className={`template-icon kind-${tpl.kind}`}>
+              <KindIcon kind={tpl.kind} size={26} />
+            </span>
+            <span className="template-label">{t(tpl.key)}</span>
+            <span className="template-plus" aria-hidden="true">
+              <IconPlus size={18} />
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DocKindBadge({ kind, t }: { kind: DocKind; t: (k: string) => string }) {
+  return (
+    <span className={`doc-kind-badge kind-${kind}`}>
+      <KindIcon kind={kind} size={15} />
+      {t(kind)}
+    </span>
   );
 }
 
@@ -432,6 +660,8 @@ function ServerHub({
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<DocKind>("writer");
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState<HubFilter>("all");
+  const [query, setQuery] = useState("");
   const [shareDoc, setShareDoc] = useState<string | null>(null);
   const [shareName, setShareName] = useState("");
   const [sharePerm, setSharePerm] = useState("viewer");
@@ -450,15 +680,14 @@ function ServerHub({
     refresh();
   }, [refresh]);
 
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const createDocument = async (docKind: DocKind, docTitle?: string) => {
     setBusy(true);
     onError("");
     try {
       const res = await jsonFetch<{ doc: DocSummary }>("/api/docs", {
         method: "POST",
         headers: { "x-csrf-token": csrf },
-        body: JSON.stringify({ title: title || "Untitled", kind })
+        body: JSON.stringify({ title: (docTitle ?? title).trim() || defaultDocTitle(docKind, t), kind: docKind })
       });
       setTitle("");
       await refresh();
@@ -468,6 +697,11 @@ function ServerHub({
     } finally {
       setBusy(false);
     }
+  };
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createDocument(kind);
   };
 
   const openDoc = async (doc: DocSummary) => {
@@ -496,6 +730,21 @@ function ServerHub({
     }
   };
 
+  const exportDoc = async (doc: DocSummary) => {
+    try {
+      const res = await fetch(`/api/docs/${encodeURIComponent(doc.id)}/export?format=txt`, { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${doc.title}.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
   const share = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shareDoc) return;
@@ -514,102 +763,140 @@ function ServerHub({
     }
   };
 
+  const visibleDocs = useMemo(
+    () =>
+      docs.filter((d) => {
+        if (filter !== "all" && d.kind !== filter) return false;
+        const q = query.trim().toLowerCase();
+        if (!q) return true;
+        return d.title.toLowerCase().includes(q);
+      }),
+    [docs, filter, query]
+  );
+
   return (
-    <main className="tfo-hub">
-      <div className="tfo-hub-head">
-        <h1>{t("files")}</h1>
-        <div style={{ flex: 1 }} />
-        <button type="button" onClick={refresh}>
-          Refresh
-        </button>
-      </div>
-      {error && (
-        <p className="tfo-error" role="alert">
-          {error}
-        </p>
-      )}
-      <form className="tfo-file-row" onSubmit={create}>
-        <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
-        <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
-          <option value="writer">{t("writer")}</option>
-          <option value="calc">{t("calc")}</option>
-          <option value="impress">{t("impress")}</option>
-          <option value="pdf">{t("pdf")}</option>
-        </select>
-        <button type="submit" className="primary" disabled={busy}>
-          {t("newDocument")}
-        </button>
-      </form>
-      {docs.length === 0 ? (
-        <p className="tfo-muted">{t("selectDocument")}</p>
-      ) : (
-        <ul className="tfo-doc-grid">
-          {docs.map((d) => (
-            <li key={d.id}>
-              <div className="tfo-doc-card tfo-card">
-                <h3>{d.title}</h3>
-                <p>
-                  {t(d.kind)} · rev {d.rev} · {new Date(d.updatedAt).toLocaleString()}
-                </p>
-                <div style={{ display: "flex", gap: "var(--tfo-space-2)", flexWrap: "wrap" }}>
-                  <button type="button" className="primary" onClick={() => openDoc(d)}>
-                    {t("open")}
-                  </button>
-                  <button type="button" onClick={() => { setShareDoc(d.id); setShareMsg(""); }}>
-                    {t("share")}
-                  </button>
-                  <a href={`/api/docs/${encodeURIComponent(d.id)}/export?format=txt`} onClick={(e) => e.preventDefault()}>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await fetch(`/api/docs/${encodeURIComponent(d.id)}/export?format=txt`, { credentials: "same-origin" });
-                        const blob = await res.blob();
-                        const a = document.createElement("a");
-                        a.href = URL.createObjectURL(blob);
-                        a.download = `${d.title}.txt`;
-                        a.click();
-                        URL.revokeObjectURL(a.href);
-                      }}
-                    >
-                      Export
-                    </button>
-                  </a>
-                  <button type="button" className="danger" onClick={() => remove(d)}>
-                    Delete
-                  </button>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {shareDoc && (
-        <form className="tfo-dialog tfo-card" onSubmit={share} aria-label={t("share")}>
-          <h2>{t("share")}</h2>
-          <label>
-            Username
-            <input value={shareName} onChange={(e) => setShareName(e.target.value)} required />
-          </label>
-          <label>
-            Permission
-            <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value)}>
-              <option value="viewer">Viewer</option>
-              <option value="editor">Editor</option>
-            </select>
-          </label>
-          {shareMsg && <p role="status">{shareMsg}</p>}
-          <div className="tfo-dialog-actions">
-            <button type="button" onClick={() => setShareDoc(null)}>
-              {t("close")}
-            </button>
-            <button type="submit" className="primary">
-              {t("share")}
+    <div className="hub-layout">
+      <HubSidebar t={t} filter={filter} onFilter={setFilter} storageLabel={t("storageServer")} count={docs.length} />
+      <main className="hub-main">
+        <header className="hub-header">
+          <div>
+            <h1>{t("files")}</h1>
+            <p className="tfo-muted hub-subtitle">{t("storageServer")} · {docs.length} {t("recent")}</p>
+          </div>
+          <div className="hub-header-actions">
+            <div className="hub-search">
+              <IconSearch size={16} />
+              <input aria-label={t("searchFiles")} placeholder={t("searchFiles")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
+              <IconRefresh size={17} />
             </button>
           </div>
+        </header>
+        {error && (
+          <p className="tfo-banner tfo-error" role="alert">
+            {error}
+          </p>
+        )}
+        <TemplateGallery t={t} onCreate={(k) => void createDocument(k, "")} disabled={busy} />
+        <form className="quick-create" onSubmit={create}>
+          <span className="quick-create-icon" aria-hidden="true">
+            <IconPlus size={17} />
+          </span>
+          <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
+            <option value="writer">{t("writer")}</option>
+            <option value="calc">{t("calc")}</option>
+            <option value="impress">{t("impress")}</option>
+            <option value="pdf">{t("pdf")}</option>
+          </select>
+          <button type="submit" className="primary" disabled={busy}>
+            {t("createNew")}
+          </button>
         </form>
-      )}
-      {shell === "mobile" && <p className="tfo-muted">Mobile shell · shared core</p>}
-    </main>
+        <section aria-label={t("recentDocuments")}>
+          <div className="section-head">
+            <h2>{t("recentDocuments")}</h2>
+            <span className="section-count">{visibleDocs.length}</span>
+          </div>
+          {visibleDocs.length === 0 ? (
+            <div className="hub-empty">
+              <span className="hub-empty-icon" aria-hidden="true">
+                <IconFolder size={34} />
+              </span>
+              <p>{docs.length === 0 ? t("noDocuments") : t("noCommands")}</p>
+            </div>
+          ) : (
+            <ul className="doc-list">
+              {visibleDocs.map((d) => (
+                <li key={d.id} className="doc-card tfo-card">
+                  <span className={`doc-card-icon kind-${d.kind}`} aria-hidden="true">
+                    <KindIcon kind={d.kind} size={24} />
+                  </span>
+                  <div className="doc-card-main">
+                    <div className="doc-card-title-row">
+                      <h3>{d.title}</h3>
+                      <DocKindBadge kind={d.kind} t={t} />
+                    </div>
+                    <p className="doc-card-meta">
+                      rev {d.rev} · {new Date(d.updatedAt).toLocaleString()}
+                    </p>
+                    <div className="doc-card-actions">
+                      <button type="button" className="primary small" onClick={() => void openDoc(d)}>
+                        {t("open")}
+                      </button>
+                      <button type="button" className="small" onClick={() => { setShareDoc(d.id); setShareMsg(""); }}>
+                        {t("share")}
+                      </button>
+                      <button type="button" className="small" onClick={() => void exportDoc(d)}>
+                        {t("exportTxt")}
+                      </button>
+                      <button type="button" className="small danger" onClick={() => void remove(d)}>
+                        <IconTrash size={14} /> {t("delete")}
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {shell === "mobile" && <p className="tfo-muted mobile-note">Mobile shell · shared core</p>}
+
+        {shareDoc && (
+          <div className="tfo-dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShareDoc(null); }}>
+            <form className="tfo-dialog tfo-card" onSubmit={share} role="dialog" aria-modal="true" aria-label={t("share")}>
+              <div className="dialog-head">
+                <h2>{t("share")}</h2>
+                <button type="button" className="icon subtle" onClick={() => setShareDoc(null)} aria-label={t("close")}>
+                  <IconClose size={17} />
+                </button>
+              </div>
+              <label>
+                Username
+                <input value={shareName} onChange={(e) => setShareName(e.target.value)} required autoFocus />
+              </label>
+              <label>
+                Permission
+                <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value)}>
+                  <option value="viewer">Viewer</option>
+                  <option value="editor">Editor</option>
+                </select>
+              </label>
+              {shareMsg && <p role="status">{shareMsg}</p>}
+              <div className="tfo-dialog-actions">
+                <button type="button" onClick={() => setShareDoc(null)}>
+                  {t("close")}
+                </button>
+                <button type="submit" className="primary">
+                  {t("share")}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </main>
+    </div>
   );
 }
 
@@ -643,6 +930,8 @@ function HostHub({
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<DocKind>("writer");
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState<HubFilter>("all");
+  const [query, setQuery] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -669,16 +958,15 @@ function HostHub({
     });
   };
 
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const createDocument = async (docKind: DocKind, docTitle?: string) => {
     setBusy(true);
     onError("");
     try {
-      const name = title.trim() || "Untitled";
+      const name = (docTitle ?? title).trim() || defaultDocTitle(docKind, t);
       const res = await jsonFetch<{ docId: string; title: string; ticket: string }>("/host/files/create", {
         method: "POST",
         headers: { "x-csrf-token": csrf },
-        body: JSON.stringify({ title: name, kind })
+        body: JSON.stringify({ title: name, kind: docKind })
       });
       setTitle("");
       await refresh();
@@ -688,6 +976,11 @@ function HostHub({
     } finally {
       setBusy(false);
     }
+  };
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createDocument(kind);
   };
 
   const openFile = async (file: LocalFile) => {
@@ -714,54 +1007,104 @@ function HostHub({
     }
   };
 
+  const visibleFiles = useMemo(
+    () =>
+      files.filter((f) => {
+        if (filter !== "all" && f.kind !== filter) return false;
+        const q = query.trim().toLowerCase();
+        return !q || f.name.toLowerCase().includes(q);
+      }),
+    [files, filter, query]
+  );
+
   return (
-    <main className="tfo-hub">
-      <div className="tfo-hub-head">
-        <h1>{t("localFiles")}</h1>
-        <span className="tfo-badge">{t("offline")}</span>
-        <div style={{ flex: 1 }} />
-        <button type="button" onClick={refresh}>
-          Refresh
-        </button>
-      </div>
-      {error && (
-        <p className="tfo-error" role="alert">
-          {error}
-        </p>
-      )}
-      <form className="tfo-file-row" onSubmit={create}>
-        <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
-        <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
-          <option value="writer">{t("writer")}</option>
-          <option value="calc">{t("calc")}</option>
-          <option value="impress">{t("impress")}</option>
-          <option value="pdf">{t("pdf")}</option>
-        </select>
-        <button type="submit" className="primary" disabled={busy}>
-          {t("newDocument")}
-        </button>
-      </form>
-      {files.length === 0 ? (
-        <p className="tfo-muted">{t("selectDocument")}</p>
-      ) : (
-        <ul className="tfo-file-list">
-          {files.map((f) => (
-            <li key={f.path} className="tfo-file-row">
-              <span className="tfo-file-name">{f.name}</span>
-              <span className="tfo-muted">
-                {t(f.kind)} · {Math.round(f.size / 102.4) / 10} KB
+    <div className="hub-layout">
+      <HubSidebar t={t} filter={filter} onFilter={setFilter} storageLabel={t("storageLocal")} count={files.length} />
+      <main className="hub-main">
+        <header className="hub-header">
+          <div>
+            <h1>{t("localFiles")}</h1>
+            <p className="tfo-muted hub-subtitle">
+              {t("storageLocal")} · <span className="tfo-badge offline-badge">{t("offline")}</span>
+            </p>
+          </div>
+          <div className="hub-header-actions">
+            <div className="hub-search">
+              <IconSearch size={16} />
+              <input aria-label={t("searchFiles")} placeholder={t("searchFiles")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
+              <IconRefresh size={17} />
+            </button>
+          </div>
+        </header>
+        {error && (
+          <p className="tfo-banner tfo-error" role="alert">
+            {error}
+          </p>
+        )}
+        <TemplateGallery t={t} onCreate={(k) => void createDocument(k, "")} disabled={busy} />
+        <form className="quick-create" onSubmit={create}>
+          <span className="quick-create-icon" aria-hidden="true">
+            <IconPlus size={17} />
+          </span>
+          <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
+            <option value="writer">{t("writer")}</option>
+            <option value="calc">{t("calc")}</option>
+            <option value="impress">{t("impress")}</option>
+            <option value="pdf">{t("pdf")}</option>
+          </select>
+          <button type="submit" className="primary" disabled={busy}>
+            {t("createNew")}
+          </button>
+        </form>
+        <section aria-label={t("recentDocuments")}>
+          <div className="section-head">
+            <h2>{t("recentDocuments")}</h2>
+            <span className="section-count">{visibleFiles.length}</span>
+          </div>
+          {visibleFiles.length === 0 ? (
+            <div className="hub-empty">
+              <span className="hub-empty-icon" aria-hidden="true">
+                <IconFolder size={34} />
               </span>
-              <button type="button" className="primary" onClick={() => openFile(f)}>
-                {t("open")}
-              </button>
-              <button type="button" className="danger" onClick={() => removeFile(f)}>
-                Delete
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {shell === "mobile" && <p className="tfo-muted">Mobile shell · local engine via host gateway</p>}
-    </main>
+              <p>{files.length === 0 ? t("noDocuments") : t("noCommands")}</p>
+            </div>
+          ) : (
+            <ul className="doc-list">
+              {visibleFiles.map((f) => (
+                <li key={f.path} className="doc-card tfo-card">
+                  <span className={`doc-card-icon kind-${f.kind}`} aria-hidden="true">
+                    <KindIcon kind={f.kind} size={24} />
+                  </span>
+                  <div className="doc-card-main">
+                    <div className="doc-card-title-row">
+                      <h3>{f.name}</h3>
+                      <DocKindBadge kind={f.kind} t={t} />
+                    </div>
+                    <p className="doc-card-meta">
+                      {Math.round(f.size / 102.4) / 10} KB · {new Date(f.mtimeMs).toLocaleString()}
+                    </p>
+                    <div className="doc-card-actions">
+                      <button type="button" className="primary small" onClick={() => void openFile(f)}>
+                        {t("open")}
+                      </button>
+                      <button type="button" className="small danger" onClick={() => void removeFile(f)}>
+                        <IconTrash size={14} /> {t("delete")}
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {shell === "mobile" && <p className="tfo-muted mobile-note">Mobile shell · local engine via host gateway</p>}
+      </main>
+    </div>
   );
 }
+
+/* unused icon references kept for future hub features */
+void IconDownload;

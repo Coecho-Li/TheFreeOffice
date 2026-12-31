@@ -90,11 +90,15 @@
 命令种类（v0）：
 
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
-- `format.block`：Writer 块类型（`paragraph`/`heading`/`list`）。
+- `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`；未提供字段保持原值。
+- `writer.addBlock`：`{id?, afterId?, blockType, text?, level?}`，在指定块后插入；`id` 由客户端生成时必须全局唯一，重复返回 `E_INVALID_PAYLOAD`。
+- `writer.deleteBlock`：`{targetId}`；允许删除后为空但至少保留结构一致。
 - `calc.set`：`{row, col, value}`，空值清空单元格。
 - `slide.update`：`{slideId, title?, body?, notes?}`。
+- `impress.addSlide`：`{id?, afterId?, title?, body?, notes?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.deleteSlide`：`{slideId}`。
 - `doc.setTitle`：`{title}`。
-- `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务。
+- `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令必须提供可逆 payload，撤销栈与重做栈保持一致。
 
 确认规则：
 
