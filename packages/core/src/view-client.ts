@@ -93,7 +93,7 @@ export class ViewApiClient {
       ws.send(
         JSON.stringify({
           type: "hello",
-          protocol: { name: PROTOCOL.name, major: PROTOCOL.major },
+          protocol: { name: PROTOCOL.name, major: PROTOCOL.major, minor: PROTOCOL.minor },
           ticket: opts.ticket,
           capabilities: opts.offeredCapabilities ?? {},
           last_event_seq: this.lastEventSeq,
@@ -215,7 +215,8 @@ export class ViewApiClient {
           a11y: true,
           replay: true,
           max_frame_bytes: 8 * 1024 * 1024,
-          heartbeat_ms: 15000
+          heartbeat_ms: 15000,
+          page_format: 1
         });
         this.capabilities = neg.capabilities;
         const p = this.pending.get("__welcome");
