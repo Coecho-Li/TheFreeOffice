@@ -9,17 +9,53 @@ import type {
   CalcNumberFormat,
   CalcSheet,
   DocData,
+  HeaderFooterFieldName,
+  HeaderFooterParagraph,
+  HeaderFooterSet,
+  HeaderFooterSlot,
+  PageNumberFormat,
   Slide,
   SlideLayout,
   TextAlign,
   WriterBlock,
-  WriterPageSetup
+  WriterColumns,
+  WriterPageBorderPlaceholder,
+  WriterPageExtras,
+  WriterPageSetup,
+  WriterSectionStartType
 } from "./types.ts";
 import { TfoError } from "./types.ts";
 import { newId } from "./document.ts";
+import {
+  BORDER_SIDES,
+  COLUMN_GAP_DEFAULT_MM,
+  PAGE_WARNING_CODES,
+  cloneHeaderFooterSlot,
+  createEmptyHeaderFooterSet,
+  matchPaperPreset,
+  mmToTwip,
+  quantizeMm,
+  resolvePageSetup,
+  twipToMm,
+  type PageSetupWarning,
+  type ResolvedPageSetup
+} from "./page-setup.ts";
 import { CalcError, cellRef, evaluateCellValue, parseCellRef } from "./calc.ts";
 import { createZip, readZip, resolveRelationshipTarget, zipText, type ZipEntry } from "./zip.ts";
 import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
+
+/** Structured non-fatal diagnostic returned by report-style import/export helpers. */
+export interface FormatWarning {
+  code: string;
+  message: string;
+  path?: string;
+}
+
+function addWarning(warnings: FormatWarning[] | PageSetupWarning[] | undefined, code: string, message: string, path?: string): void {
+  if (!warnings) return;
+  if (path) (warnings as FormatWarning[]).push({ code, message, path });
+  else warnings.push({ code, message });
+}
 
 const XML_HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -131,28 +167,282 @@ function docxTable(block: WriterBlock): string {
   return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/>${borders}</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${body}</w:tbl>`;
 }
 
-function docxPageXml(page: WriterPageSetup, hasHeader: boolean, hasFooter: boolean): string {
-  const baseW = page.size === "letter" ? 12240 : 11906;
-  const baseH = page.size === "letter" ? 15840 : 16838;
-  const landscape = page.orientation === "landscape";
-  const w = landscape ? baseH : baseW;
-  const h = landscape ? baseW : baseH;
-  const margin = Math.round(clampNumber(page.margin, 5, 40) * 56.6929);
-  const headerRef = hasHeader ? '<w:headerReference w:type="default" r:id="rIdHeader1"/>' : "";
-  const footerRef = hasFooter ? '<w:footerReference w:type="default" r:id="rIdFooter1"/>' : "";
-  return `<w:sectPr>${headerRef}${footerRef}<w:pgSz w:w="${w}" w:h="${h}"${landscape ? ' w:orient="landscape"' : ""}/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+function docxBoolElement(node: XmlNode | undefined): boolean {
+  if (!node) return false;
+  const val = attrOf(node, "val");
+  if (val === undefined) return true;
+  const lower = val.trim().toLowerCase();
+  return !(lower === "0" || lower === "false" || lower === "off");
 }
 
-export function exportDocx(doc: DocData): Uint8Array {
-  const title = doc.title || "Untitled";
-  const page: WriterPageSetup = doc.writer?.page ?? { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" };
-  const blocks = doc.writer?.blocks ?? [];
-  const bodyXml = blocks.length > 0 ? blocks.map((b) => (b.type === "table" ? docxTable(b) : docxParagraph(b))).join("") : "<w:p/>";
-  const hasHeader = Boolean(page.header);
-  const hasFooter = Boolean(page.footer);
-  const documentXml =
-    `${XML_HEADER}<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}"><w:body>${bodyXml}${docxPageXml(page, hasHeader, hasFooter)}</w:body></w:document>`;
+function docxXmlPrefix(name: string): string {
+  const idx = name.indexOf(":");
+  return idx >= 0 ? name.slice(0, idx) : "";
+}
 
+function serializeXmlNodeForDocx(node: XmlNode): string {
+  const attrs = Object.entries(node.attrs)
+    .map(([key, value]) => ` ${key}="${xmlEscape(value, true)}"`)
+    .join("");
+  if (node.content.length === 0) return `<${node.name}${attrs}/>`;
+  const inner = node.content
+    .map((part) => (typeof part === "string" ? xmlEscape(part) : serializeXmlNodeForDocx(part)))
+    .join("");
+  return `<${node.name}${attrs}>${inner}</${node.name}>`;
+}
+
+function parseDocxXmlElement(xml: string): XmlNode | undefined {
+  try {
+    const wrapper = parseXml(`<tfo-root>${xml}</tfo-root>`);
+    if (wrapper.children.length !== 1) return undefined;
+    return wrapper.children[0];
+  } catch {
+    return undefined;
+  }
+}
+
+function docxSafeFragment(xml: string, warnings?: FormatWarning[]): { local: string; xml: string; node: XmlNode } | undefined {
+  const node = parseDocxXmlElement(xml);
+  if (!node) {
+    addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Malformed raw page fragment dropped on export");
+    return undefined;
+  }
+  const prefix = docxXmlPrefix(node.name);
+  if (prefix && prefix !== "w") {
+    addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported namespace prefix on raw page fragment <${node.name}> dropped on export`);
+    return undefined;
+  }
+  return { local: node.local, xml: serializeXmlNodeForDocx(node), node };
+}
+
+function docxHeaderFooterPartXml(kind: "header" | "footer", slot: HeaderFooterSlot): string {
+  const root = kind === "header" ? "w:hdr" : "w:ftr";
+  const paragraphs: HeaderFooterParagraph[] = slot.paragraphs;
+  const body = paragraphs
+    .map((paragraph) => {
+      const align = paragraph.align === "center" ? "center" : paragraph.align === "right" ? "right" : paragraph.align === "justify" ? "both" : paragraph.align === "left" ? "left" : undefined;
+      const pPr = align ? `<w:pPr><w:jc w:val="${align}"/></w:pPr>` : "";
+      const runs = paragraph.runs
+        .map((run) => {
+          if (run.field !== undefined) {
+            const cached = run.field === "DATE" ? "2027-01-01" : run.field === "TIME" ? "00:00" : "1";
+            return `<w:fldSimple w:instr=" ${run.field} "><w:r><w:t>${cached}</w:t></w:r></w:fldSimple>`;
+          }
+          return `<w:r><w:t xml:space="preserve">${xmlEscape(run.text ?? "")}</w:t></w:r>`;
+        })
+        .join("");
+      return `<w:p>${pPr}${runs}</w:p>`;
+    })
+    .join("");
+  return `${XML_HEADER}<${root} xmlns:w="${W_NS}">${body}</${root}>`;
+}
+
+interface DocxSectionParts {
+  headerRefs: string[];
+  footerRefs: string[];
+}
+
+const SECTPR_CHILD_ORDER = [
+  "headerReference",
+  "footerReference",
+  "footnotePr",
+  "endnotePr",
+  "type",
+  "pgSz",
+  "pgMar",
+  "paperSrc",
+  "pgBorders",
+  "lnNumType",
+  "pgNumType",
+  "cols",
+  "formProt",
+  "vAlign",
+  "noEndnote",
+  "titlePg",
+  "textDirection",
+  "bidi",
+  "rtlGutter",
+  "docGrid",
+  "printerSettings",
+  "sectPrChange"
+] as const;
+
+const DOCX_MODELED_SECTPR_CHILDREN = new Set([
+  "headerReference",
+  "footerReference",
+  "type",
+  "pgSz",
+  "pgMar",
+  "pgBorders",
+  "pgNumType",
+  "cols",
+  "titlePg",
+  "rtlGutter"
+]);
+
+const DOCX_BORDER_STYLE_OUT: Record<WriterPageBorderPlaceholder["style"], string> = {
+  single: "single",
+  double: "double",
+  dotted: "dotted",
+  dashed: "dashed"
+};
+
+function docxSectPrXml(
+  page: ResolvedPageSetup,
+  sectionIndex: number,
+  startType: WriterSectionStartType | undefined,
+  refs: DocxSectionParts,
+  warnings?: FormatWarning[]
+): string {
+  const children = new Map<string, string>();
+  if (refs.headerRefs.length > 0) children.set("headerReference", refs.headerRefs.join(""));
+  if (refs.footerRefs.length > 0) children.set("footerReference", refs.footerRefs.join(""));
+
+  if (sectionIndex > 0) children.set("type", `<w:type w:val="${startType ?? "nextPage"}"/>`);
+
+  let widthTwip = mmToTwip(page.widthMm);
+  let heightTwip = mmToTwip(page.heightMm);
+  if (widthTwip > 65500) {
+    addWarning(warnings, PAGE_WARNING_CODES.clamped, "DOCX page width exceeds 65500 twips; clamped on export");
+    widthTwip = 65500;
+  }
+  if (heightTwip > 65500) {
+    addWarning(warnings, PAGE_WARNING_CODES.clamped, "DOCX page height exceeds 65500 twips; clamped on export");
+    heightTwip = 65500;
+  }
+  const landscape = page.orientation === "landscape";
+  children.set("pgSz", `<w:pgSz w:w="${Math.max(1, widthTwip)}" w:h="${Math.max(1, heightTwip)}"${landscape ? ' w:orient="landscape"' : ""}/>`);
+  children.set(
+    "pgMar",
+    `<w:pgMar w:top="${mmToTwip(page.margins.top)}" w:right="${mmToTwip(page.margins.right)}" w:bottom="${mmToTwip(page.margins.bottom)}" w:left="${mmToTwip(page.margins.left)}" w:header="${mmToTwip(page.headerDistance)}" w:footer="${mmToTwip(page.footerDistance)}" w:gutter="${mmToTwip(page.gutter)}"/>`
+  );
+
+  if (page.pageBorder) {
+    const border = page.pageBorder;
+    const sz = Math.max(2, Math.round((border.widthMm / 25.4) * 72 * 8));
+    const space = border.paddingMm !== undefined ? Math.max(0, Math.min(31, (border.paddingMm / 25.4) * 72)).toFixed(2).replace(/\.?0+$/, "") : "0";
+    const color = border.color ? border.color.replace(/^#/, "").toUpperCase() : "auto";
+    const sides = BORDER_SIDES.filter((side) => border.sides.includes(side))
+      .map((side) => `<w:${side} w:val="${DOCX_BORDER_STYLE_OUT[border.style]}" w:sz="${sz}" w:space="${space}" w:color="${color}"/>`)
+      .join("");
+    const offset = border.offsetFrom ? ` w:offsetFrom="${border.offsetFrom}"` : "";
+    children.set("pgBorders", `<w:pgBorders${offset}>${sides}</w:pgBorders>`);
+  }
+
+  if (page.pageNumbering.format !== "decimal" || page.pageNumbering.start !== undefined) {
+    const start = page.pageNumbering.start !== undefined ? ` w:start="${page.pageNumbering.start}"` : "";
+    const fmt = DOCX_NUMBER_FORMAT_OUT[page.pageNumbering.format];
+    children.set("pgNumType", `<w:pgNumType w:fmt="${fmt}"${start}/>`);
+  }
+
+  const columns = page.columns;
+  const defaultColumns = columns.count === 1 && columns.equalWidth && !columns.separator && columns.gapMm === COLUMN_GAP_DEFAULT_MM;
+  if (!defaultColumns) {
+    const sep = columns.separator ? ' w:sep="1"' : "";
+    if (columns.equalWidth) {
+      children.set("cols", `<w:cols w:num="${columns.count}" w:space="${mmToTwip(columns.gapMm)}" w:equalWidth="1"${sep}/>`);
+    } else {
+      const contentWidth = Math.max(10, page.widthMm - page.margins.left - page.margins.right - page.gutter);
+      const widths = columns.relativeWidths && columns.relativeWidths.length === columns.count ? columns.relativeWidths : undefined;
+      const colsXml = Array.from({ length: columns.count }, (_, index) => {
+        const weight = widths ? widths[index] ?? 0 : 100 / columns.count;
+        const colWidth = Math.max(1, Math.round((contentWidth * weight * 1440) / (25.4 * 100)));
+        return `<w:col w:w="${colWidth}" w:space="${mmToTwip(columns.gapMm)}"/>`;
+      }).join("");
+      children.set("cols", `<w:cols w:num="${columns.count}" w:space="${mmToTwip(columns.gapMm)}" w:equalWidth="0"${sep}>${colsXml}</w:cols>`);
+    }
+  }
+
+  if (page.differentFirstPage) children.set("titlePg", "<w:titlePg/>");
+  if (page.gutterPosition === "right") children.set("rtlGutter", "<w:rtlGutter/>");
+
+  const extraAttrs: string[] = [];
+  const unknownExtras: string[] = [];
+  const extraChildren = page.extras?.docx?.sectPrChildren ?? [];
+  for (const entry of extraChildren) {
+    if (!entry.name || entry.name.startsWith("@")) continue;
+    if (entry.name === "background") continue;
+    if (DOCX_MODELED_SECTPR_CHILDREN.has(entry.name) && children.has(entry.name)) {
+      addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw DOCX ${entry.name} ignored because modeled page setup takes precedence on export`);
+      continue;
+    }
+    const parsed = docxSafeFragment(entry.xml, warnings);
+    if (!parsed) continue;
+    if (parsed.local === "sectPrAttr" || entry.name === "sectPrAttr") {
+      const attrName = attrOf(parsed.node, "name");
+      const attrValue = attrOf(parsed.node, "value") ?? "";
+      if (attrName && /^[A-Za-z_][\w.-]*:[A-Za-z_][\w.-]*$/.test(attrName) && !attrName.startsWith("xmlns:")) {
+        extraAttrs.push(` ${attrName}="${xmlEscape(attrValue, true)}"`);
+      } else {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Unsafe raw sectPr attribute dropped on export");
+      }
+      continue;
+    }
+    if (DOCX_MODELED_SECTPR_CHILDREN.has(parsed.local)) {
+      if (children.has(parsed.local)) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw DOCX ${parsed.local} ignored because modeled page setup takes precedence on export`);
+        continue;
+      }
+      children.set(parsed.local, parsed.xml);
+      continue;
+    }
+    if ((SECTPR_CHILD_ORDER as readonly string[]).includes(parsed.local)) {
+      children.set(parsed.local, parsed.xml);
+    } else {
+      unknownExtras.push(parsed.xml);
+    }
+  }
+
+  const ordered: string[] = [];
+  for (const name of SECTPR_CHILD_ORDER) {
+    if (name === "sectPrChange") continue;
+    const value = children.get(name);
+    if (value) ordered.push(value);
+  }
+  ordered.push(...unknownExtras);
+  const sectPrChange = children.get("sectPrChange");
+  if (sectPrChange) ordered.push(sectPrChange);
+  return `<w:sectPr${extraAttrs.join("")}>${ordered.join("")}</w:sectPr>`;
+}
+
+function docxBackgroundXml(page: ResolvedPageSetup | undefined, warnings?: FormatWarning[]): { xml: string; present: boolean } {
+  if (!page) return { xml: "", present: false };
+  const background = page.pageBackground;
+  if (background?.color) {
+    return { xml: `<w:background w:color="${background.color.replace(/^#/, "").toUpperCase()}"/>`, present: true };
+  }
+  const rawBackground = page.extras?.docx?.sectPrChildren?.find((entry) => entry.name === "background");
+  if (rawBackground) {
+    const parsed = docxSafeFragment(rawBackground.xml, warnings);
+    if (parsed && parsed.local === "background") return { xml: parsed.xml, present: true };
+  }
+  return { xml: "", present: false };
+}
+
+export function exportDocx(doc: DocData, warnings?: FormatWarning[]): Uint8Array {
+  const title = doc.title || "Untitled";
+  const firstPage = resolvePageSetup(doc.writer?.page ?? {}, warnings);
+  const writerSections = doc.writer?.sections ?? [];
+  const sectionPages: ResolvedPageSetup[] = [firstPage, ...writerSections.map((section) => resolvePageSetup(section.page, warnings))];
+  const sectionStartTypes: Array<WriterSectionStartType | undefined> = [undefined, ...writerSections.map((section) => section.startType)];
+
+  const oddEvenValues = sectionPages.map((page) => page.oddEven);
+  const docOddEven = oddEvenValues.some(Boolean);
+  if (docOddEven && oddEvenValues.some((value) => !value)) {
+    addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "oddEven differs across sections; exported as document-wide setting");
+  }
+  const topGutterValues = sectionPages.map((page) => page.gutterPosition === "top");
+  const docTopGutter = topGutterValues.some(Boolean);
+  if (docTopGutter && topGutterValues.some((value) => !value)) {
+    addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "gutterPosition top is document-wide; mixed section positions approximated on export");
+  }
+  const firstBackground = docxBackgroundXml(firstPage, warnings);
+  const backgroundValues = sectionPages.map((page) => `${page.pageBackground?.color ?? ""}|${page.extras?.docx?.sectPrChildren?.some((entry) => entry.name === "background") ? "1" : "0"}`);
+  if (backgroundValues.some((value) => value !== backgroundValues[0])) {
+    addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "DOCX page background is document-wide; only the first section background is exported");
+  }
+
+  const bodyBlocks = doc.writer?.blocks ?? [];
   const docRels: string[] = [
     `<Relationship Id="rIdStyles" Type="${R_NS}/styles" Target="styles.xml"/>`,
     `<Relationship Id="rIdNumbering" Type="${R_NS}/numbering" Target="numbering.xml"/>`
@@ -165,23 +455,120 @@ export function exportDocx(doc: DocData): Uint8Array {
     '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
   ];
   const files: { name: string; data: string | Uint8Array }[] = [];
-  if (hasHeader) {
-    docRels.push(`<Relationship Id="rIdHeader1" Type="${R_NS}/header" Target="header1.xml"/>`);
-    overrides.push('<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>');
-    files.push({
-      name: "word/header1.xml",
-      data: `${XML_HEADER}<w:hdr xmlns:w="${W_NS}"><w:p><w:r><w:t xml:space="preserve">${xmlEscape(page.header)}</w:t></w:r></w:p></w:hdr>`
-    });
+  let hfCounter = 0;
+
+  const addHeaderFooterPart = (
+    kind: "header" | "footer",
+    variant: "default" | "first" | "even",
+    slot: HeaderFooterSlot
+  ): string => {
+    hfCounter++;
+    const partKind = kind === "header" ? "header" : "footer";
+    const partName = `${partKind}${hfCounter}.xml`;
+    const relId = `rId${kind === "header" ? "H" : "F"}${hfCounter}`;
+    docRels.push(`<Relationship Id="${relId}" Type="${R_NS}/${partKind}" Target="${partName}"/>`);
+    overrides.push(`<Override PartName="/word/${partName}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${partKind}+xml"/>`);
+    files.push({ name: `word/${partName}`, data: docxHeaderFooterPartXml(kind, slot) });
+    return `<w:${kind}Reference w:type="${variant}" r:id="${relId}"/>`;
+  };
+
+  const sectionParts: DocxSectionParts[] = sectionPages.map((page) => {
+    const headerRefs: string[] = [];
+    const footerRefs: string[] = [];
+    const variants: Array<"default" | "even" | "first"> = ["default", "even", "first"];
+    for (const variant of variants) {
+      const headerSlot = page.headers[variant];
+      const footerSlot = page.footers[variant];
+      const headerActive = headerSlot.enabled && (variant === "even" ? page.oddEven : variant === "first" ? page.differentFirstPage : true);
+      const footerActive = footerSlot.enabled && (variant === "even" ? page.oddEven : variant === "first" ? page.differentFirstPage : true);
+      if (headerActive) {
+        headerRefs.push(addHeaderFooterPart("header", variant, headerSlot));
+      } else if (headerSlot.paragraphs.length > 0) {
+        addWarning(warnings, PAGE_WARNING_CODES.exportDegraded, `Suppressed or disabled ${variant} header content cannot be represented in DOCX and was dropped`);
+      }
+      if (footerActive) {
+        footerRefs.push(addHeaderFooterPart("footer", variant, footerSlot));
+      } else if (footerSlot.paragraphs.length > 0) {
+        addWarning(warnings, PAGE_WARNING_CODES.exportDegraded, `Suppressed or disabled ${variant} footer content cannot be represented in DOCX and was dropped`);
+      }
+    }
+    return { headerRefs, footerRefs };
+  });
+
+  const bodyParts: string[] = [];
+  let sectionIndex = 0;
+  for (const block of bodyBlocks) {
+    if (block.type === "sectionBreak") {
+      if (sectionIndex + 1 < sectionPages.length) {
+        const page = sectionPages[sectionIndex]!;
+        const refs = sectionParts[sectionIndex]!;
+        bodyParts.push(`<w:p><w:pPr>${docxSectPrXml(page, sectionIndex, sectionStartTypes[sectionIndex], refs, warnings)}</w:pPr></w:p>`);
+        sectionIndex++;
+      } else {
+        addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "Extra sectionBreak block ignored on DOCX export");
+      }
+      continue;
+    }
+    if (block.type === "pageBreak") {
+      bodyParts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+      continue;
+    }
+    bodyParts.push(block.type === "table" ? docxTable(block) : docxParagraph(block));
   }
-  if (hasFooter) {
-    docRels.push(`<Relationship Id="rIdFooter1" Type="${R_NS}/footer" Target="footer1.xml"/>`);
-    overrides.push('<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>');
+  if (sectionIndex + 1 < sectionPages.length) {
+    addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "Missing sectionBreak blocks; trailing sections dropped on DOCX export");
+  }
+  const bodyXml = bodyParts.length > 0 ? bodyParts.join("") : "<w:p/>";
+  const finalSectionIndex = Math.min(sectionIndex, sectionPages.length - 1);
+  const finalSectPr = docxSectPrXml(
+    sectionPages[finalSectionIndex]!,
+    finalSectionIndex,
+    sectionStartTypes[finalSectionIndex],
+    sectionParts[finalSectionIndex]!,
+    warnings
+  );
+
+  const settingsFlags: string[] = [];
+  for (const page of sectionPages) {
+    for (const flag of page.extras?.docx?.settingsFlags ?? []) {
+      if (!settingsFlags.includes(flag)) settingsFlags.push(flag);
+    }
+  }
+  const settingsChildren: string[] = [];
+  if (docOddEven) settingsChildren.push("<w:evenAndOddHeaders/>");
+  if (docTopGutter) settingsChildren.push("<w:gutterAtTop/>");
+  if (firstBackground.present) settingsChildren.push("<w:displayBackgroundShape/>");
+  const modeledSettings = new Set(["evenAndOddHeaders", "gutterAtTop", "displayBackgroundShape"]);
+  for (const rawFlag of settingsFlags) {
+    const trimmed = rawFlag.trim();
+    if (trimmed.startsWith("<")) {
+      const parsed = docxSafeFragment(trimmed, warnings);
+      if (!parsed) continue;
+      if (modeledSettings.has(parsed.local)) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw DOCX setting <${parsed.node.name}> conflicts with modeled page setup and was ignored on export`);
+        continue;
+      }
+      settingsChildren.push(parsed.xml);
+    } else if (/^[A-Za-z_][\w.-]*$/.test(trimmed)) {
+      if (modeledSettings.has(trimmed)) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw DOCX setting "${trimmed}" conflicts with modeled page setup and was ignored on export`);
+        continue;
+      }
+      settingsChildren.push(`<w:${trimmed}/>`);
+    } else {
+      addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Malformed raw DOCX settings flag dropped on export");
+    }
+  }
+  if (settingsChildren.length > 0) {
+    docRels.push(`<Relationship Id="rIdSettings" Type="${R_NS}/settings" Target="settings.xml"/>`);
+    overrides.push('<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>');
     files.push({
-      name: "word/footer1.xml",
-      data: `${XML_HEADER}<w:ftr xmlns:w="${W_NS}"><w:p><w:r><w:t xml:space="preserve">${xmlEscape(page.footer)}</w:t></w:r></w:p></w:ftr>`
+      name: "word/settings.xml",
+      data: `${XML_HEADER}<w:settings xmlns:w="${W_NS}">${settingsChildren.join("")}</w:settings>`
     });
   }
 
+  const documentXml = `${XML_HEADER}<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}">${firstBackground.xml}<w:body>${bodyXml}${finalSectPr}</w:body></w:document>`;
   const contentTypes = `${XML_HEADER}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${overrides.join("")}</Types>`;
   const stylesXml = `${XML_HEADER}<w:styles xmlns:w="${W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${Array.from({ length: 6 }, (_, i) => `<w:style w:type="paragraph" w:styleId="Heading${i + 1}"><w:name w:val="heading ${i + 1}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="${i}"/></w:pPr><w:rPr><w:b/><w:sz w:val="${Math.max(30, 44 - i * 4)}"/><w:szCs w:val="${Math.max(30, 44 - i * 4)}"/></w:rPr></w:style>`).join("")}<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`).join("")}</w:tblBorders></w:tblPr></w:style></w:styles>`;
   const levels = Array.from({ length: 9 }, (_, i) => i).map((lvl) => {
@@ -390,24 +777,343 @@ function readRels(xml: string | undefined): Map<string, { target: string; type: 
   return out;
 }
 
-function parseDocxPage(body: XmlNode): WriterPageSetup | undefined {
-  const sectPr = firstDescendant(body, "sectPr");
-  if (!sectPr) return undefined;
-  const pgSz = firstChild(sectPr, "pgSz");
-  if (!pgSz) return undefined;
-  const w = Number(attrOf(pgSz, "w") ?? 11906);
-  const h = Number(attrOf(pgSz, "h") ?? 16838);
-  const orient = attrOf(pgSz, "orient");
-  const landscape = orient === "landscape" || w > h;
-  const longSide = Math.max(w, h);
-  const size: WriterPageSetup["size"] = Math.abs(longSide - 15840) < 200 ? "letter" : "a4";
-  const pgMar = firstChild(sectPr, "pgMar");
-  const top = Number(attrOf(pgMar, "top") ?? 1134);
-  const margin = clampNumber(Math.round((Number.isFinite(top) && top > 0 ? top : 1134) / 56.6929), 5, 40);
-  return { size, orientation: landscape ? "landscape" : "portrait", margin, header: "", footer: "" };
+function docxBoolAttr(value: string | undefined, fallback = false): boolean {
+  if (value === undefined) return fallback;
+  const lower = value.trim().toLowerCase();
+  if (lower === "0" || lower === "false" || lower === "off" || lower === "none") return false;
+  if (lower === "1" || lower === "true" || lower === "on") return true;
+  return true;
 }
 
-export async function importDocx(entries: Map<string, ZipEntry>, titleFallback: string): Promise<DocData> {
+function docxTwipNumber(node: XmlNode | undefined, name: string, fallback: number | undefined, warnings: FormatWarning[], label: string): number | undefined {
+  const raw = attrOf(node, name);
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    addWarning(warnings, PAGE_WARNING_CODES.clamped, `Invalid ${label}; using fallback`);
+    return fallback;
+  }
+  return n;
+}
+
+function docxTwipToMmValue(node: XmlNode | undefined, name: string, fallbackMm: number | undefined, warnings: FormatWarning[], label: string): number | undefined {
+  const twips = docxTwipNumber(node, name, undefined, warnings, label);
+  if (twips === undefined) return fallbackMm;
+  return twipToMm(twips);
+}
+
+const DOCX_NUMBER_FORMAT_MAP: Record<string, PageNumberFormat> = {
+  decimal: "decimal",
+  decimalZero: "decimalZero",
+  upperRoman: "upperRoman",
+  lowerRoman: "lowerRoman",
+  upperLetter: "upperLetter",
+  lowerLetter: "lowerLetter",
+  chineseCounting: "chineseCounting",
+  chineseCountingThousand: "chineseCounting",
+  chineseLegal: "chineseLegal",
+  chineseLegalSimplified: "chineseLegal"
+};
+
+const DOCX_NUMBER_FORMAT_OUT: Record<PageNumberFormat, string> = {
+  decimal: "decimal",
+  decimalZero: "decimalZero",
+  upperRoman: "upperRoman",
+  lowerRoman: "lowerRoman",
+  upperLetter: "upperLetter",
+  lowerLetter: "lowerLetter",
+  chineseCounting: "chineseCounting",
+  chineseLegal: "chineseLegalSimplified"
+};
+
+function docxFieldFromInstr(instr: string): HeaderFooterFieldName | undefined {
+  const token = (instr.trim().split(/\s+/)[0] ?? "").toUpperCase();
+  if (token === "PAGE" || token === "NUMPAGES" || token === "DATE" || token === "TIME") return token;
+  return undefined;
+}
+
+function parseDocxHeaderFooterXml(xml: string, warnings: FormatWarning[], partPath: string): HeaderFooterSlot {
+  const root = parseXml(xml);
+  const paragraphs: HeaderFooterParagraph[] = [];
+  for (const child of root.children) {
+    if (child.local !== "p") {
+      if (child.local === "tbl" || child.local === "sdt" || child.local === "altChunk") {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `DOCX header/footer <${child.name}> is not supported in P0; skipped`, partPath);
+      }
+    }
+  }
+  for (const p of childrenOf(root, "p")) {
+    const pPr = firstChild(p, "pPr");
+    const alignRaw = attrOf(firstChild(pPr, "jc"), "val");
+    const align = alignRaw ? DOCX_ALIGN[alignRaw] : undefined;
+    const runs: HeaderFooterRun[] = [];
+    let inField = false;
+    let inResult = false;
+    let fieldInstr = "";
+    let fieldResult = "";
+    const pushText = (text: string): void => {
+      if (!text) return;
+      const last = runs[runs.length - 1];
+      if (last && last.field === undefined) last.text = (last.text ?? "") + text;
+      else runs.push({ text });
+    };
+    const finishField = (): void => {
+      const field = docxFieldFromInstr(fieldInstr);
+      if (field) runs.push({ field });
+      else {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unknown DOCX header/footer field "${fieldInstr.trim().slice(0, 80)}" degraded to cached text`, partPath);
+        if (fieldResult) pushText(fieldResult);
+      }
+      inField = false;
+      inResult = false;
+      fieldInstr = "";
+      fieldResult = "";
+    };
+    const visit = (node: XmlNode): void => {
+      for (const child of node.children) {
+        if (child.local === "pPr") continue;
+        if (child.local === "fldSimple") {
+          const instr = attrOf(child, "instr") ?? childrenOf(child, "instrText").map((n) => n.text).join("");
+          const field = docxFieldFromInstr(instr);
+          if (field) {
+            runs.push({ field });
+          } else {
+            addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unknown DOCX header/footer field "${instr.trim().slice(0, 80)}" degraded to cached text`, partPath);
+            const cached = textOf(child);
+            if (cached) pushText(cached);
+          }
+          continue;
+        }
+        if (child.local === "r") {
+          for (const rc of child.children) {
+            if (rc.local === "rPr") continue;
+            if (rc.local === "t") {
+              if (inField) {
+                if (inResult) fieldResult += rc.text;
+              } else {
+                pushText(rc.text);
+              }
+            } else if (rc.local === "instrText") {
+              if (inField && !inResult) fieldInstr += rc.text;
+            } else if (rc.local === "fldChar") {
+              const type = (attrOf(rc, "fldCharType") ?? attrOf(rc, "type") ?? "").toLowerCase();
+              if (type === "begin") {
+                if (inField) finishField();
+                inField = true;
+                inResult = false;
+                fieldInstr = "";
+                fieldResult = "";
+              } else if (type === "separate") {
+                if (inField) inResult = true;
+              } else if (type === "end") {
+                if (inField) finishField();
+              }
+            } else if (rc.local === "tab") {
+              if (inField && inResult) fieldResult += "\t";
+              else if (!inField) pushText("\t");
+            } else if (rc.local === "br" || rc.local === "cr") {
+              if (inField && inResult) fieldResult += "\n";
+              else if (!inField) pushText("\n");
+            } else if (rc.local === "noBreakHyphen") {
+              if (inField && inResult) fieldResult += "-";
+              else if (!inField) pushText("-");
+            } else if (rc.local === "drawing" || rc.local === "pict" || rc.local === "object") {
+              addWarning(warnings, PAGE_WARNING_CODES.unsupported, `DOCX header/footer ${rc.local} is not supported in P0; skipped`, partPath);
+            }
+          }
+          continue;
+        }
+        if (child.local === "hyperlink" || child.local === "ins" || child.local === "smartTag" || child.local === "sdt" || child.local === "sdtContent") {
+          visit(child);
+        }
+      }
+    };
+    visit(p);
+    if (inField) finishField();
+    const paragraph: HeaderFooterParagraph = { runs };
+    if (align) paragraph.align = align;
+    paragraphs.push(paragraph);
+  }
+  return { enabled: true, paragraphs };
+}
+
+function docxSectPlaceholder(paragraph: XmlNode, sectPr: XmlNode): boolean {
+  const pPr = firstChild(paragraph, "pPr");
+  if (!pPr) return false;
+  for (const child of pPr.children) if (child !== sectPr) return false;
+  for (const child of paragraph.children) if (child !== pPr) return false;
+  return true;
+}
+
+function analyzeDocxParagraphBreaks(paragraph: XmlNode): { pageBreaks: number; hasContent: boolean } {
+  let pageBreaks = 0;
+  let hasContent = false;
+  const visit = (node: XmlNode): void => {
+    for (const child of node.children) {
+      if (child.local === "pPr") continue;
+      if (child.local === "r") {
+        for (const rc of child.children) {
+          if (rc.local === "rPr" || rc.local === "delText") continue;
+          if (rc.local === "br") {
+            if ((attrOf(rc, "type") ?? "").toLowerCase() === "page") pageBreaks++;
+            else hasContent = true;
+          } else if (rc.local === "t") {
+            if (rc.text.length > 0) hasContent = true;
+          } else if (rc.local === "tab" || rc.local === "cr" || rc.local === "noBreakHyphen" || rc.local === "sym" || rc.local === "fldChar" || rc.local === "instrText" || rc.local === "drawing" || rc.local === "pict" || rc.local === "object") {
+            hasContent = true;
+          }
+        }
+      } else if (child.local === "hyperlink" || child.local === "ins" || child.local === "smartTag" || child.local === "sdt" || child.local === "sdtContent" || child.local === "fldSimple") {
+        if (child.local === "fldSimple" || textOf(child).length > 0) hasContent = true;
+        visit(child);
+      } else if (child.local === "bookmarkStart" || child.local === "bookmarkEnd" || child.local === "proofErr" || child.local === "permStart" || child.local === "permEnd" || child.local === "commentRangeStart" || child.local === "commentRangeEnd") {
+        // Annotation markers do not count as visible paragraph content.
+      } else if (child.local !== "pPr") {
+        if (child.children.length > 0) visit(child);
+        if (textOf(child).length > 0) hasContent = true;
+      }
+    }
+  };
+  visit(paragraph);
+  return { pageBreaks, hasContent };
+}
+
+const DOCX_PAGE_BORDER_STYLE: Record<string, WriterPageBorderPlaceholder["style"]> = {
+  single: "single",
+  double: "double",
+  dotted: "dotted",
+  dashed: "dashed"
+};
+
+function parseDocxPageBorders(
+  pgBorders: XmlNode,
+  warnings: FormatWarning[]
+): { border?: WriterPageBorderPlaceholder; rawXml?: string } {
+  const rawXml = serializeXmlNodeForDocx(pgBorders);
+  const complex = (): { rawXml: string } => {
+    addWarning(warnings, PAGE_WARNING_CODES.decorRawOnly, "Complex DOCX page borders preserved as raw extras");
+    return { rawXml };
+  };
+  for (const key of Object.keys(pgBorders.attrs)) {
+    if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+    if (key !== "offsetFrom" && key !== "w:offsetFrom") return complex();
+  }
+  const offsetRaw = attrOf(pgBorders, "offsetFrom");
+  let offsetFrom: WriterPageBorderPlaceholder["offsetFrom"];
+  if (offsetRaw !== undefined) {
+    if (offsetRaw === "text" || offsetRaw === "page") offsetFrom = offsetRaw;
+    else return complex();
+  }
+  const sides: Array<"top" | "right" | "bottom" | "left"> = [];
+  let style: WriterPageBorderPlaceholder["style"] | undefined;
+  let widthMm: number | undefined;
+  let color: string | undefined;
+  let paddingMm: number | undefined;
+  let sawSide = false;
+  for (const side of BORDER_SIDES) {
+    const node = firstChild(pgBorders, side);
+    if (!node) continue;
+    if (side !== "top" && side !== "right" && side !== "bottom" && side !== "left") continue;
+    for (const key of Object.keys(node.attrs)) {
+      if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+      if (key !== "val" && key !== "sz" && key !== "space" && key !== "color" && key !== "w:val" && key !== "w:sz" && key !== "w:space" && key !== "w:color") return complex();
+    }
+    const valRaw = attrOf(node, "val");
+    if (valRaw === "nil" || valRaw === "none") continue;
+    if (!valRaw) return complex();
+    const parsedStyle = DOCX_PAGE_BORDER_STYLE[valRaw];
+    if (parsedStyle === undefined) return complex();
+    const szRaw = attrOf(node, "sz");
+    const sz = szRaw === undefined ? 4 : Number(szRaw);
+    if (!Number.isFinite(sz) || sz <= 0) return complex();
+    const spaceRaw = attrOf(node, "space");
+    const space = spaceRaw === undefined ? 0 : Number(spaceRaw);
+    if (!Number.isFinite(space)) return complex();
+    let sideColor: string | undefined;
+    const colorRaw = attrOf(node, "color");
+    if (colorRaw !== undefined && colorRaw !== "" && colorRaw.toLowerCase() !== "auto") {
+      const clean = colorRaw.replace(/^#/, "");
+      if (!/^[0-9a-fA-F]{6}$/.test(clean)) return complex();
+      sideColor = `#${clean.toLowerCase()}`;
+    }
+    const sideWidth = quantizeMm((sz / 8) * 25.4 / 72);
+    const sidePadding = quantizeMm(space * 25.4 / 72);
+    if (!sawSide) {
+      sawSide = true;
+      style = parsedStyle;
+      widthMm = sideWidth;
+      color = sideColor;
+      paddingMm = spaceRaw === undefined ? undefined : sidePadding;
+    } else if (style !== parsedStyle || widthMm !== sideWidth || color !== sideColor || paddingMm !== (spaceRaw === undefined ? undefined : sidePadding)) {
+      return complex();
+    }
+    sides.push(side);
+  }
+  if (!sawSide || !style || widthMm === undefined) return {};
+  const border: WriterPageBorderPlaceholder = { sides, style, widthMm };
+  if (color) border.color = color;
+  if (offsetFrom) border.offsetFrom = offsetFrom;
+  if (paddingMm !== undefined) border.paddingMm = paddingMm;
+  return { border };
+}
+
+function parseDocxBackground(root: XmlNode, warnings: FormatWarning[]): { color?: string; rawXml?: string } {
+  const background = firstChild(root, "background");
+  if (!background) return {};
+  const rawXml = serializeXmlNodeForDocx(background);
+  const attrs = Object.keys(background.attrs).filter((key) => key !== "xmlns" && !key.startsWith("xmlns:"));
+  if (attrs.length === 1 && (attrs[0] === "w:color" || attrs[0] === "color") && background.children.length === 0) {
+    const colorRaw = attrOf(background, "color") ?? "";
+    if (colorRaw.toLowerCase() === "auto") return {};
+    const clean = colorRaw.replace(/^#/, "");
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) return { color: `#${clean.toLowerCase()}` };
+  }
+  addWarning(warnings, PAGE_WARNING_CODES.decorRawOnly, "Complex DOCX page background preserved as raw extras");
+  return { rawXml };
+}
+
+function parseDocxCols(cols: XmlNode, warnings: FormatWarning[]): WriterColumns {
+  const numRaw = attrOf(cols, "num");
+  let count = 1;
+  if (numRaw !== undefined && numRaw.trim() !== "") {
+    const n = Number(numRaw);
+    if (Number.isFinite(n)) count = Math.trunc(n);
+    else addWarning(warnings, PAGE_WARNING_CODES.clamped, "Invalid w:cols@w:num; using 1");
+  }
+  const childCols = childrenOf(cols, "col");
+  if (numRaw === undefined && childCols.length > 0) count = childCols.length;
+  const equalRaw = attrOf(cols, "equalWidth");
+  let equalWidth = equalRaw === undefined ? true : docxBoolAttr(equalRaw, true);
+  const separator = docxBoolAttr(attrOf(cols, "sep"), false);
+  const gapTw = docxTwipNumber(cols, "space", undefined, warnings, "w:cols@w:space");
+  let gapMm = gapTw !== undefined ? twipToMm(gapTw) : COLUMN_GAP_DEFAULT_MM;
+  let relativeWidths: number[] | undefined;
+  let firstChildGap: number | undefined;
+  if (!equalWidth && childCols.length > 0) {
+    const widths: number[] = [];
+    let sawWidth = false;
+    for (const col of childCols) {
+      const w = Number(attrOf(col, "w"));
+      if (Number.isFinite(w) && w > 0) {
+        widths.push(w);
+        sawWidth = true;
+      }
+      const childGapTw = docxTwipNumber(col, "space", undefined, warnings, "w:col@w:space");
+      if (childGapTw !== undefined) {
+        if (firstChildGap === undefined) firstChildGap = childGapTw;
+        else if (childGapTw !== firstChildGap) addWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "Different DOCX column gaps approximated with the first gap");
+      }
+    }
+    if (gapTw === undefined && firstChildGap !== undefined) gapMm = twipToMm(firstChildGap);
+    if (sawWidth && widths.length === childCols.length && widths.length === count) relativeWidths = widths;
+    else equalWidth = true;
+  }
+  const out: WriterColumns = { count, equalWidth, gapMm, separator };
+  if (relativeWidths) out.relativeWidths = relativeWidths;
+  return out;
+}
+
+export async function importDocx(entries: Map<string, ZipEntry>, titleFallback: string, warnings?: FormatWarning[]): Promise<DocData> {
   const documentEntry = entries.get("word/document.xml") ?? [...entries.values()].find((e) => /\/document\.xml$/i.test(e.name));
   if (!documentEntry) throw new TfoError("E_IMPORT_FAILED", "DOCX package is missing word/document.xml");
   const root = parseXml(zipText(entries, documentEntry.name) ?? "");
@@ -416,39 +1122,314 @@ export async function importDocx(entries: Map<string, ZipEntry>, titleFallback: 
   const rels = readRels(zipText(entries, "word/_rels/document.xml.rels"));
   const numbering = parseDocxNumbering(zipText(entries, "word/numbering.xml"));
   const styleMap = parseDocxStyles(zipText(entries, "word/styles.xml"));
-  const blocks: WriterBlock[] = [];
+
+  let docOddEven = false;
+  let docGutterAtTop = false;
+  const settingsFlags: string[] = [];
+  const settingsXml = zipText(entries, "word/settings.xml");
+  if (settingsXml) {
+    try {
+      const settingsRoot = parseXml(settingsXml);
+      for (const child of settingsRoot.children) {
+        if (child.local === "evenAndOddHeaders") {
+          docOddEven = docxBoolElement(child);
+          continue;
+        }
+        if (child.local === "gutterAtTop") {
+          docGutterAtTop = docxBoolElement(child);
+          continue;
+        }
+        if (child.local === "displayBackgroundShape") {
+          continue;
+        }
+        const raw = serializeXmlNodeForDocx(child);
+        if (raw.length <= 4096) {
+          settingsFlags.push(raw);
+          addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported DOCX setting <${child.name}> preserved as raw extras`);
+        } else {
+          addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Oversized DOCX setting <${child.name}> dropped`);
+        }
+      }
+    } catch {
+      addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Malformed word/settings.xml ignored");
+    }
+  }
+
+  const background = parseDocxBackground(root, warnings ?? []);
+  const backgroundColor = background.color;
+  const backgroundRawXml = background.rawXml;
+
+  interface DocxSectionEvent {
+    sectPr: XmlNode;
+  }
+  type DocxBodyItem = { kind: "block"; block: WriterBlock } | { kind: "marker"; eventIndex: number };
+  const events: DocxSectionEvent[] = [];
+  const items: DocxBodyItem[] = [];
+
   for (const child of body.children) {
+    if (child.local === "sectPr") {
+      events.push({ sectPr: child });
+      continue;
+    }
     if (child.local === "p") {
-      const block = parseDocxParagraph(child, numbering, styleMap);
-      if (block) blocks.push(block);
-    } else if (child.local === "tbl") {
-      blocks.push(parseDocxTable(child));
+      const pPr = firstChild(child, "pPr");
+      const sectPr = firstChild(pPr, "sectPr");
+      if (sectPr) {
+        const eventIndex = events.length;
+        events.push({ sectPr });
+        if (!docxSectPlaceholder(child, sectPr)) {
+          const info = analyzeDocxParagraphBreaks(child);
+          if (info.pageBreaks > 0 && !info.hasContent) {
+            for (let i = 0; i < info.pageBreaks; i++) items.push({ kind: "block", block: { id: newId("b"), type: "pageBreak", text: "" } });
+          } else {
+            if (info.pageBreaks > 0) addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Inline DOCX page break degraded to a line break");
+            const block = parseDocxParagraph(child, numbering, styleMap);
+            if (block) items.push({ kind: "block", block });
+          }
+        }
+        items.push({ kind: "marker", eventIndex });
+        continue;
+      }
+      const info = analyzeDocxParagraphBreaks(child);
+      const purePageBreak = info.pageBreaks > 0 && !info.hasContent;
+      if (purePageBreak) {
+        for (let i = 0; i < info.pageBreaks; i++) items.push({ kind: "block", block: { id: newId("b"), type: "pageBreak", text: "" } });
+      } else {
+        if (info.pageBreaks > 0) addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Inline DOCX page break degraded to a line break");
+        const block = parseDocxParagraph(child, numbering, styleMap);
+        if (block) items.push({ kind: "block", block });
+      }
+      continue;
+    }
+    if (child.local === "tbl") {
+      items.push({ kind: "block", block: parseDocxTable(child) });
+    }
+  }
+
+  const sectionsPages: ResolvedPageSetup[] = [];
+  const sectionsStarts: Array<WriterSectionStartType | undefined> = [];
+  let prevHeaders: HeaderFooterSet | undefined;
+  let prevFooters: HeaderFooterSet | undefined;
+
+  for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
+    const sectPr = events[eventIndex]!.sectPr;
+    const isFirst = eventIndex === 0;
+    const extrasChildren: Array<{ name: string; xml: string }> = [];
+
+    // Header/footer references.
+    const parsedHeaders: HeaderFooterSet = createEmptyHeaderFooterSet();
+    const parsedFooters: HeaderFooterSet = createEmptyHeaderFooterSet();
+    const explicitVariants = { header: new Set<"default" | "first" | "even">(), footer: new Set<"default" | "first" | "even">() };
+    const resolveSlotPart = (ref: XmlNode, kind: "header" | "footer"): HeaderFooterSlot | undefined => {
+      const rid = attrOf(ref, "id");
+      if (!rid) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `DOCX ${kind} reference has no relationship id`);
+        return undefined;
+      }
+      const rel = rels.get(rid);
+      if (!rel) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `DOCX ${kind} relationship ${rid} not found`);
+        return undefined;
+      }
+      const path = resolveRelationshipTarget("word/document.xml", rel.target);
+      const xml = zipText(entries, path);
+      if (!xml) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `DOCX ${kind} part ${path} is missing`, path);
+        return undefined;
+      }
+      try {
+        return parseDocxHeaderFooterXml(xml, warnings ?? [], path);
+      } catch {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Malformed DOCX ${kind} part ${path} ignored`, path);
+        return { enabled: false, paragraphs: [] };
+      }
+    };
+    const refsOf = (refs: XmlNode[], kind: "header" | "footer"): void => {
+      for (const ref of refs) {
+        const typeRaw = (attrOf(ref, "type") ?? "default").trim().toLowerCase();
+        let variant: "default" | "first" | "even" = "default";
+        if (typeRaw === "default") variant = "default";
+        else if (typeRaw === "first") variant = "first";
+        else if (typeRaw === "even") variant = "even";
+        else if (typeRaw === "odd") {
+          variant = "default";
+          addWarning(warnings, PAGE_WARNING_CODES.unsupported, "Legacy DOCX header/footer reference type 'odd' mapped to default");
+        } else {
+          addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported DOCX ${kind} reference type "${typeRaw}" ignored`);
+          continue;
+        }
+        const targetSet = kind === "header" ? parsedHeaders : parsedFooters;
+        if (explicitVariants[kind].has(variant)) {
+          addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Duplicate DOCX ${kind} reference for type "${variant}" ignored`);
+          continue;
+        }
+        explicitVariants[kind].add(variant);
+        const slot = resolveSlotPart(ref, kind);
+        if (slot) targetSet[variant] = slot;
+        else targetSet[variant] = { enabled: false, paragraphs: [] };
+      }
+    };
+    refsOf(childrenOf(sectPr, "headerReference"), "header");
+    refsOf(childrenOf(sectPr, "footerReference"), "footer");
+    if (!isFirst && prevHeaders && prevFooters) {
+      for (const variant of ["default", "first", "even"] as const) {
+        if (!explicitVariants.header.has(variant)) parsedHeaders[variant] = cloneHeaderFooterSlot(prevHeaders[variant]);
+        if (!explicitVariants.footer.has(variant)) parsedFooters[variant] = cloneHeaderFooterSlot(prevFooters[variant]);
+      }
+    }
+
+    // Page geometry / margins.
+    const pgSz = firstChild(sectPr, "pgSz");
+    const widthMm = docxTwipToMmValue(pgSz, "w", 210, warnings ?? [], "w:pgSz@w:w");
+    const heightMm = docxTwipToMmValue(pgSz, "h", 297, warnings ?? [], "w:pgSz@w:h");
+    const orientRaw = attrOf(pgSz, "orient");
+    let orientation: "portrait" | "landscape" | undefined;
+    if (widthMm !== undefined && heightMm !== undefined && widthMm !== heightMm) {
+      orientation = widthMm > heightMm ? "landscape" : "portrait";
+      if (orientRaw !== undefined && orientRaw !== orientation) {
+        addWarning(warnings, PAGE_WARNING_CODES.presetInferred, "DOCX page orientation attribute conflicts with page dimensions; dimensions take precedence");
+      }
+    } else if (orientRaw === "portrait" || orientRaw === "landscape") {
+      orientation = orientRaw;
+    }
+
+    const pgMar = firstChild(sectPr, "pgMar");
+    const marginTop = docxTwipToMmValue(pgMar, "top", 20, warnings ?? [], "w:pgMar@w:top") ?? 20;
+    const marginRight = docxTwipToMmValue(pgMar, "right", 20, warnings ?? [], "w:pgMar@w:right") ?? 20;
+    const marginBottom = docxTwipToMmValue(pgMar, "bottom", 20, warnings ?? [], "w:pgMar@w:bottom") ?? 20;
+    const marginLeft = docxTwipToMmValue(pgMar, "left", 20, warnings ?? [], "w:pgMar@w:left") ?? 20;
+    const headerDistance = docxTwipToMmValue(pgMar, "header", 12.7, warnings ?? [], "w:pgMar@w:header") ?? 12.7;
+    const footerDistance = docxTwipToMmValue(pgMar, "footer", 12.7, warnings ?? [], "w:pgMar@w:footer") ?? 12.7;
+    const gutter = docxTwipToMmValue(pgMar, "gutter", 0, warnings ?? [], "w:pgMar@w:gutter") ?? 0;
+
+    const gutterPosition: "left" | "right" | "top" = docGutterAtTop ? "top" : firstChild(sectPr, "rtlGutter") ? "right" : "left";
+    const differentFirstPage = docxBoolElement(firstChild(sectPr, "titlePg"));
+    const oddEven = docOddEven;
+
+    // Page numbering.
+    const pgNumType = firstChild(sectPr, "pgNumType");
+    let pageNumbering: { format: PageNumberFormat; start?: number } | undefined;
+    if (pgNumType) {
+      const fmtRaw = attrOf(pgNumType, "fmt");
+      let format: PageNumberFormat = "decimal";
+      if (fmtRaw !== undefined) {
+        const mapped = DOCX_NUMBER_FORMAT_MAP[fmtRaw];
+        if (mapped) format = mapped;
+        else addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unknown DOCX page number format "${fmtRaw}" degraded to decimal`);
+      }
+      const startRaw = attrOf(pgNumType, "start");
+      let start: number | undefined;
+      if (startRaw !== undefined && startRaw.trim() !== "") {
+        const n = Number(startRaw);
+        if (Number.isFinite(n)) start = n;
+        else addWarning(warnings, PAGE_WARNING_CODES.clamped, "Invalid DOCX page number start; ignored");
+      }
+      pageNumbering = { format, ...(start !== undefined ? { start } : {}) };
+    }
+
+    const colsNode = firstChild(sectPr, "cols");
+    const columns = colsNode ? parseDocxCols(colsNode, warnings ?? []) : undefined;
+
+    // Borders / background / extras.
+    let pageBorder: WriterPageBorderPlaceholder | null = null;
+    const pgBorders = firstChild(sectPr, "pgBorders");
+    if (pgBorders) {
+      const parsed = parseDocxPageBorders(pgBorders, warnings ?? []);
+      if (parsed.border) pageBorder = parsed.border;
+      if (parsed.rawXml) extrasChildren.push({ name: "pgBorders", xml: parsed.rawXml });
+    }
+    const pageBackground = backgroundColor ? { color: backgroundColor } : null;
+    if (isFirst && backgroundRawXml) extrasChildren.push({ name: "background", xml: backgroundRawXml });
+
+    const modeled = new Set(["headerReference", "footerReference", "type", "pgSz", "pgMar", "pgBorders", "pgNumType", "cols", "titlePg", "rtlGutter"]);
+    for (const [key, value] of Object.entries(sectPr.attrs)) {
+      if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+      const pseudo = `<w:sectPrAttr w:name="${xmlEscape(key, true)}" w:value="${xmlEscape(value, true)}"/>`;
+      extrasChildren.push({ name: "sectPrAttr", xml: pseudo });
+      const local = key.includes(":") ? key.slice(key.indexOf(":") + 1) : key;
+      if (!local.toLowerCase().startsWith("rsid")) {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported DOCX sectPr attribute ${key} preserved as raw extras`);
+      }
+    }
+    for (const child of sectPr.children) {
+      if (modeled.has(child.local)) continue;
+      const raw = serializeXmlNodeForDocx(child);
+      extrasChildren.push({ name: child.local, xml: raw });
+      addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported DOCX section feature <${child.name}> preserved as raw extras`);
+    }
+
+    let startType: WriterSectionStartType | undefined;
+    if (!isFirst) {
+      const typeNode = firstChild(sectPr, "type");
+      const typeRaw = attrOf(typeNode, "val");
+      if (typeRaw === undefined) startType = "nextPage";
+      else if (typeRaw === "continuous" || typeRaw === "nextPage" || typeRaw === "nextColumn" || typeRaw === "evenPage" || typeRaw === "oddPage") startType = typeRaw;
+      else {
+        addWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported DOCX section start type "${typeRaw}" degraded to nextPage`);
+        startType = "nextPage";
+      }
+    }
+
+    const extras: WriterPageExtras = {};
+    if (extrasChildren.length > 0 || (isFirst && settingsFlags.length > 0)) {
+      const docxExtras: NonNullable<WriterPageExtras["docx"]> = {};
+      if (extrasChildren.length > 0) docxExtras.sectPrChildren = extrasChildren;
+      if (isFirst && settingsFlags.length > 0) docxExtras.settingsFlags = settingsFlags;
+      if (Object.keys(docxExtras).length > 0) {
+        extras.sourceFormat = "docx";
+        extras.docx = docxExtras;
+      }
+    }
+
+    const rawPage: Partial<WriterPageSetup> = {
+      orientation,
+      widthMm,
+      heightMm,
+      margins: { top: marginTop, right: marginRight, bottom: marginBottom, left: marginLeft },
+      gutter,
+      gutterPosition,
+      headerDistance,
+      footerDistance,
+      differentFirstPage,
+      oddEven,
+      headers: parsedHeaders,
+      footers: parsedFooters,
+      ...(pageNumbering ? { pageNumbering } : {}),
+      ...(columns ? { columns } : {}),
+      pageBorder,
+      pageBackground,
+      ...(Object.keys(extras).length > 0 ? { extras } : {})
+    };
+    const resolved = resolvePageSetup(rawPage, warnings ?? []);
+    if (resolved.size === "custom" && !matchPaperPreset(resolved.widthMm, resolved.heightMm)) {
+      addWarning(warnings, PAGE_WARNING_CODES.presetInferred, "DOCX page size does not match a known preset; using custom");
+    }
+    sectionsPages.push(resolved);
+    sectionsStarts.push(startType);
+    prevHeaders = resolved.headers;
+    prevFooters = resolved.footers;
+  }
+
+  const blocks: WriterBlock[] = [];
+  for (const item of items) {
+    if (item.kind === "block") blocks.push(item.block);
+    else if (item.eventIndex < events.length - 1) {
+      blocks.push({ id: newId("b"), type: "sectionBreak", text: "", sectionId: `sec-${item.eventIndex + 1}` });
     }
   }
   if (blocks.length === 0) blocks.push({ id: newId("b"), type: "paragraph", text: "" });
 
-  const page = parseDocxPage(body);
-  if (page) {
-    const sectPr = firstDescendant(body, "sectPr");
-    const headerRef = firstChild(sectPr, "headerReference");
-    const footerRef = firstChild(sectPr, "footerReference");
-    const resolveRef = (ref: XmlNode | undefined): string => {
-      const rid = attrOf(ref, "id");
-      if (!rid) return "";
-      const rel = rels.get(rid);
-      if (!rel) return "";
-      const path = resolveRelationshipTarget("word/document.xml", rel.target);
-      const xml = zipText(entries, path);
-      if (!xml) return "";
-      try {
-        const p = parseXml(xml);
-        return descendants(p, "t").map((t) => t.text).join("");
-      } catch {
-        return "";
-      }
-    };
-    page.header = resolveRef(headerRef);
-    page.footer = resolveRef(footerRef);
+  let page: ResolvedPageSetup = resolvePageSetup({}, warnings ?? []);
+  const sections: Array<{ id: string; startType: WriterSectionStartType; page: ResolvedPageSetup }> = [];
+  if (sectionsPages.length > 0) {
+    page = sectionsPages[0]!;
+    for (let i = 1; i < sectionsPages.length; i++) {
+      sections.push({
+        id: `sec-${i}`,
+        startType: sectionsStarts[i] ?? "nextPage",
+        page: sectionsPages[i]!
+      });
+    }
   }
   let title = titleFallback;
   const core = zipText(entries, "docProps/core.xml");
@@ -461,7 +1442,9 @@ export async function importDocx(entries: Map<string, ZipEntry>, titleFallback: 
       /* ignore */
     }
   }
-  return { kind: "writer", title, writer: { blocks, ...(page ? { page } : {}) } };
+  const writerData: NonNullable<DocData["writer"]> = { blocks, page };
+  if (sections.length > 0) writerData.sections = sections;
+  return { kind: "writer", title, writer: writerData };
 }
 
 /* ========================================================================== */
@@ -1072,10 +2055,10 @@ export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: 
 }
 
 /** Read a zipped Office package and dispatch by root/mimetype content. */
-export async function importOoxmlPackage(entries: Map<string, ZipEntry>, fileName: string): Promise<DocData> {
+export async function importOoxmlPackage(entries: Map<string, ZipEntry>, fileName: string, warnings?: FormatWarning[]): Promise<DocData> {
   const lower = fileName.toLowerCase();
   const titleFallback = fileName.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "") || "Untitled";
-  if (entries.has("word/document.xml") || lower.endsWith(".docx")) return importDocx(entries, titleFallback);
+  if (entries.has("word/document.xml") || lower.endsWith(".docx")) return importDocx(entries, titleFallback, warnings);
   if (entries.has("xl/workbook.xml") || lower.endsWith(".xlsx")) return importXlsx(entries, titleFallback);
   if (entries.has("ppt/presentation.xml") || lower.endsWith(".pptx")) return importPptx(entries, titleFallback);
   throw new TfoError("E_IMPORT_FAILED", "Unrecognized Office Open XML package");

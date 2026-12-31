@@ -8,14 +8,39 @@ import type {
   CalcNumberFormat,
   CalcSheet,
   DocData,
+  HeaderFooterFieldName,
+  HeaderFooterParagraph,
+  HeaderFooterRun,
+  HeaderFooterSlot,
+  PageMargins,
+  PageNumberFormat,
   Slide,
   SlideLayout,
   TextAlign,
   WriterBlock,
-  WriterPageSetup
+  WriterColumns,
+  WriterPageBorderPlaceholder,
+  WriterPageExtras,
+  WriterPageSetup,
+  WriterSectionStartType
 } from "./types.ts";
 import { TfoError } from "./types.ts";
 import { newId } from "./document.ts";
+import {
+  BORDER_SIDES,
+  COLUMN_GAP_DEFAULT_MM,
+  FOOTER_DISTANCE_DEFAULT_MM,
+  HEADER_DISTANCE_DEFAULT_MM,
+  PAGE_WARNING_CODES,
+  createEmptyHeaderFooterSet,
+  matchPaperPreset,
+  mmToCm,
+  mmToPt,
+  quantizeMm,
+  resolvePageSetup,
+  type ResolvedPageSetup
+} from "./page-setup.ts";
+import type { FormatWarning } from "./ooxml.ts";
 import { CalcError, evaluateCellValue } from "./calc.ts";
 import { createZip, readZip, zipText, type ZipEntry } from "./zip.ts";
 import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
@@ -34,9 +59,10 @@ const NS_SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const NS_PRESENTATION = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 const NS_MANIFEST = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const NS_TFO = "https://thefreeoffice.org/ns/0.1";
+const NS_LOEXT = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 
 const ODF_NAMESPACES =
-  `xmlns:office="${NS_OFFICE}" xmlns:style="${NS_STYLE}" xmlns:text="${NS_TEXT}" xmlns:table="${NS_TABLE}" xmlns:draw="${NS_DRAW}" xmlns:fo="${NS_FO}" xmlns:xlink="${NS_XLINK}" xmlns:dc="${NS_DC}" xmlns:meta="${NS_META}" xmlns:number="${NS_NUMBER}" xmlns:svg="${NS_SVG}" xmlns:presentation="${NS_PRESENTATION}" xmlns:tfo="${NS_TFO}"`;
+  `xmlns:office="${NS_OFFICE}" xmlns:style="${NS_STYLE}" xmlns:text="${NS_TEXT}" xmlns:table="${NS_TABLE}" xmlns:draw="${NS_DRAW}" xmlns:fo="${NS_FO}" xmlns:xlink="${NS_XLINK}" xmlns:dc="${NS_DC}" xmlns:meta="${NS_META}" xmlns:number="${NS_NUMBER}" xmlns:svg="${NS_SVG}" xmlns:presentation="${NS_PRESENTATION}" xmlns:tfo="${NS_TFO}" xmlns:loext="${NS_LOEXT}"`;
 
 const MIME = {
   odt: "application/vnd.oasis.opendocument.text",
@@ -50,27 +76,65 @@ function hex(value: string | undefined): string | undefined {
   return /^[0-9a-fA-F]{6}$/.test(clean) ? clean.toUpperCase() : undefined;
 }
 
-function odfLengthCm(value: string | undefined): number | undefined {
+function odfLengthMm(
+  value: string | undefined,
+  warnings?: FormatWarning[],
+  field?: string
+): number | undefined {
   if (!value) return undefined;
-  const match = /(-?\d+(?:\.\d+)?)\s*(cm|mm|in|pt|pc|px)?/i.exec(value.trim());
-  if (!match) return undefined;
+  const trimmed = value.trim();
+  const match = /^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z%]*)$/.exec(trimmed);
+  if (!match) {
+    if (warnings) warnings.push({ code: PAGE_WARNING_CODES.clamped, message: `Invalid ODF length${field ? ` for ${field}` : ""}: "${trimmed.slice(0, 40)}"` });
+    return undefined;
+  }
   const n = Number(match[1]);
-  if (!Number.isFinite(n)) return undefined;
+  if (!Number.isFinite(n)) {
+    if (warnings) warnings.push({ code: PAGE_WARNING_CODES.clamped, message: `Invalid ODF length${field ? ` for ${field}` : ""}` });
+    return undefined;
+  }
   const unit = (match[2] ?? "cm").toLowerCase();
+  let mm: number;
   switch (unit) {
     case "mm":
-      return n / 10;
+      mm = n;
+      break;
+    case "cm":
+      mm = n * 10;
+      break;
     case "in":
-      return n * 2.54;
+      mm = n * 25.4;
+      break;
     case "pt":
-      return (n * 2.54) / 72;
+      mm = (n * 25.4) / 72;
+      break;
     case "pc":
-      return (n * 2.54) / 6;
+      mm = (n * 25.4) / 6;
+      break;
     case "px":
-      return (n * 2.54) / 96;
+      mm = (n * 25.4) / 96;
+      break;
     default:
-      return n;
+      if (warnings) warnings.push({ code: PAGE_WARNING_CODES.unsupported, message: `Unknown ODF length unit "${match[2]}"${field ? ` for ${field}` : ""}; using cm` });
+      mm = n * 10;
+      break;
   }
+  return quantizeMm(mm);
+}
+
+function odfLengthCm(value: string | undefined): number | undefined {
+  const mm = odfLengthMm(value);
+  return mm === undefined ? undefined : mm / 10;
+}
+
+function odfCm(mm: number): string {
+  return `${mmToCm(mm).toFixed(4)}cm`;
+}
+
+function addOdfWarning(warnings: FormatWarning[] | undefined, code: string, message: string, path?: string): void {
+  if (!warnings) return;
+  if (path) warnings.push({ code, message, path });
+  else warnings.push({ code, message });
 }
 
 function manifestXml(mimetype: string): string {
@@ -147,25 +211,311 @@ function odfListStyles(): string {
   return `<text:list-style style:name="Lbullet">${bullet}</text:list-style><text:list-style style:name="Lnumber">${number}</text:list-style>`;
 }
 
-export function exportOdt(doc: DocData): Uint8Array {
+function odtFieldElement(field: HeaderFooterFieldName): string {
+  switch (field) {
+    case "PAGE":
+      return "<text:page-number/>";
+    case "NUMPAGES":
+      return "<text:page-count/>";
+    case "DATE":
+      return "<text:date/>";
+    case "TIME":
+      return "<text:time/>";
+  }
+}
+
+function odtSlotHasContent(slot: HeaderFooterSlot): boolean {
+  return slot.paragraphs.some((p) => p.runs.length > 0 && p.runs.some((r) => (r.field !== undefined) || ((r.text ?? "").length > 0)));
+}
+
+function odtSlotXml(slot: HeaderFooterSlot, tag: string, autoStyles: string[]): string {
+  if (!slot.enabled) return "";
+  if (slot.paragraphs.length === 0) return `<${tag}/>`;
+  const paragraphs: string[] = [];
+  for (const paragraph of slot.paragraphs) {
+    let styleName: string | undefined;
+    if (paragraph.align) {
+      styleName = `HFAlign${autoStyles.length + 1}`;
+      const align = paragraph.align === "left" ? "start" : paragraph.align === "right" ? "end" : paragraph.align;
+      autoStyles.push(`<style:style style:name="${styleName}" style:family="paragraph"><style:paragraph-properties fo:text-align="${align}"/></style:style>`);
+    }
+    let inner = "";
+    for (const run of paragraph.runs) {
+      if (run.field) inner += odtFieldElement(run.field);
+      else if (run.text) inner += xmlEscape(run.text);
+    }
+    const styleAttr = styleName ? ` text:style-name="${styleName}"` : "";
+    if (inner) paragraphs.push(`<text:p${styleAttr}>${inner}</text:p>`);
+    else paragraphs.push(`<text:p${styleAttr}/>`);
+  }
+  return `<${tag}>${paragraphs.join("")}</${tag}>`;
+}
+
+const ODT_NUM_FORMAT_OUT: Record<PageNumberFormat, string> = {
+  decimal: "1",
+  decimalZero: "01",
+  upperRoman: "I",
+  lowerRoman: "i",
+  upperLetter: "A",
+  lowerLetter: "a",
+  chineseCounting: "一",
+  chineseLegal: "壹"
+};
+
+const ODT_NUM_FORMAT_IN: Record<string, PageNumberFormat> = {
+  "1": "decimal",
+  "01": "decimalZero",
+  "I": "upperRoman",
+  "i": "lowerRoman",
+  "A": "upperLetter",
+  "a": "lowerLetter",
+  "一": "chineseCounting",
+  "壹": "chineseLegal"
+};
+
+const ODT_COLORS_DEFAULT = "#000000";
+
+function odtColorHex(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const clean = value.trim().replace(/^#/, "");
+  return /^[0-9a-fA-F]{6}$/.test(clean) ? `#${clean.toLowerCase()}` : undefined;
+}
+
+function odtLengthAttrValid(key: string): boolean {
+  return /^(style|fo|loext|svg|draw|table|number):[A-Za-z][A-Za-z0-9-]*$/.test(key);
+}
+
+function odtSafeExtraAttr(key: string): boolean {
+  if (!odtLengthAttrValid(key)) return false;
+  const local = key.slice(key.indexOf(":") + 1);
+  return /^[A-Za-z][A-Za-z0-9-]*$/.test(local);
+}
+
+function odtPageLayoutXml(
+  name: string,
+  page: ResolvedPageSetup,
+  pageUsage: "left" | "right" | undefined,
+  warnings: FormatWarning[]
+): string {
+  const attrs: string[] = [];
+  attrs.push(`fo:page-width="${odfCm(page.widthMm)}"`);
+  attrs.push(`fo:page-height="${odfCm(page.heightMm)}"`);
+  attrs.push(`style:print-orientation="${page.orientation}"`);
+  attrs.push(`fo:margin-top="${odfCm(page.margins.top)}"`);
+  attrs.push(`fo:margin-right="${odfCm(page.margins.right)}"`);
+  attrs.push(`fo:margin-bottom="${odfCm(page.margins.bottom)}"`);
+  attrs.push(`fo:margin-left="${odfCm(page.margins.left)}"`);
+  if (page.gutter > 0) {
+    attrs.push(`loext:margin-gutter="${odfCm(page.gutter)}"`);
+    if (page.gutterPosition !== "left") {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, `ODT cannot express gutter position "${page.gutterPosition}"; approximated with left gutter`);
+    }
+  }
+  if (pageUsage) attrs.push(`style:page-usage="${pageUsage}"`);
+  if (page.pageBackground?.color) {
+    const color = odtColorHex(page.pageBackground.color);
+    if (color) attrs.push(`fo:background-color="${color}"`);
+  }
+  if (page.pageBorder) {
+    const border = page.pageBorder;
+    const widthPt = Math.max(0.25, mmToPt(border.widthMm)).toFixed(2).replace(/\.?0+$/, "");
+    const color = odtColorHex(border.color) ?? ODT_COLORS_DEFAULT;
+    const borderStyle = border.style === "single" ? "solid" : border.style;
+    const borderValue = `${widthPt}pt ${borderStyle} ${color}`;
+    for (const side of border.sides) attrs.push(`fo:border-${side}="${borderValue}"`);
+    if (border.paddingMm !== undefined) attrs.push(`fo:padding="${odfCm(border.paddingMm)}"`);
+  }
+  if (page.pageNumbering.format !== "decimal") {
+    attrs.push(`style:num-format="${xmlEscape(ODT_NUM_FORMAT_OUT[page.pageNumbering.format], true)}"`);
+  }
+  if (page.pageNumbering.start !== undefined) {
+    attrs.push(`style:first-page-number="${page.pageNumbering.start}"`);
+  }
+  const columns = page.columns;
+  let columnsXml = "";
+  const defaultColumns = columns.count === 1 && columns.equalWidth && !columns.separator && columns.gapMm === COLUMN_GAP_DEFAULT_MM;
+  if (!defaultColumns) {
+    const colAttrs = [`fo:column-count="${columns.count}"`, `fo:column-gap="${odfCm(columns.gapMm)}"`];
+    let inner = "";
+    if (columns.separator) {
+      inner += '<style:column-sep style:style="solid" style:width="0.5pt" style:color="#000000" style:height="100%" style:vertical-align="middle"/>';
+    }
+    if (!columns.equalWidth && columns.relativeWidths && columns.relativeWidths.length === columns.count) {
+      const sum = columns.relativeWidths.reduce((a, b) => a + b, 0);
+      for (const weight of columns.relativeWidths) {
+        const pct = sum > 0 ? (weight / sum) * 100 : 100 / columns.count;
+        inner += `<style:column style:rel-width="${pct.toFixed(4).replace(/\.?0+$/, "")}%"/>`;
+      }
+    }
+    columnsXml = `<style:columns ${colAttrs.join(" ")}>${inner}</style:columns>`;
+  }
+
+  // Merge bounded raw attributes from extras (modeled values take precedence).
+  const modeledAttrs = new Set([
+    "fo:page-width",
+    "fo:page-height",
+    "style:print-orientation",
+    "fo:margin-top",
+    "fo:margin-right",
+    "fo:margin-bottom",
+    "fo:margin-left",
+    "loext:margin-gutter",
+    "style:page-usage",
+    "fo:background-color",
+    "fo:border-top",
+    "fo:border-right",
+    "fo:border-bottom",
+    "fo:border-left",
+    "fo:padding",
+    "style:num-format",
+    "style:first-page-number"
+  ]);
+  for (const side of BORDER_SIDES) modeledAttrs.add(`fo:border-${side}`);
+  const extras = page.extras?.odt?.pageLayoutAttrs;
+  if (extras) {
+    for (const [key, value] of Object.entries(extras)) {
+      if (!odtSafeExtraAttr(key)) {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsafe ODT page-layout attribute "${key}" dropped`);
+        continue;
+      }
+      if (modeledAttrs.has(key)) {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw ODT page-layout attribute "${key}" conflicts with modeled value and was ignored`);
+        continue;
+      }
+      attrs.push(`${key}="${xmlEscape(value, true)}"`);
+    }
+  }
+  const propsXml = `<style:page-layout-properties ${attrs.join(" ")}>${columnsXml}</style:page-layout-properties>`;
+
+  let headerStyleXml = "";
+  const headerNeedsStyle = page.headerDistance !== HEADER_DISTANCE_DEFAULT_MM || page.headerDistance > page.margins.top;
+  if (headerNeedsStyle) {
+    const gap = Math.max(0, page.margins.top - page.headerDistance);
+    if (page.headerDistance > page.margins.top) {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.exportDegraded, "ODT header distance exceeds top margin; header distance approximated as 0");
+    }
+    headerStyleXml = `<style:header-style><style:header-footer-properties fo:margin-bottom="${odfCm(gap)}"/></style:header-style>`;
+  }
+  let footerStyleXml = "";
+  const footerNeedsStyle = page.footerDistance !== FOOTER_DISTANCE_DEFAULT_MM || page.footerDistance > page.margins.bottom;
+  if (footerNeedsStyle) {
+    const gap = Math.max(0, page.margins.bottom - page.footerDistance);
+    if (page.footerDistance > page.margins.bottom) {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.exportDegraded, "ODT footer distance exceeds bottom margin; footer distance approximated as 0");
+    }
+    footerStyleXml = `<style:footer-style><style:header-footer-properties fo:margin-top="${odfCm(gap)}"/></style:footer-style>`;
+  }
+  return `<style:page-layout style:name="${name}">${propsXml}${headerStyleXml}${footerStyleXml}</style:page-layout>`;
+}
+
+function odtMasterPageXml(
+  masterName: string,
+  layoutName: string,
+  page: ResolvedPageSetup,
+  hfAutoStyles: string[],
+  warnings: FormatWarning[]
+): string {
+  const attrs: string[] = [`style:name="${masterName}"`, `style:page-layout-name="${layoutName}"`];
+  const extras = page.extras?.odt?.masterPageAttrs;
+  const modeled = new Set(["style:name", "style:page-layout-name", "name", "page-layout-name"]);
+  if (extras) {
+    for (const [key, value] of Object.entries(extras)) {
+      if (!odtSafeExtraAttr(key)) {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsafe ODT master-page attribute "${key}" dropped`);
+        continue;
+      }
+      if (modeled.has(key)) {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Raw ODT master-page attribute "${key}" conflicts with modeled value and was ignored`);
+        continue;
+      }
+      attrs.push(`${key}="${xmlEscape(value, true)}"`);
+    }
+  }
+  const parts: string[] = [];
+  const hiddenWarn = (label: string) => addOdfWarning(warnings, PAGE_WARNING_CODES.exportDegraded, `Hidden ODT ${label} slot content cannot be represented and was dropped`);
+  for (const kind of ["header", "footer"] as const) {
+    const set = kind === "header" ? page.headers : page.footers;
+    const defaultSlot = set.default;
+    if (!defaultSlot.enabled && odtSlotHasContent(defaultSlot)) hiddenWarn(`${kind} default`);
+    if (defaultSlot.enabled) parts.push(odtSlotXml(defaultSlot, `style:${kind}`, hfAutoStyles));
+    const evenSlot = set.even;
+    if ((!page.oddEven || !evenSlot.enabled) && odtSlotHasContent(evenSlot)) hiddenWarn(`${kind} even`);
+    if (page.oddEven && evenSlot.enabled) parts.push(odtSlotXml(evenSlot, `style:${kind}-left`, hfAutoStyles));
+    const firstSlot = set.first;
+    if ((!page.differentFirstPage || !firstSlot.enabled) && odtSlotHasContent(firstSlot)) hiddenWarn(`${kind} first`);
+    if (page.differentFirstPage && firstSlot.enabled) parts.push(odtSlotXml(firstSlot, `loext:${kind}-first`, hfAutoStyles));
+  }
+  return `<style:master-page ${attrs.join(" ")}>${parts.join("")}</style:master-page>`;
+}
+
+export function exportOdt(doc: DocData, warnings: FormatWarning[] = []): Uint8Array {
   const title = doc.title || "Untitled";
-  const page: WriterPageSetup = doc.writer?.page ?? { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" };
+  const rawSections = doc.writer?.sections ?? [];
+  const firstPage = resolvePageSetup(doc.writer?.page ?? {}, warnings);
+  const sectionPages: ResolvedPageSetup[] = [firstPage];
+  const sectionStartTypes: Array<WriterSectionStartType | undefined> = [undefined];
+  for (const section of rawSections) {
+    sectionPages.push(resolvePageSetup(section.page, warnings));
+    sectionStartTypes.push(section.startType);
+  }
   const blocks = doc.writer?.blocks ?? [];
   const fonts = new Map<string, string>();
-  const autoStyles: string[] = [];
+  const contentAutoStyles: string[] = [];
+  const hfAutoStyles: string[] = [];
   let styleCounter = 0;
   const styleFor = (block: WriterBlock): string => {
     styleCounter++;
     const name = `P${styleCounter}`;
-    autoStyles.push(`<style:style style:name="${name}" style:family="paragraph">${odtParagraphStyle(block, fonts)}</style:style>`);
+    contentAutoStyles.push(`<style:style style:name="${name}" style:family="paragraph">${odtParagraphStyle(block, fonts)}</style:style>`);
     return name;
+  };
+
+  const sectionBreakCount = blocks.filter((b) => b.type === "sectionBreak").length;
+  if (sectionBreakCount !== rawSections.length) {
+    addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, `ODT export saw ${sectionBreakCount} section breaks for ${rawSections.length} sections; sections approximated`);
+  }
+  const emittedSectionStyles = new Set<number>();
+  const ensureSectionStyle = (n: number): string => {
+    const styleName = `TfoSect${n}`;
+    if (!emittedSectionStyles.has(n)) {
+      emittedSectionStyles.add(n);
+      const startType = sectionStartTypes[n - 1] ?? "nextPage";
+      const breakBefore = startType === "nextColumn" ? "column" : startType === "continuous" ? "auto" : "page";
+      contentAutoStyles.push(`<style:style style:name="${styleName}" style:family="paragraph" style:master-page-name="TfoSection${n}"><style:paragraph-properties fo:break-before="${breakBefore}"/></style:style>`);
+    }
+    return styleName;
+  };
+  let pageBreakStyleAdded = false;
+  const pageBreakPara = (): string => {
+    if (!pageBreakStyleAdded) {
+      pageBreakStyleAdded = true;
+      contentAutoStyles.push('<style:style style:name="TfoPageBreak" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>');
+    }
+    return '<text:p text:style-name="TfoPageBreak"/>';
   };
 
   const bodyParts: string[] = [];
   let tableIndex = 0;
+  let sectionOrdinal = 0;
   let i = 0;
   while (i < blocks.length) {
     const block = blocks[i]!;
+    if (block.type === "sectionBreak") {
+      sectionOrdinal++;
+      if (sectionOrdinal <= rawSections.length) {
+        const styleName = ensureSectionStyle(sectionOrdinal + 1);
+        bodyParts.push(`<text:p text:style-name="${styleName}"/>`);
+      } else {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "Extra ODT section break without matching section configuration was dropped");
+      }
+      i++;
+      continue;
+    }
+    if (block.type === "pageBreak") {
+      bodyParts.push(pageBreakPara());
+      i++;
+      continue;
+    }
     if (block.type === "table") {
       tableIndex++;
       const rows = block.rows ?? [];
@@ -211,17 +561,35 @@ export function exportOdt(doc: DocData): Uint8Array {
   const fontFaceDecls = fonts.size
     ? `<office:font-face-decls>${[...fonts.entries()].map(([family, name]) => `<style:font-face style:name="${name}" svg:font-family="${xmlEscape(family, true)}"/>`).join("")}</office:font-face-decls>`
     : "";
-  const contentXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${ODF_NAMESPACES} office:version="1.2">${fontFaceDecls}<office:automatic-styles>${odfListStyles()}${autoStyles.join("")}</office:automatic-styles><office:body><office:text>${bodyParts.join("")}</office:text></office:body></office:document-content>`;
+  const contentXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${ODF_NAMESPACES} office:version="1.2">${fontFaceDecls}<office:automatic-styles>${odfListStyles()}${contentAutoStyles.join("")}</office:automatic-styles><office:body><office:text>${bodyParts.join("")}</office:text></office:body></office:document-content>`;
 
-  const landscape = page.orientation === "landscape";
-  const widthCm = (page.size === "letter" ? 21.59 : 21) * (landscape ? 1 : 1);
-  const heightCm = (page.size === "letter" ? 27.94 : 29.7) * (landscape ? 1 : 1);
-  const pageW = landscape ? heightCm : widthCm;
-  const pageH = landscape ? widthCm : heightCm;
-  const marginCm = Math.max(0.5, Math.min(4, page.margin / 10)).toFixed(2);
-  const headerXml = page.header ? `<style:header><text:p>${xmlEscape(page.header)}</text:p></style:header>` : "";
-  const footerXml = page.footer ? `<style:footer><text:p>${xmlEscape(page.footer)}</text:p></style:footer>` : "";
-  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${ODF_NAMESPACES} office:version="1.2">${fonts.size ? `<office:font-face-decls>${[...fonts.entries()].map(([family, name]) => `<style:font-face style:name="${name}" svg:font-family="${xmlEscape(family, true)}"/>`).join("")}</office:font-face-decls>` : ""}<office:styles/><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="${pageW}cm" fo:page-height="${pageH}cm" style:print-orientation="${landscape ? "landscape" : "portrait"}" fo:margin-top="${marginCm}cm" fo:margin-bottom="${marginCm}cm" fo:margin-left="${marginCm}cm" fo:margin-right="${marginCm}cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1">${headerXml}${footerXml}</style:master-page></office:master-styles></office:document-styles>`;
+  const layoutsXml: string[] = [];
+  const mastersXml: string[] = [];
+  let rawExtrasWarned = false;
+  for (let idx = 0; idx < sectionPages.length; idx++) {
+    const page = sectionPages[idx]!;
+    if (!rawExtrasWarned && (page.extras?.odt?.rawXml?.length ?? 0) > 0) {
+      rawExtrasWarned = true;
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, "Raw ODT page-layout XML from extras is not re-emitted on export; edited page setup takes precedence");
+    }
+    const layoutName = `pm${idx + 1}`;
+    const masterName = idx === 0 ? "Standard" : `TfoSection${idx + 1}`;
+    const startType = idx === 0 ? undefined : sectionStartTypes[idx];
+    let pageUsage: "left" | "right" | undefined;
+    if (startType === "evenPage") {
+      pageUsage = "left";
+      addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT approximates evenPage section start with page-usage left");
+    } else if (startType === "oddPage") {
+      pageUsage = "right";
+      addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT approximates oddPage section start with page-usage right");
+    }
+    layoutsXml.push(odtPageLayoutXml(layoutName, page, pageUsage, warnings));
+    mastersXml.push(odtMasterPageXml(masterName, layoutName, page, hfAutoStyles, warnings));
+  }
+  const stylesFonts = fonts.size
+    ? `<office:font-face-decls>${[...fonts.entries()].map(([family, name]) => `<style:font-face style:name="${name}" svg:font-family="${xmlEscape(family, true)}"/>`).join("")}</office:font-face-decls>`
+    : "";
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${ODF_NAMESPACES} office:version="1.2">${stylesFonts}<office:styles/><office:automatic-styles>${hfAutoStyles.join("")}${layoutsXml.join("")}</office:automatic-styles><office:master-styles>${mastersXml.join("")}</office:master-styles></office:document-styles>`;
   return odfPackage(MIME.odt, title, contentXml, stylesXml);
 }
 
@@ -303,25 +671,653 @@ function parseOdtStyles(contentRoot: XmlNode, stylesRoot?: XmlNode): Map<string,
   return map;
 }
 
-function parseOdtPage(stylesRoot: XmlNode | undefined): WriterPageSetup | undefined {
-  if (!stylesRoot) return undefined;
-  const props = firstDescendant(stylesRoot, "page-layout-properties");
-  if (!props) return undefined;
-  const width = odfLengthCm(attrOf(props, "page-width")) ?? 21;
-  const height = odfLengthCm(attrOf(props, "page-height")) ?? 29.7;
-  const orientation = attrOf(props, "print-orientation");
-  const landscape = orientation === "landscape" || width > height;
-  const size: WriterPageSetup["size"] = Math.abs(Math.max(width, height) - 27.94) < 0.3 ? "letter" : "a4";
-  const marginCm = odfLengthCm(attrOf(props, "margin-top")) ?? 2;
-  const header = firstDescendant(stylesRoot, "header");
-  const footer = firstDescendant(stylesRoot, "footer");
-  return {
-    size,
-    orientation: landscape ? "landscape" : "portrait",
-    margin: Math.max(5, Math.min(40, Math.round(marginCm * 10))),
-    header: textOf(header).trim(),
-    footer: textOf(footer).trim()
+interface OdtPageStyleInfo {
+  align?: TextAlign;
+  parent?: string;
+  masterPageName?: string;
+  breakBefore?: string;
+}
+
+function parseOdtPageStyles(roots: Array<XmlNode | undefined>): Map<string, OdtPageStyleInfo> {
+  const map = new Map<string, OdtPageStyleInfo>();
+  for (const root of roots) {
+    if (!root) continue;
+    for (const style of descendants(root, "style")) {
+      const family = attrOf(style, "family");
+      if (family && family !== "paragraph") continue;
+      const name = attrOf(style, "name");
+      if (!name) continue;
+      const info: OdtPageStyleInfo = map.get(name) ?? {};
+      const align = attrOf(style, "text-align");
+      if (align && ["left", "center", "right", "justify", "start", "end"].includes(align)) {
+        info.align = align === "start" ? "left" : align === "end" ? "right" : (align as TextAlign);
+      }
+      const parent = attrOf(style, "parent-style-name");
+      if (parent) info.parent = parent;
+      const master = attrOf(style, "master-page-name");
+      if (master) info.masterPageName = master;
+      const pProps = firstChild(style, "paragraph-properties");
+      if (pProps) {
+        const pAlign = attrOf(pProps, "text-align");
+        if (pAlign && ["left", "center", "right", "justify", "start", "end"].includes(pAlign)) {
+          info.align = pAlign === "start" ? "left" : pAlign === "end" ? "right" : (pAlign as TextAlign);
+        }
+        const br = attrOf(pProps, "break-before");
+        if (br) info.breakBefore = br;
+      }
+      map.set(name, info);
+    }
+  }
+  return map;
+}
+
+function odtResolveAlign(styleName: string | undefined, pageStyles: Map<string, OdtPageStyleInfo>): TextAlign | undefined {
+  let current = styleName;
+  const seen = new Set<string>();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const info = pageStyles.get(current);
+    if (!info) return undefined;
+    if (info.align) return info.align;
+    current = info.parent;
+  }
+  return undefined;
+}
+
+function odtResolvePageStyle(styleName: string | undefined, pageStyles: Map<string, OdtPageStyleInfo>): OdtPageStyleInfo {
+  const out: OdtPageStyleInfo = {};
+  let current = styleName;
+  const seen = new Set<string>();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const info = pageStyles.get(current);
+    if (!info) break;
+    if (!out.align && info.align) out.align = info.align;
+    if (!out.masterPageName && info.masterPageName) out.masterPageName = info.masterPageName;
+    if (!out.breakBefore && info.breakBefore) out.breakBefore = info.breakBefore;
+    current = info.parent;
+  }
+  return out;
+}
+
+function odfSerializeNode(node: XmlNode): string {
+  const attrs = Object.entries(node.attrs)
+    .map(([key, value]) => ` ${key}="${xmlEscape(value, true)}"`)
+    .join("");
+  if (node.children.length === 0 && node.content.length === 0) return `<${node.name}${attrs}/>`;
+  let inner = "";
+  for (const part of node.content) {
+    inner += typeof part === "string" ? xmlEscape(part) : odfSerializeNode(part);
+  }
+  return `<${node.name}${attrs}>${inner}</${node.name}>`;
+}
+
+function odfLocal(key: string): string {
+  const idx = key.indexOf(":");
+  return idx >= 0 ? key.slice(idx + 1) : key;
+}
+
+interface OdtMasterInfo {
+  name: string;
+  page: ResolvedPageSetup;
+  pageUsage?: string;
+}
+
+function parseOdtHeaderFooterSlot(
+  node: XmlNode,
+  pageStyles: Map<string, OdtPageStyleInfo>,
+  rawXml: string[],
+  warnings: FormatWarning[],
+  partPath: string
+): HeaderFooterSlot {
+  const display = attrOf(node, "display");
+  const enabled = display === undefined || (display.trim().toLowerCase() !== "false" && display.trim().toLowerCase() !== "none");
+  const paragraphs: HeaderFooterParagraph[] = [];
+  const parseParagraph = (p: XmlNode): HeaderFooterParagraph => {
+    const styleName = attrOf(p, "style-name");
+    const align = odtResolveAlign(styleName, pageStyles);
+    const runs: HeaderFooterRun[] = [];
+    const pushText = (text: string): void => {
+      if (!text) return;
+      const last = runs[runs.length - 1];
+      if (last && last.field === undefined) last.text = (last.text ?? "") + text;
+      else runs.push({ text });
+    };
+    const pushField = (field: HeaderFooterFieldName): void => {
+      runs.push({ field });
+    };
+    const visit = (parent: XmlNode): void => {
+      for (const part of parent.content) {
+        if (typeof part === "string") {
+          pushText(part);
+          continue;
+        }
+        switch (part.local) {
+          case "page-number":
+            pushField("PAGE");
+            break;
+          case "page-count":
+            pushField("NUMPAGES");
+            break;
+          case "date":
+            pushField("DATE");
+            break;
+          case "time":
+            pushField("TIME");
+            break;
+          case "line-break":
+            pushText("\n");
+            break;
+          case "tab":
+            pushText("\t");
+            break;
+          case "s":
+            pushText(" ".repeat(Math.max(1, Number(attrOf(part, "c") ?? 1) || 1)));
+            break;
+          case "span":
+          case "a":
+          case "meta":
+          case "note-citation":
+            visit(part);
+            break;
+          default: {
+            addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT header/footer element <${part.name}> degraded to text`, partPath);
+            rawXml.push(odfSerializeNode(part));
+            const text = textOf(part);
+            if (text) pushText(text);
+            break;
+          }
+        }
+      }
+    };
+    visit(p);
+    const paragraph: HeaderFooterParagraph = { runs };
+    if (align) paragraph.align = align;
+    return paragraph;
   };
+  for (const child of node.children) {
+    if (child.local === "p") {
+      paragraphs.push(parseParagraph(child));
+    } else if (child.local === "h") {
+      paragraphs.push(parseParagraph(child));
+    } else {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT header/footer block <${child.name}> degraded to text`, partPath);
+      rawXml.push(odfSerializeNode(child));
+      const text = textOf(child).trim();
+      if (text) paragraphs.push({ runs: [{ text }] });
+    }
+  }
+  return { enabled, paragraphs };
+}
+
+const ODT_MODELED_PLP_ATTRS = new Set([
+  "page-width",
+  "page-height",
+  "print-orientation",
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
+  "margin",
+  "background-color",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "padding",
+  "margin-gutter",
+  "num-format",
+  "first-page-number",
+  "page-usage"
+]);
+
+function parseOdtBorder(
+  props: XmlNode,
+  warnings: FormatWarning[]
+): { border?: WriterPageBorderPlaceholder; rawAttrs: Record<string, string> } {
+  const rawAttrs: Record<string, string> = {};
+  const specs: Array<{ side: "top" | "right" | "bottom" | "left"; widthMm: number; style: WriterPageBorderPlaceholder["style"]; color: string }> = [];
+  let complex = false;
+  for (const side of BORDER_SIDES) {
+    const raw = attrOf(props, `border-${side}`);
+    if (raw === undefined) continue;
+    const trimmed = raw.trim();
+    if (trimmed.toLowerCase() === "none" || trimmed.toLowerCase() === "hidden") continue;
+    const tokens = trimmed.split(/\s+/);
+    if (tokens.length < 3) {
+      complex = true;
+      rawAttrs[`fo:border-${side}`] = raw;
+      continue;
+    }
+    const widthToken = tokens[0]!;
+    const styleToken = tokens[1]!.toLowerCase();
+    const colorToken = tokens[2]!;
+    const widthMm = odfLengthMm(widthToken, warnings, `fo:border-${side}`);
+    const style = styleToken === "solid" || styleToken === "single" ? "single" : styleToken === "double" ? "double" : styleToken === "dotted" ? "dotted" : styleToken === "dashed" ? "dashed" : undefined;
+    const color = odtColorHex(colorToken);
+    if (widthMm === undefined || style === undefined || color === undefined) {
+      complex = true;
+      rawAttrs[`fo:border-${side}`] = raw;
+      continue;
+    }
+    specs.push({ side, widthMm, style, color });
+  }
+  if (specs.length === 0) return { rawAttrs };
+  const first = specs[0]!;
+  const uniform = specs.every((s) => s.widthMm === first.widthMm && s.style === first.style && s.color === first.color);
+  if (!uniform || complex) {
+    for (const side of BORDER_SIDES) {
+      const raw = attrOf(props, `border-${side}`);
+      if (raw !== undefined) rawAttrs[`fo:border-${side}`] = raw;
+    }
+    addOdfWarning(warnings, PAGE_WARNING_CODES.decorRawOnly, "Complex/differing ODT page borders preserved as raw extras");
+    return { rawAttrs };
+  }
+  const border: WriterPageBorderPlaceholder = {
+    sides: specs.map((s) => s.side),
+    style: first.style,
+    widthMm: first.widthMm,
+    color: first.color
+  };
+  const paddingRaw = attrOf(props, "padding");
+  if (paddingRaw !== undefined) {
+    const paddingMm = odfLengthMm(paddingRaw, warnings, "fo:padding");
+    if (paddingMm !== undefined) border.paddingMm = paddingMm;
+  }
+  return { border, rawAttrs };
+}
+
+function parseOdtColumns(columnsNode: XmlNode, warnings: FormatWarning[]): WriterColumns {
+  const countRaw = attrOf(columnsNode, "column-count");
+  let count = 1;
+  if (countRaw !== undefined) {
+    const n = Number(countRaw);
+    if (Number.isFinite(n)) count = Math.trunc(n);
+    else addOdfWarning(warnings, PAGE_WARNING_CODES.clamped, "Invalid ODT fo:column-count; using 1");
+  }
+  let gapMm = COLUMN_GAP_DEFAULT_MM;
+  const gapRaw = attrOf(columnsNode, "column-gap");
+  if (gapRaw !== undefined) {
+    const parsedGap = odfLengthMm(gapRaw, warnings, "fo:column-gap");
+    if (parsedGap !== undefined) gapMm = parsedGap;
+  }
+  const sep = firstChild(columnsNode, "column-sep");
+  const separator = Boolean(sep);
+  if (sep) {
+    const sepStyle = attrOf(sep, "style");
+    const sepWidth = attrOf(sep, "width");
+    const sepColor = attrOf(sep, "color");
+    const sepHeight = attrOf(sep, "height");
+    const sepVAlign = attrOf(sep, "vertical-align");
+    const isDefault = (sepStyle ?? "solid") === "solid" && (sepWidth ?? "0.5pt") === "0.5pt" && (sepColor ?? "#000000").toLowerCase() === "#000000" && (sepHeight ?? "100%") === "100%" && (sepVAlign ?? "middle") === "middle";
+    if (!isDefault) {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, "ODT column separator styling details preserved as raw extras");
+    }
+  }
+  let equalWidth = true;
+  let relativeWidths: number[] | undefined;
+  const colNodes = childrenOf(columnsNode, "column");
+  if (colNodes.length > 0) {
+    const widths: number[] = [];
+    let sawRel = false;
+    for (const col of colNodes) {
+      const raw = attrOf(col, "rel-width");
+      if (raw === undefined) continue;
+      const n = Number(raw.replace("%", ""));
+      if (Number.isFinite(n) && n > 0) {
+        widths.push(n);
+        sawRel = true;
+      } else {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.clamped, "Invalid ODT column relative width; ignoring");
+      }
+    }
+    if (sawRel && widths.length === colNodes.length) {
+      equalWidth = false;
+      relativeWidths = widths;
+      if (countRaw === undefined) count = widths.length;
+    }
+  }
+  const out: WriterColumns = { count, equalWidth, gapMm, separator };
+  if (relativeWidths) out.relativeWidths = relativeWidths;
+  return out;
+}
+
+function parseOdtMasterPage(
+  master: XmlNode,
+  layoutNode: XmlNode | undefined,
+  pageStyles: Map<string, OdtPageStyleInfo>,
+  warnings: FormatWarning[]
+): OdtMasterInfo {
+  const masterName = attrOf(master, "name") ?? "Standard";
+  const rawXml: string[] = [];
+  const pageLayoutAttrs: Record<string, string> = {};
+  const masterPageAttrs: Record<string, string> = {};
+  const rawPage: Partial<WriterPageSetup> = {};
+
+  if (!layoutNode) {
+    addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `ODT master-page "${masterName}" references a missing page-layout; using A4 defaults`);
+  }
+
+  let widthMm = 210;
+  let heightMm = 297;
+  let orientationRaw: string | undefined;
+  let pageUsage: string | undefined;
+
+  const modeledMasterAttrs = new Set(["name", "page-layout-name"]);
+  for (const [key, value] of Object.entries(master.attrs)) {
+    if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+    const local = odfLocal(key);
+    if (modeledMasterAttrs.has(local)) continue;
+    masterPageAttrs[key] = value;
+    addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT master-page attribute "${key}" preserved as raw extras`, "styles.xml");
+  }
+
+  const headers = createEmptyHeaderFooterSet();
+  const footers = createEmptyHeaderFooterSet();
+  let sawLeft = false;
+  let sawFirst = false;
+  for (const child of master.children) {
+    const local = child.local;
+    if (local === "header" || local === "footer" || local === "header-left" || local === "footer-left" || local === "header-first" || local === "footer-first") {
+      const kind: "header" | "footer" = local.startsWith("header") ? "header" : "footer";
+      const variant: "default" | "first" | "even" = local.endsWith("-left") ? "even" : local.endsWith("-first") ? "first" : "default";
+      if (variant === "even") sawLeft = true;
+      if (variant === "first") sawFirst = true;
+      const slot = parseOdtHeaderFooterSlot(child, pageStyles, rawXml, warnings, "styles.xml");
+      if (kind === "header") headers[variant] = slot;
+      else footers[variant] = slot;
+    } else {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT master-page element <${child.name}> preserved as raw extras`, "styles.xml");
+      rawXml.push(odfSerializeNode(child));
+    }
+  }
+  rawPage.headers = headers;
+  rawPage.footers = footers;
+  rawPage.differentFirstPage = sawFirst;
+  rawPage.oddEven = sawLeft;
+
+  if (layoutNode) {
+    for (const [key, value] of Object.entries(layoutNode.attrs)) {
+      if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+      if (odfLocal(key) === "name") continue;
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT page-layout attribute "${key}" preserved as raw extras`, "styles.xml");
+      rawXml.push(`<style:page-layout ${key}="${xmlEscape(value, true)}"/>`);
+    }
+    const props = firstChild(layoutNode, "page-layout-properties");
+    if (props) {
+      let sawSideMargin = false;
+      const margins = { top: 20, right: 20, bottom: 20, left: 20 };
+      const readMarginSide = (side: keyof PageMargins): number | undefined => {
+        const v = attrOf(props, `margin-${side}`);
+        return v === undefined ? undefined : odfLengthMm(v, warnings, `fo:margin-${side}`);
+      };
+      const sideValues: Record<string, number | undefined> = {
+        top: readMarginSide("top"),
+        right: readMarginSide("right"),
+        bottom: readMarginSide("bottom"),
+        left: readMarginSide("left")
+      };
+      for (const side of BORDER_SIDES) {
+        const v = sideValues[side];
+        if (v !== undefined) {
+          sawSideMargin = true;
+          margins[side] = v;
+        }
+      }
+      if (!sawSideMargin) {
+        const shorthand = attrOf(props, "margin");
+        if (shorthand !== undefined) {
+          const v = odfLengthMm(shorthand, warnings, "fo:margin");
+          if (v !== undefined) {
+            margins.top = v;
+            margins.right = v;
+            margins.bottom = v;
+            margins.left = v;
+          }
+        }
+      }
+      rawPage.margins = margins;
+
+      const widthRaw = attrOf(props, "page-width");
+      const heightRaw = attrOf(props, "page-height");
+      if (widthRaw !== undefined) {
+        const v = odfLengthMm(widthRaw, warnings, "fo:page-width");
+        if (v !== undefined) widthMm = v;
+      }
+      if (heightRaw !== undefined) {
+        const v = odfLengthMm(heightRaw, warnings, "fo:page-height");
+        if (v !== undefined) heightMm = v;
+      }
+      orientationRaw = attrOf(props, "print-orientation");
+      let orientation: "portrait" | "landscape" | undefined;
+      if (widthMm !== heightMm) {
+        orientation = widthMm > heightMm ? "landscape" : "portrait";
+        if (orientationRaw !== undefined && orientationRaw !== orientation) {
+          addOdfWarning(warnings, PAGE_WARNING_CODES.clamped, "ODT print-orientation conflicts with page dimensions; dimensions take precedence");
+        }
+      } else if (orientationRaw === "portrait" || orientationRaw === "landscape") {
+        orientation = orientationRaw;
+      }
+      rawPage.widthMm = widthMm;
+      rawPage.heightMm = heightMm;
+      rawPage.orientation = orientation;
+
+      const matched = matchPaperPreset(widthMm, heightMm);
+      if (matched) rawPage.size = matched;
+      else {
+        rawPage.size = "custom";
+        addOdfWarning(warnings, PAGE_WARNING_CODES.presetInferred, "ODT page size does not match a known preset; using custom");
+      }
+
+      const gutterRaw = attrOf(props, "margin-gutter");
+      if (gutterRaw !== undefined) {
+        const gutter = odfLengthMm(gutterRaw, warnings, "loext:margin-gutter");
+        if (gutter !== undefined) {
+          rawPage.gutter = gutter;
+          rawPage.gutterPosition = "left";
+          if (gutter > 0) {
+            addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT gutter position cannot be represented; approximated as left gutter");
+          }
+        }
+      }
+
+      // Background / borders.
+      const bgRaw = attrOf(props, "background-color");
+      if (bgRaw !== undefined) {
+        const lower = bgRaw.trim().toLowerCase();
+        if (lower === "transparent" || lower === "none" || lower === "") {
+          rawPage.pageBackground = null;
+        } else {
+          const color = odtColorHex(bgRaw);
+          if (color) rawPage.pageBackground = { color };
+          else {
+            addOdfWarning(warnings, PAGE_WARNING_CODES.decorRawOnly, "Complex ODT page background preserved as raw extras");
+            pageLayoutAttrs["fo:background-color"] = bgRaw;
+          }
+        }
+      }
+      const borderParsed = parseOdtBorder(props, warnings);
+      if (borderParsed.border) rawPage.pageBorder = borderParsed.border;
+      for (const [key, value] of Object.entries(borderParsed.rawAttrs)) pageLayoutAttrs[key] = value;
+
+      // Page numbering.
+      const numFormatRaw = attrOf(props, "num-format");
+      let numberFormat: PageNumberFormat = "decimal";
+      if (numFormatRaw !== undefined) {
+        const mapped = ODT_NUM_FORMAT_IN[numFormatRaw.trim()];
+        if (mapped) numberFormat = mapped;
+        else addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unknown ODT page number format "${numFormatRaw.slice(0, 40)}" degraded to decimal`);
+      }
+      let numberStart: number | undefined;
+      const startRaw = attrOf(props, "first-page-number");
+      if (startRaw !== undefined && startRaw.trim() !== "") {
+        const n = Number(startRaw);
+        if (Number.isFinite(n)) numberStart = n;
+        else addOdfWarning(warnings, PAGE_WARNING_CODES.clamped, "Invalid ODT style:first-page-number; ignored");
+      }
+      if (numFormatRaw !== undefined || numberStart !== undefined) {
+        rawPage.pageNumbering = { format: numberFormat, ...(numberStart !== undefined ? { start: numberStart } : {}) };
+      }
+
+      // Columns.
+      const columnsNode = firstChild(props, "columns");
+      if (columnsNode) {
+        rawPage.columns = parseOdtColumns(columnsNode, warnings);
+        const sep = firstChild(columnsNode, "column-sep");
+        if (sep) {
+          const sepStyle = attrOf(sep, "style") ?? "solid";
+          const sepWidth = attrOf(sep, "width") ?? "0.5pt";
+          const sepColor = attrOf(sep, "color") ?? "#000000";
+          const sepHeight = attrOf(sep, "height") ?? "100%";
+          const sepVAlign = attrOf(sep, "vertical-align") ?? "middle";
+          const isDefault = sepStyle === "solid" && sepWidth === "0.5pt" && sepColor.toLowerCase() === "#000000" && sepHeight === "100%" && sepVAlign === "middle";
+          if (!isDefault) rawXml.push(odfSerializeNode(sep));
+        }
+      }
+
+      // Attributes on page-layout-properties.
+      for (const [key, value] of Object.entries(props.attrs)) {
+        if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+        const local = odfLocal(key);
+        const prefix = key.includes(":") ? key.slice(0, key.indexOf(":")) : "";
+        if (!["fo", "style", "loext", "svg", "draw", "table", "number"].includes(prefix)) {
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsafe ODT page-layout attribute "${key}" dropped`, "styles.xml");
+          continue;
+        }
+        if (ODT_MODELED_PLP_ATTRS.has(local)) {
+          if (local === "page-usage") pageUsage = value;
+          continue;
+        }
+        const isDecor = local.startsWith("border-line-width") || local === "shadow" || local.includes("background-image");
+        if (local.startsWith("layout-grid-") || local === "dynamic-spacing") {
+          pageLayoutAttrs[key] = value;
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT page-layout feature "${key}" preserved as raw extras`, "styles.xml");
+        } else if (isDecor) {
+          pageLayoutAttrs[key] = value;
+          addOdfWarning(warnings, PAGE_WARNING_CODES.decorRawOnly, `Unsupported ODT page decoration "${key}" preserved as raw extras`, "styles.xml");
+        } else {
+          pageLayoutAttrs[key] = value;
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT page-layout attribute "${key}" preserved as raw extras`, "styles.xml");
+        }
+      }
+      for (const child of props.children) {
+        if (child.local === "columns") continue;
+        rawXml.push(odfSerializeNode(child));
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT page-layout element <${child.name}> preserved as raw extras`, "styles.xml");
+      }
+    }
+    // Header/footer distance styles.
+    const headerStyle = firstChild(layoutNode, "header-style");
+    if (headerStyle) {
+      const hfp = firstDescendant(headerStyle, "header-footer-properties");
+      if (hfp) {
+        const mb = attrOf(hfp, "margin-bottom");
+        if (mb !== undefined) {
+          const mbMm = odfLengthMm(mb, warnings, "fo:margin-bottom");
+          if (mbMm !== undefined) rawPage.headerDistance = Math.max(0, (rawPage.margins?.top ?? 20) - mbMm);
+        }
+        for (const child of hfp.children) {
+          rawXml.push(odfSerializeNode(child));
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT header-footer property <${child.name}> preserved as raw extras`, "styles.xml");
+        }
+        for (const [key, value] of Object.entries(hfp.attrs)) {
+          if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+          if (odfLocal(key) === "margin-bottom") continue;
+          rawXml.push(`<style:header-footer-properties ${key}="${xmlEscape(value, true)}"/>`);
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT header-footer property "${key}" preserved as raw extras`, "styles.xml");
+        }
+      }
+      for (const child of headerStyle.children) {
+        if (child.local !== "header-footer-properties") {
+          rawXml.push(odfSerializeNode(child));
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT header-style element <${child.name}> preserved as raw extras`, "styles.xml");
+        }
+      }
+    }
+    const footerStyle = firstChild(layoutNode, "footer-style");
+    if (footerStyle) {
+      const hfp = firstDescendant(footerStyle, "header-footer-properties");
+      if (hfp) {
+        const mt = attrOf(hfp, "margin-top");
+        if (mt !== undefined) {
+          const mtMm = odfLengthMm(mt, warnings, "fo:margin-top");
+          if (mtMm !== undefined) rawPage.footerDistance = Math.max(0, (rawPage.margins?.bottom ?? 20) - mtMm);
+        }
+        for (const child of hfp.children) {
+          rawXml.push(odfSerializeNode(child));
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT footer property <${child.name}> preserved as raw extras`, "styles.xml");
+        }
+        for (const [key, value] of Object.entries(hfp.attrs)) {
+          if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+          if (odfLocal(key) === "margin-top") continue;
+          rawXml.push(`<style:header-footer-properties ${key}="${xmlEscape(value, true)}"/>`);
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT footer property "${key}" preserved as raw extras`, "styles.xml");
+        }
+      }
+      for (const child of footerStyle.children) {
+        if (child.local !== "header-footer-properties") {
+          rawXml.push(odfSerializeNode(child));
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT footer-style element <${child.name}> preserved as raw extras`, "styles.xml");
+        }
+      }
+    }
+    for (const child of layoutNode.children) {
+      if (child.local === "page-layout-properties" || child.local === "header-style" || child.local === "footer-style") continue;
+      rawXml.push(odfSerializeNode(child));
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT page-layout element <${child.name}> preserved as raw extras`, "styles.xml");
+    }
+  }
+
+  const extrasOdt: NonNullable<WriterPageExtras["odt"]> = {};
+  if (Object.keys(pageLayoutAttrs).length > 0) extrasOdt.pageLayoutAttrs = pageLayoutAttrs;
+  if (Object.keys(masterPageAttrs).length > 0) extrasOdt.masterPageAttrs = masterPageAttrs;
+  if (rawXml.length > 0) extrasOdt.rawXml = rawXml;
+  if (Object.keys(extrasOdt).length > 0) {
+    rawPage.extras = { sourceFormat: "odt", odt: extrasOdt };
+  }
+  const page = resolvePageSetup(rawPage, warnings);
+  return { name: masterName, page, ...(pageUsage ? { pageUsage } : {}) };
+}
+
+interface OdtPagesResult {
+  masters: Map<string, OdtMasterInfo>;
+  masterOrder: string[];
+  defaultMasterName?: string;
+  pageStyles: Map<string, OdtPageStyleInfo>;
+}
+
+function parseOdtPages(stylesRoot: XmlNode | undefined, contentRoot: XmlNode, warnings: FormatWarning[]): OdtPagesResult {
+  const pageStyles = parseOdtPageStyles([stylesRoot, contentRoot]);
+  const layouts = new Map<string, XmlNode>();
+  for (const root of [stylesRoot, contentRoot]) {
+    if (!root) continue;
+    for (const layout of descendants(root, "page-layout")) {
+      const name = attrOf(layout, "name");
+      if (name && !layouts.has(name)) layouts.set(name, layout);
+    }
+  }
+  const masterNodes: XmlNode[] = [];
+  for (const root of [stylesRoot, contentRoot]) {
+    if (!root) continue;
+    for (const masterStyles of descendants(root, "master-styles")) {
+      for (const child of masterStyles.children) {
+        if (child.local === "master-page") masterNodes.push(child);
+      }
+    }
+  }
+  const masters = new Map<string, OdtMasterInfo>();
+  const masterOrder: string[] = [];
+  for (const master of masterNodes) {
+    const name = attrOf(master, "name") ?? `Master${masterOrder.length + 1}`;
+    if (masters.has(name)) continue;
+    const layoutName = attrOf(master, "page-layout-name");
+    const layoutNode = layoutName ? layouts.get(layoutName) : [...layouts.values()][0];
+    const info = parseOdtMasterPage(master, layoutNode, pageStyles, warnings);
+    masters.set(name, info);
+    masterOrder.push(name);
+  }
+  const defaultMasterName = masters.has("Standard") ? "Standard" : masterOrder[0];
+  return { masters, masterOrder, defaultMasterName, pageStyles };
 }
 
 function parseOdtBlockFormat(styleName: string | undefined, styles: Map<string, OdtStyleInfo>): Partial<WriterBlock> {
@@ -329,11 +1325,22 @@ function parseOdtBlockFormat(styleName: string | undefined, styles: Map<string, 
   return { ...(styles.get(styleName)?.block ?? {}) };
 }
 
-function parseOdtContent(contentRoot: XmlNode, styles: Map<string, OdtStyleInfo>): { blocks: WriterBlock[]; page?: WriterPageSetup } {
+function parseOdtContent(
+  contentRoot: XmlNode,
+  styles: Map<string, OdtStyleInfo>,
+  pages: OdtPagesResult,
+  warnings: FormatWarning[]
+): { blocks: WriterBlock[]; sectionPages: ResolvedPageSetup[]; sectionStarts: WriterSectionStartType[] } {
   const body = firstDescendant(contentRoot, "body");
   const textRoot = firstChild(body, "text");
   if (!textRoot) throw new TfoError("E_IMPORT_FAILED", "ODT content has no office:text body");
   const blocks: WriterBlock[] = [];
+  const sectionPages: ResolvedPageSetup[] = [];
+  const sectionStarts: WriterSectionStartType[] = [];
+  let currentMasterName: string | undefined = pages.defaultMasterName;
+  const initialMasterInfo = currentMasterName ? pages.masters.get(currentMasterName) : undefined;
+  if (initialMasterInfo) sectionPages.push(initialMasterInfo.page);
+
   const elementText = (node: XmlNode): string => {
     let out = "";
     for (const part of node.content) {
@@ -366,58 +1373,126 @@ function parseOdtContent(contentRoot: XmlNode, styles: Map<string, OdtStyleInfo>
       }
     }
   };
-  for (const child of textRoot.children) {
-    if (child.local === "h" || child.local === "p") {
-      const styleName = attrOf(child, "style-name");
-      if (child.local === "h") {
-        const level = Math.max(1, Math.min(6, Number(attrOf(child, "outline-level") ?? 1) || 1));
-        blocks.push({ id: newId("b"), type: "heading", level, text: elementText(child), ...parseOdtBlockFormat(styleName, styles) });
-      } else {
-        blocks.push({ id: newId("b"), type: "paragraph", text: elementText(child), ...parseOdtBlockFormat(styleName, styles) });
-      }
-    } else if (child.local === "list") {
-      walkList(child);
-    } else if (child.local === "table") {
-      const rows: string[][] = [];
-      const processRow = (rowNode: XmlNode) => {
-        const repeatRows = Math.max(1, Math.min(200, Number(attrOf(rowNode, "number-rows-repeated") ?? 1) || 1));
-        const cells: string[] = [];
-        for (const cell of rowNode.children) {
-          if (cell.local !== "table-cell" && cell.local !== "covered-table-cell") continue;
-          const repeat = Math.max(1, Math.min(100, Number(attrOf(cell, "number-columns-repeated") ?? 1) || 1));
-          const paragraphs = childrenOf(cell, "p").map((p) => elementText(p));
-          const value = paragraphs.join("\n");
-          for (let k = 0; k < repeat; k++) cells.push(cell.local === "covered-table-cell" ? "" : value);
-          if (cells.length > 200) break;
-        }
-        if (cells.length > 0) {
-          for (let k = 0; k < repeatRows && rows.length < 200; k++) rows.push([...cells]);
-        }
-      };
-      for (const rowChild of child.children) {
-        if (rowChild.local === "table-row") processRow(rowChild);
-        else if (rowChild.local === "table-header-rows") {
-          for (const row of childrenOf(rowChild, "table-row")) processRow(row);
-        }
-      }
-      const width = Math.max(1, ...rows.map((row) => row.length));
-      for (const row of rows) while (row.length < width) row.push("");
-      blocks.push({ id: newId("b"), type: "table", text: "", rows, headerRow: true });
+
+  const switchSection = (masterName: string, breakBefore: string | undefined, sourceStyle: string): boolean => {
+    if (masterName === currentMasterName) return false;
+    const info = pages.masters.get(masterName);
+    if (!info) {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `ODT style "${sourceStyle}" references unknown master-page "${masterName}"`);
+      return false;
     }
-  }
-  return { blocks };
+    let startType: WriterSectionStartType;
+    const br = (breakBefore ?? "").toLowerCase();
+    if (br === "column") startType = "nextColumn";
+    else if (br === "auto" || br === "") {
+      startType = br === "auto" ? "continuous" : "nextPage";
+      if (br === "") addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT section start type missing; approximated as nextPage");
+    } else if (br === "page" || br === "always" || br === "left" || br === "right") {
+      if (info.pageUsage === "left") {
+        startType = "evenPage";
+        addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT page-usage left approximated as evenPage section start");
+      } else if (info.pageUsage === "right") {
+        startType = "oddPage";
+        addOdfWarning(warnings, PAGE_WARNING_CODES.sectionApproximated, "ODT page-usage right approximated as oddPage section start");
+      } else if (br === "left") startType = "evenPage";
+      else if (br === "right") startType = "oddPage";
+      else startType = "nextPage";
+    } else {
+      addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `Unsupported ODT break-before "${br}" degraded to nextPage`);
+      startType = "nextPage";
+    }
+    currentMasterName = masterName;
+    const newIndex = sectionPages.length;
+    sectionPages.push(info.page);
+    sectionStarts.push(startType);
+    blocks.push({ id: newId("b"), type: "sectionBreak", text: "", sectionId: `sec-${newIndex}` });
+    return true;
+  };
+
+  const processParagraph = (child: XmlNode, heading: boolean): void => {
+    const styleName = attrOf(child, "style-name");
+    const pageStyle = odtResolvePageStyle(styleName, pages.pageStyles);
+    const breakBefore = pageStyle.breakBefore;
+    const text = elementText(child);
+    let switched = false;
+    if (pageStyle.masterPageName && pageStyle.masterPageName !== currentMasterName) {
+      switched = switchSection(pageStyle.masterPageName, breakBefore, styleName ?? "");
+    }
+    const br = (breakBefore ?? "").toLowerCase();
+    if (br && br !== "auto") {
+      if (switched) {
+        // Section start handled by the sectionBreak block.
+      } else if (br === "page" || br === "always") {
+        blocks.push({ id: newId("b"), type: "pageBreak", text: "" });
+      } else if (br === "column" || br === "left" || br === "right" || br === "even" || br === "odd") {
+        addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `ODT break-before "${br}" approximated as normal text flow`);
+      }
+    }
+    if (switched && text.length === 0) return;
+    if (heading) {
+      const level = Math.max(1, Math.min(6, Number(attrOf(child, "outline-level") ?? 1) || 1));
+      blocks.push({ id: newId("b"), type: "heading", level, text, ...parseOdtBlockFormat(styleName, styles) });
+    } else {
+      blocks.push({ id: newId("b"), type: "paragraph", text, ...parseOdtBlockFormat(styleName, styles) });
+    }
+  };
+
+  const processNodes = (nodes: XmlNode[]): void => {
+    for (const child of nodes) {
+      if (child.local === "h" || child.local === "p") {
+        processParagraph(child, child.local === "h");
+      } else if (child.local === "list") {
+        walkList(child);
+      } else if (child.local === "table") {
+        const rows: string[][] = [];
+        const processRow = (rowNode: XmlNode) => {
+          const repeatRows = Math.max(1, Math.min(200, Number(attrOf(rowNode, "number-rows-repeated") ?? 1) || 1));
+          const cells: string[] = [];
+          for (const cell of rowNode.children) {
+            if (cell.local !== "table-cell" && cell.local !== "covered-table-cell") continue;
+            const repeat = Math.max(1, Math.min(100, Number(attrOf(cell, "number-columns-repeated") ?? 1) || 1));
+            const paragraphs = childrenOf(cell, "p").map((p) => elementText(p));
+            const value = paragraphs.join("\n");
+            for (let k = 0; k < repeat; k++) cells.push(cell.local === "covered-table-cell" ? "" : value);
+            if (cells.length > 200) break;
+          }
+          if (cells.length > 0) {
+            for (let k = 0; k < repeatRows && rows.length < 200; k++) rows.push([...cells]);
+          }
+        };
+        for (const rowChild of child.children) {
+          if (rowChild.local === "table-row") processRow(rowChild);
+          else if (rowChild.local === "table-header-rows") {
+            for (const row of childrenOf(rowChild, "table-row")) processRow(row);
+          }
+        }
+        const width = Math.max(1, ...rows.map((row) => row.length));
+        for (const row of rows) while (row.length < width) row.push("");
+        blocks.push({ id: newId("b"), type: "table", text: "", rows, headerRow: true });
+      } else if (child.local === "section") {
+        const extraAttrs = Object.keys(child.attrs).filter((key) => key !== "xmlns" && !key.startsWith("xmlns:") && odfLocal(key) !== "name");
+        if (extraAttrs.length > 0) {
+          addOdfWarning(warnings, PAGE_WARNING_CODES.unsupported, `ODT text:section attributes (${extraAttrs.join(", ")}) are not modeled; section content flattened`);
+        }
+        processNodes(child.children);
+      }
+    }
+  };
+  processNodes(textRoot.children);
+  return { blocks, sectionPages, sectionStarts };
 }
 
-export async function importOdt(entries: Map<string, ZipEntry>, titleFallback: string): Promise<DocData> {
+export async function importOdt(entries: Map<string, ZipEntry>, titleFallback: string, warnings?: FormatWarning[]): Promise<DocData> {
   const contentXml = zipText(entries, "content.xml");
   if (!contentXml) throw new TfoError("E_IMPORT_FAILED", "ODT package is missing content.xml");
   const contentRoot = parseXml(contentXml);
   const stylesXml = zipText(entries, "styles.xml");
   const stylesRoot = stylesXml ? parseXml(stylesXml) : undefined;
+  const warningList: FormatWarning[] = warnings ?? [];
   const styles = parseOdtStyles(contentRoot, stylesRoot);
-  const parsed = parseOdtContent(contentRoot, styles);
+  const pages = parseOdtPages(stylesRoot, contentRoot, warningList);
+  const parsed = parseOdtContent(contentRoot, styles, pages, warningList);
   const blocks: WriterBlock[] = parsed.blocks.length > 0 ? parsed.blocks : [{ id: newId("b"), type: "paragraph", text: "" }];
-  const page = parseOdtPage(stylesRoot);
   let title = titleFallback;
   const meta = zipText(entries, "meta.xml");
   if (meta) {
@@ -428,7 +1503,22 @@ export async function importOdt(entries: Map<string, ZipEntry>, titleFallback: s
       /* ignore */
     }
   }
-  return { kind: "writer", title, writer: { blocks, ...(page ? { page } : {}) } };
+  const writerData: NonNullable<DocData["writer"]> = {
+    blocks,
+    page: parsed.sectionPages[0] ?? resolvePageSetup({}, warningList)
+  };
+  if (parsed.sectionPages.length > 1) {
+    const sections: Array<{ id: string; startType: WriterSectionStartType; page: ResolvedPageSetup }> = [];
+    for (let i = 1; i < parsed.sectionPages.length; i++) {
+      sections.push({
+        id: `sec-${i}`,
+        startType: parsed.sectionStarts[i - 1] ?? "nextPage",
+        page: parsed.sectionPages[i]!
+      });
+    }
+    writerData.sections = sections;
+  }
+  return { kind: "writer", title, writer: writerData };
 }
 
 /* ========================================================================== */
@@ -856,19 +1946,19 @@ export async function importOdp(entries: Map<string, ZipEntry>, titleFallback: s
   return { kind: "impress", title, impress: { slides } };
 }
 
-export async function importOdfPackage(entries: Map<string, ZipEntry>, fileName: string): Promise<DocData> {
+export async function importOdfPackage(entries: Map<string, ZipEntry>, fileName: string, warnings?: FormatWarning[]): Promise<DocData> {
   const lower = fileName.toLowerCase();
   const mimetype = zipText(entries, "mimetype")?.trim();
   const contentXml = zipText(entries, "content.xml");
   const titleFallback = fileName.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "") || "Untitled";
   if (!contentXml) throw new TfoError("E_IMPORT_FAILED", "OpenDocument package is missing content.xml");
-  if (mimetype === MIME.odt || lower.endsWith(".odt")) return importOdt(entries, titleFallback);
+  if (mimetype === MIME.odt || lower.endsWith(".odt")) return importOdt(entries, titleFallback, warnings);
   if (mimetype === MIME.ods || lower.endsWith(".ods")) return importOds(entries, titleFallback);
   if (mimetype === MIME.odp || lower.endsWith(".odp")) return importOdp(entries, titleFallback);
   try {
     const root = parseXml(contentXml);
     const body = firstDescendant(root, "body");
-    if (firstChild(body, "text")) return importOdt(entries, titleFallback);
+    if (firstChild(body, "text")) return importOdt(entries, titleFallback, warnings);
     if (firstChild(body, "spreadsheet")) return importOds(entries, titleFallback);
     if (firstChild(body, "presentation")) return importOdp(entries, titleFallback);
   } catch {

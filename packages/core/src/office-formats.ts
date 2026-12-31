@@ -4,13 +4,25 @@
  * Clean-room, dependency-free and usable from browser, server and Host engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import type { CalcSheet, DocData, DocKind, WriterBlock, WriterPageSetup } from "./types.ts";
+import type {
+  CalcSheet,
+  DocData,
+  DocKind,
+  PageMargins,
+  WriterBlock,
+  WriterColumns,
+  WriterPageSetup
+} from "./types.ts";
 import { TfoError } from "./types.ts";
 import { newId } from "./document.ts";
 import { exportDocx, exportPptx, exportXlsx, importOoxmlPackage } from "./ooxml.ts";
+import type { FormatWarning } from "./ooxml.ts";
 import { exportOdp, exportOds, exportOdt, importOdfPackage } from "./odf.ts";
 import { readZip, zipText } from "./zip.ts";
 import { decodeXmlEntities, xmlEscape } from "./xml.ts";
+import { COLUMN_GAP_DEFAULT_MM, PAGE_WARNING_CODES, resolvePageSetup } from "./page-setup.ts";
+
+export type { FormatWarning };
 
 export type OfficeFormat = "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp";
 export type TextImportFormat = "txt" | "md" | "csv" | "html";
@@ -144,7 +156,7 @@ function safeBaseName(title: string): string {
 }
 
 /** Serialize a document into an OOXML or ODF package. */
-export function exportOfficeDocument(doc: DocData, format: OfficeFormat): Uint8Array {
+export function exportOfficeDocument(doc: DocData, format: OfficeFormat, warnings?: FormatWarning[]): Uint8Array {
   const info = OFFICE_FORMAT_INFO[format];
   if (!info) throw new TfoError("E_INVALID_PAYLOAD", `Unsupported office format: ${format}`);
   if (info.kind !== doc.kind) {
@@ -152,13 +164,13 @@ export function exportOfficeDocument(doc: DocData, format: OfficeFormat): Uint8A
   }
   switch (format) {
     case "docx":
-      return exportDocx(doc);
+      return exportDocx(doc, warnings);
     case "xlsx":
       return exportXlsx(doc);
     case "pptx":
       return exportPptx(doc);
     case "odt":
-      return exportOdt(doc);
+      return exportOdt(doc, warnings);
     case "ods":
       return exportOds(doc);
     case "odp":
@@ -174,14 +186,37 @@ export interface StandardExportFile {
   bytes: Uint8Array;
 }
 
+export interface StandardExportFileReport extends StandardExportFile {
+  warnings: FormatWarning[];
+}
+
+export interface StandardExportDocumentReport {
+  bytes: Uint8Array;
+  warnings: FormatWarning[];
+}
+
+/** Report form of the office document serializer (exposes page-format warnings). */
+export function exportOfficeDocumentReport(doc: DocData, format: OfficeFormat): StandardExportDocumentReport {
+  const warnings: FormatWarning[] = [];
+  const bytes = exportOfficeDocument(doc, format, warnings);
+  return { bytes, warnings };
+}
+
 /** Serialize a document into a downloadable binary descriptor. */
-export function exportOfficeFile(doc: DocData, format: OfficeFormat): StandardExportFile {
+export function exportOfficeFile(doc: DocData, format: OfficeFormat, warnings?: FormatWarning[]): StandardExportFile {
   const info = OFFICE_FORMAT_INFO[format];
   return {
     filename: `${safeBaseName(doc.title)}${info.extension}`,
     mime: info.mime,
-    bytes: exportOfficeDocument(doc, format)
+    bytes: exportOfficeDocument(doc, format, warnings)
   };
+}
+
+/** Report form of exportOfficeFile with structured page-format warnings. */
+export function exportOfficeFileReport(doc: DocData, format: OfficeFormat): StandardExportFileReport {
+  const warnings: FormatWarning[] = [];
+  const file = exportOfficeFile(doc, format, warnings);
+  return { ...file, warnings };
 }
 
 /* ========================================================================== */
@@ -288,10 +323,11 @@ function splitMarkdownRow(line: string): string[] {
   return cells;
 }
 
-function importMarkdown(text: string, fallbackTitle: string): DocData {
+function importMarkdown(text: string, fallbackTitle: string, warnings: FormatWarning[] = []): DocData {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: WriterBlock[] = [];
-  const page: WriterPageSetup = { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" };
+  let headerText = "";
+  let footerText = "";
   let title = fallbackTitle;
   let titleSeen = false;
   let i = 0;
@@ -305,17 +341,20 @@ function importMarkdown(text: string, fallbackTitle: string): DocData {
     }
     const commentHeader = /^<!--\s*header:\s*([\s\S]*?)\s*-->$/.exec(trimmed);
     if (commentHeader) {
-      page.header = commentHeader[1]!;
+      headerText = commentHeader[1]!.trim();
       i++;
       continue;
     }
     const commentFooter = /^<!--\s*footer:\s*([\s\S]*?)\s*-->$/.exec(trimmed);
     if (commentFooter) {
-      page.footer = commentFooter[1]!;
+      footerText = commentFooter[1]!.trim();
       i++;
       continue;
     }
     if (/^<!--[\s\S]*-->$/.test(trimmed)) {
+      if (/(tfo|page|margin|size|column|section)/i.test(trimmed)) {
+        warnings.push({ code: PAGE_WARNING_CODES.unsupported, message: "Markdown comment page-format extension is ignored; page settings degraded to defaults" });
+      }
       i++;
       continue;
     }
@@ -363,6 +402,10 @@ function importMarkdown(text: string, fallbackTitle: string): DocData {
     i++;
   }
   if (blocks.length === 0) blocks.push({ id: newId("b"), type: "paragraph", text: "" });
+  const page = resolvePageSetup(
+    { size: "a4", orientation: "portrait", margin: 20, header: headerText, footer: footerText },
+    warnings
+  );
   return { kind: "writer", title, writer: { blocks, page } };
 }
 
@@ -445,20 +488,271 @@ function stripOuterHtml(html: string): string {
   return out;
 }
 
-function importHtml(html: string, fallbackTitle: string): DocData {
+function htmlTagAttrs(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(tag))) {
+    attrs[m[1]!.toLowerCase()] = decodeXmlEntities(m[2] ?? m[3] ?? m[4] ?? "");
+  }
+  return attrs;
+}
+
+function htmlLengthMm(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const m = /^(-?(?:\d+(?:\.\d*)?|\.\d+))\s*([A-Za-z%]*)$/.exec(trimmed);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return undefined;
+  const unit = (m[2] ?? "").toLowerCase();
+  switch (unit) {
+    case "":
+    case "mm":
+      return n;
+    case "cm":
+      return n * 10;
+    case "in":
+      return n * 25.4;
+    case "pt":
+      return (n * 25.4) / 72;
+    case "pc":
+      return (n * 25.4) / 6;
+    case "px":
+      return (n * 25.4) / 96;
+    default:
+      return undefined;
+  }
+}
+
+function parseHtmlColumns(raw: string, warnings: FormatWarning[]): WriterColumns | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const finish = (out: Partial<WriterColumns>): WriterColumns => ({
+    count: out.count ?? 1,
+    equalWidth: out.equalWidth ?? true,
+    gapMm: out.gapMm ?? COLUMN_GAP_DEFAULT_MM,
+    separator: out.separator ?? false,
+    ...(out.relativeWidths ? { relativeWidths: out.relativeWidths } : {})
+  });
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed !== "object" || parsed === null) throw new Error("not object");
+      const out: Partial<WriterColumns> = {};
+      if (typeof parsed.count === "number" && Number.isFinite(parsed.count)) out.count = parsed.count;
+      if (typeof parsed.gapMm === "number" && Number.isFinite(parsed.gapMm)) out.gapMm = parsed.gapMm;
+      if (typeof parsed.separator === "boolean") out.separator = parsed.separator;
+      if (typeof parsed.equalWidth === "boolean") out.equalWidth = parsed.equalWidth;
+      if (Array.isArray(parsed.relativeWidths)) {
+        const widths = parsed.relativeWidths.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+        if (widths.length > 0) {
+          out.equalWidth = false;
+          out.relativeWidths = widths;
+        }
+      }
+      if (out.count !== undefined || out.gapMm !== undefined || out.separator !== undefined || out.relativeWidths) return finish(out);
+    } catch {
+      warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-columns JSON; using default single column" });
+      return undefined;
+    }
+  }
+  const parts = trimmed.split(/[;,]/).map((part) => part.trim());
+  const first = parts[0] ?? "";
+  const count = Number(first);
+  if (!Number.isFinite(count)) {
+    warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-columns attribute; using default single column" });
+    return undefined;
+  }
+  const out: Partial<WriterColumns> = { count: Math.trunc(count) };
+  let gapSeen = false;
+  let sepSeen = false;
+  let weightsPart: string | undefined;
+  for (let idx = 1; idx < parts.length; idx++) {
+    const part = parts[idx]!;
+    const kv = /^([A-Za-z-]+)=(.*)$/.exec(part);
+    if (kv) {
+      const key = kv[1]!.toLowerCase();
+      const value = kv[2]!.trim();
+      if (key === "gap" || key === "gapmm") {
+        const gap = htmlLengthMm(value);
+        if (gap !== undefined) {
+          out.gapMm = gap;
+          gapSeen = true;
+        } else warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-columns gap; using default gap" });
+      } else if (key === "sep" || key === "separator") {
+        out.separator = value === "1" || value.toLowerCase() === "true";
+        sepSeen = true;
+      } else if (key === "widths" || key === "weights") {
+        weightsPart = value;
+      }
+      continue;
+    }
+    if (!gapSeen && htmlLengthMm(part) !== undefined) {
+      out.gapMm = htmlLengthMm(part);
+      gapSeen = true;
+      continue;
+    }
+    if (!sepSeen && (part === "0" || part === "1" || part.toLowerCase() === "true" || part.toLowerCase() === "false")) {
+      out.separator = part === "1" || part.toLowerCase() === "true";
+      sepSeen = true;
+      continue;
+    }
+    if (weightsPart === undefined && /^[\d.]+(?::[\d.]+)+$/.test(part)) {
+      weightsPart = part;
+    }
+  }
+  if (weightsPart) {
+    const widths = weightsPart.split(":").map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (widths.length > 1) {
+      out.equalWidth = false;
+      out.relativeWidths = widths;
+    }
+  }
+  return finish(out);
+}
+
+function importHtml(html: string, fallbackTitle: string, warnings: FormatWarning[] = []): DocData {
   const body = stripOuterHtml(html);
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   const title = titleMatch ? htmlToText(titleMatch[1]!).trim() || fallbackTitle : fallbackTitle;
   const blocks: WriterBlock[] = [];
-  let page: WriterPageSetup | undefined;
-  const header = /<header\b[^>]*>([\s\S]*?)<\/header>/i.exec(body);
-  const footer = /<footer\b[^>]*>([\s\S]*?)<\/footer>/i.exec(body);
-  if (header) page = { ...(page ?? { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" }), header: htmlToText(header[1]!).trim() };
-  if (footer) page = { ...(page ?? { size: "a4", orientation: "portrait", margin: 20, header: "", footer: "" }), footer: htmlToText(footer[1]!).trim() };
-  const blockRe = /<(h[1-6]|p|li|table)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+
+  if (/data-tfo-field\s*=/i.test(html)) {
+    warnings.push({ code: PAGE_WARNING_CODES.unsupported, message: "HTML field spans are degraded to literal text on import" });
+  }
+  if (/data-tfo-break-before\s*=/i.test(body)) {
+    warnings.push({ code: PAGE_WARNING_CODES.unsupported, message: "HTML section break metadata is ignored on import; single section used" });
+  }
+  if (/data-tfo-variant\s*=/i.test(body)) {
+    warnings.push({ code: PAGE_WARNING_CODES.unsupported, message: "HTML header/footer variant metadata is degraded to default slots on import" });
+  }
+
+  const rawPage: Partial<WriterPageSetup> = {};
+
+  let pageTag: string | undefined;
+  const divRe = /<div\b[^>]*>/gi;
+  let divMatch: RegExpExecArray | null;
+  while ((divMatch = divRe.exec(body))) {
+    const attrs = htmlTagAttrs(divMatch[0]);
+    const cls = (attrs.class ?? "").split(/\s+/);
+    if (cls.includes("page")) {
+      pageTag = divMatch[0];
+      break;
+    }
+  }
+  if (pageTag) {
+    const attrs = htmlTagAttrs(pageTag);
+    const widthRaw = attrs["data-width-mm"];
+    const heightRaw = attrs["data-height-mm"];
+    const widthMm = widthRaw !== undefined ? htmlLengthMm(widthRaw) : undefined;
+    const heightMm = heightRaw !== undefined ? htmlLengthMm(heightRaw) : undefined;
+    if (widthRaw !== undefined && widthMm === undefined) {
+      warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-width-mm; using default paper size" });
+    }
+    if (heightRaw !== undefined && heightMm === undefined) {
+      warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-height-mm; using default paper size" });
+    }
+    if (widthMm !== undefined) rawPage.widthMm = widthMm;
+    if (heightMm !== undefined) rawPage.heightMm = heightMm;
+    const sizeRaw = attrs["data-size"];
+    if (sizeRaw !== undefined) {
+      const sizeLower = sizeRaw.trim().toLowerCase();
+      if (["a3", "a4", "a5", "b5", "16k", "32k", "letter", "custom"].includes(sizeLower)) {
+        rawPage.size = sizeLower as WriterPageSetup["size"];
+      } else {
+        warnings.push({ code: PAGE_WARNING_CODES.presetInferred, message: `Unknown HTML data-size "${sizeRaw.slice(0, 40)}"; using custom/default dimensions` });
+      }
+    }
+    const orientationRaw = attrs["data-orientation"];
+    if (orientationRaw !== undefined) {
+      const orient = orientationRaw.trim().toLowerCase();
+      if (orient === "portrait" || orient === "landscape") rawPage.orientation = orient;
+      else warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-orientation; deriving from page dimensions" });
+    }
+    const marginsRaw = attrs["data-margins"];
+    if (marginsRaw !== undefined) {
+      const tokens = marginsRaw.split(/[,\s]+/).map((v) => v.trim()).filter(Boolean);
+      if (tokens.length === 1 || tokens.length === 4) {
+        const values = tokens.map(htmlLengthMm);
+        if (values.every((v) => v !== undefined)) {
+          const nums = values as number[];
+          const top = nums[0]!;
+          const right = nums.length === 1 ? top : nums[1]!;
+          const bottom = nums.length === 1 ? top : nums[2]!;
+          const left = nums.length === 1 ? top : nums[3]!;
+          rawPage.margins = { top, right, bottom, left };
+        } else {
+          warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-margins; using style padding/default margins" });
+        }
+      } else {
+        warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML data-margins; using style padding/default margins" });
+      }
+    }
+    const styleRaw = attrs.style;
+    if (styleRaw) {
+      const decls = styleRaw.split(";");
+      const cssMargins: Partial<PageMargins> = {};
+      for (const decl of decls) {
+        const idx = decl.indexOf(":");
+        if (idx < 0) continue;
+        const prop = decl.slice(0, idx).trim().toLowerCase();
+        const value = decl.slice(idx + 1).trim();
+        if (prop === "padding") {
+          const tokens = value.split(/\s+/).filter(Boolean);
+          if (tokens.length >= 1 && tokens.length <= 4) {
+            const nums = tokens.map(htmlLengthMm);
+            if (nums.every((v) => v !== undefined)) {
+              const n = nums as number[];
+              const top = n[0]!;
+              const right = n.length === 1 ? top : n[1]!;
+              const bottom = n.length === 1 ? top : n.length < 3 ? top : n[2]!;
+              const left = n.length === 1 ? top : n.length === 2 ? n[1]! : n.length === 3 ? n[1]! : n[3]!;
+              cssMargins.top = top;
+              cssMargins.right = right;
+              cssMargins.bottom = bottom;
+              cssMargins.left = left;
+            } else {
+              warnings.push({ code: PAGE_WARNING_CODES.clamped, message: "Invalid HTML .page padding; using default margins" });
+            }
+          }
+        } else if (prop === "padding-top" || prop === "padding-right" || prop === "padding-bottom" || prop === "padding-left") {
+          const mm = htmlLengthMm(value);
+          if (mm !== undefined) cssMargins[prop.slice("padding-".length) as keyof PageMargins] = mm;
+        }
+      }
+      if (Object.keys(cssMargins).length > 0 && !rawPage.margins) {
+        rawPage.margins = {
+          top: cssMargins.top ?? 20,
+          right: cssMargins.right ?? 20,
+          bottom: cssMargins.bottom ?? 20,
+          left: cssMargins.left ?? 20
+        };
+      }
+    }
+    const colsRaw = attrs["data-columns"];
+    if (colsRaw !== undefined) {
+      const columns = parseHtmlColumns(colsRaw, warnings);
+      if (columns) rawPage.columns = columns;
+    }
+  }
+
+  const headerMatch = /<header\b([^>]*)>([\s\S]*?)<\/header\s*>/i.exec(body);
+  const footerMatch = /<footer\b([^>]*)>([\s\S]*?)<\/footer\s*>/i.exec(body);
+  if (headerMatch) {
+    rawPage.header = htmlToText(headerMatch[2]!).trim();
+  }
+  if (footerMatch) {
+    rawPage.footer = htmlToText(footerMatch[2]!).trim();
+  }
+
+  const blockRe = /<(h[1-6]|p|li|table)\b[^>]*>([\s\S]*?)<\/\1\s*>|<hr\b[^>]*class\s*=\s*["'][^"']*\btfo-page-break\b[^"']*["'][^>]*\/?>/gi;
   let match: RegExpExecArray | null;
-  const listStack: number[] = [];
   while ((match = blockRe.exec(body))) {
+    if (!match[1]) {
+      blocks.push({ id: newId("b"), type: "pageBreak", text: "" });
+      continue;
+    }
     const tag = match[1]!.toLowerCase();
     const inner = match[2]!;
     if (tag === "table") {
@@ -483,7 +777,6 @@ function importHtml(html: string, fallbackTitle: string): DocData {
     if (tag.startsWith("h")) {
       blocks.push({ id: newId("b"), type: "heading", level: Math.max(1, Math.min(6, Number(tag[1]))), text });
     } else if (tag === "li") {
-      void listStack;
       blocks.push({ id: newId("b"), type: "list", text, listStyle: "bullet" });
     } else if (text || tag === "p") {
       blocks.push({ id: newId("b"), type: "paragraph", text });
@@ -494,23 +787,87 @@ function importHtml(html: string, fallbackTitle: string): DocData {
     if (plain) blocks.push(...blocksFromPlainText(plain));
     else blocks.push({ id: newId("b"), type: "paragraph", text: "" });
   }
-  return { kind: "writer", title, writer: { blocks, ...(page ? { page } : {}) } };
+  const page = resolvePageSetup(rawPage, warnings);
+  return { kind: "writer", title, writer: { blocks, page } };
 }
 
 /** Import a plain-text-family file (TXT, Markdown, CSV or HTML). */
-export function importTextDocument(fileName: string, text: string): DocData {
+export function importTextDocument(fileName: string, text: string, warnings?: FormatWarning[]): DocData {
   const title = baseTitleFromFilename(fileName);
   const format = formatFromExtension(fileName) ?? "txt";
-  if (format === "md") return importMarkdown(text, title);
+  const warningList: FormatWarning[] = warnings ?? [];
+  if (format === "md") return importMarkdown(text, title, warningList);
   if (format === "csv") return importCsv(text, title);
-  if (format === "html") return importHtml(text, title);
+  if (format === "html") return importHtml(text, title, warningList);
   const blocks = blocksFromPlainText(text);
-  return { kind: "writer", title, writer: { blocks } };
+  const page = resolvePageSetup({}, warningList);
+  return { kind: "writer", title, writer: { blocks, page } };
 }
 
 /* ========================================================================== */
 /* Unified import                                                              */
 /* ========================================================================== */
+
+export interface ImportResultError {
+  code: string;
+  message: string;
+}
+
+export interface DocumentImportReport {
+  doc: DocData;
+  warnings: FormatWarning[];
+  errors: ImportResultError[];
+  format?: StandardFormat;
+  kind?: DocKind;
+  title?: string;
+}
+
+/** Import any supported standard file, exposing structured page-format warnings. */
+export async function importDocumentFileReport(
+  fileName: string,
+  data: Uint8Array | ArrayBuffer | string,
+  titleOverride?: string
+): Promise<DocumentImportReport> {
+  const name = fileName || "Untitled";
+  const ext = extensionOf(name);
+  if (ext === ".doc" || ext === ".xls" || ext === ".ppt") {
+    throw new TfoError("E_IMPORT_UNSUPPORTED", `Legacy binary format ${ext} is not supported; please save the file as OOXML or OpenDocument first`);
+  }
+  const warnings: FormatWarning[] = [];
+  let doc: DocData;
+  let format: StandardFormat | undefined;
+  if (typeof data === "string") {
+    if (ext === ".pdf") throw new TfoError("E_IMPORT_UNSUPPORTED", "PDF import is not supported; PDF export is available");
+    format = formatFromExtension(name) ?? "txt";
+    doc = importTextDocument(name, data, warnings);
+  } else {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (bytes.length === 0) throw new TfoError("E_IMPORT_FAILED", "File is empty");
+    if (bytes.length > 64 * 1024 * 1024) throw new TfoError("E_IMPORT_TOO_LARGE", "File is too large (max 64 MB)");
+    format = await detectStandardFormat(name, bytes);
+    if (!format) throw new TfoError("E_IMPORT_UNSUPPORTED", `Unsupported file type: ${ext || "unknown"}`);
+    if (format === "pdf") throw new TfoError("E_IMPORT_UNSUPPORTED", "PDF import is not supported; PDF export is available");
+    if (isOfficeFormat(format)) {
+      const entries = await readZip(bytes);
+      const isOdf = format === "odt" || format === "ods" || format === "odp";
+      doc = isOdf
+        ? await importOdfPackage(entries, `${baseTitleFromFilename(name)}${OFFICE_FORMAT_INFO[format].extension}`, warnings)
+        : await importOoxmlPackage(entries, name, warnings);
+    } else {
+      const text = new TextDecoder("utf-8").decode(bytes);
+      doc = importTextDocument(name, text, warnings);
+    }
+  }
+  if (titleOverride && titleOverride.trim()) doc.title = titleOverride.trim().slice(0, 200);
+  return {
+    doc,
+    warnings,
+    errors: [],
+    ...(format ? { format } : {}),
+    kind: doc.kind,
+    title: doc.title
+  };
+}
 
 /** Import any supported standard file into the semantic document model. */
 export async function importDocumentFile(
@@ -518,35 +875,12 @@ export async function importDocumentFile(
   data: Uint8Array | ArrayBuffer | string,
   titleOverride?: string
 ): Promise<DocData> {
-  const name = fileName || "Untitled";
-  const ext = extensionOf(name);
-  if (ext === ".doc" || ext === ".xls" || ext === ".ppt") {
-    throw new TfoError("E_IMPORT_UNSUPPORTED", `Legacy binary format ${ext} is not supported; please save the file as OOXML or OpenDocument first`);
-  }
-  if (typeof data === "string") {
-    if (ext === ".pdf") throw new TfoError("E_IMPORT_UNSUPPORTED", "PDF import is not supported; PDF export is available");
-    const doc = importTextDocument(name, data);
-    if (titleOverride) doc.title = titleOverride;
-    return doc;
-  }
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  if (bytes.length === 0) throw new TfoError("E_IMPORT_FAILED", "File is empty");
-  if (bytes.length > 64 * 1024 * 1024) throw new TfoError("E_IMPORT_TOO_LARGE", "File is too large (max 64 MB)");
-  const format = await detectStandardFormat(name, bytes);
-  if (!format) throw new TfoError("E_IMPORT_UNSUPPORTED", `Unsupported file type: ${ext || "unknown"}`);
-  if (format === "pdf") throw new TfoError("E_IMPORT_UNSUPPORTED", "PDF import is not supported; PDF export is available");
-  let doc: DocData;
-  if (isOfficeFormat(format)) {
-    const entries = await readZip(bytes);
-    const isOdf = format === "odt" || format === "ods" || format === "odp";
-    doc = isOdf ? await importOdfPackage(entries, `${baseTitleFromFilename(name)}${OFFICE_FORMAT_INFO[format].extension}`) : await importOoxmlPackage(entries, name);
-  } else {
-    const text = new TextDecoder("utf-8").decode(bytes);
-    doc = importTextDocument(name, text);
-  }
-  if (titleOverride && titleOverride.trim()) doc.title = titleOverride.trim().slice(0, 200);
-  return doc;
+  const report = await importDocumentFileReport(fileName, data, titleOverride);
+  return report.doc;
 }
+
+/** Import any supported standard file and return the full report envelope. */
+export const importDocumentFileWithReport = importDocumentFileReport;
 
 /** Alias kept intentionally descriptive for server / host callers. */
 export const importDocument = importDocumentFile;
