@@ -105,7 +105,7 @@ kbd {
   background: var(--tfo-color-surface-alt);
   color: var(--tfo-color-text-muted);
   font-family: var(--tfo-font-family-ui);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -139,7 +139,6 @@ hr { border: 0; border-top: 1px solid var(--tfo-color-line); }
 .tfo-dialog-backdrop {
   position: fixed; inset: 0;
   background: var(--tfo-color-scrim);
-  backdrop-filter: blur(2px);
   display: grid; place-items: center;
   z-index: var(--tfo-z-dialog);
   padding: var(--tfo-space-4);
@@ -171,7 +170,7 @@ hr { border: 0; border-top: 1px solid var(--tfo-color-line); }
   border: 1px solid var(--tfo-color-line);
   background: var(--tfo-color-surface-alt);
   color: var(--tfo-color-text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;

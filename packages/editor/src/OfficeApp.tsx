@@ -451,7 +451,6 @@ function AuthPanel({
   return (
     <main className="auth-page">
       <section className="auth-hero" aria-label={t("appName")}>
-        <div className="auth-hero-glow" aria-hidden="true" />
         <div className="auth-hero-top">
           <span className="auth-hero-logo" aria-hidden="true">
             <IconLogo size={34} />
@@ -892,7 +891,14 @@ function ServerHub({
           ) : (
             <ul className="doc-list">
               {visibleDocs.map((d) => (
-                <li key={d.id} className="doc-card tfo-card">
+                <li
+                  key={d.id}
+                  className="doc-card tfo-card is-clickable"
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+                    void openDoc(d);
+                  }}
+                >
                   <span className={`doc-card-icon kind-${d.kind}`} aria-hidden="true">
                     <KindIcon kind={d.kind} size={24} />
                   </span>
@@ -1182,7 +1188,14 @@ function HostHub({
           ) : (
             <ul className="doc-list">
               {visibleFiles.map((f) => (
-                <li key={f.path} className="doc-card tfo-card">
+                <li
+                  key={f.path}
+                  className="doc-card tfo-card is-clickable"
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+                    void openFile(f);
+                  }}
+                >
                   <span className={`doc-card-icon kind-${f.kind}`} aria-hidden="true">
                     <KindIcon kind={f.kind} size={24} />
                   </span>

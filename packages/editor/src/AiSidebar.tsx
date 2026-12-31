@@ -5,7 +5,7 @@
  * user-only attribution switch stay local and can never be changed by AI.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_AI_CONFIG,
   newId,
@@ -17,7 +17,7 @@ import {
   type AiDocumentCommand,
   type DocData
 } from "@tfo/core";
-import { IconCheck, IconClose, IconSettings, IconSparkles } from "./icons.tsx";
+import { IconCheck, IconClose, IconSettings, IconSparkles, IconStructure, IconSummarize, IconSwap, IconText } from "./icons.tsx";
 
 const STORAGE_KEY = "tfo-ai-config";
 type SidebarConfig = AiConfig & { attribution: AiAttribution };
@@ -203,31 +203,31 @@ export function AiSidebar({
   };
 
   const aiIdentityName = `${username ?? "username"}_AI`;
-  const quickActions: { id: string; glyph: string; label: string; desc: string; prompt: string }[] = [
+  const quickActions: { id: string; icon: ReactNode; label: string; desc: string; prompt: string }[] = [
     {
       id: "rewrite",
-      glyph: "Aa",
+      icon: <IconText size={15} />,
       label: t("quickRewrite"),
       desc: t("aiRewriteDesc"),
       prompt: t("aiPromptRewrite")
     },
     {
       id: "translate",
-      glyph: "⇄",
+      icon: <IconSwap size={15} />,
       label: t("quickTranslate"),
       desc: t("aiTranslateDesc", { language: config.language }),
       prompt: t("aiPromptTranslate", { language: config.language })
     },
     {
       id: "summarize",
-      glyph: "≡",
+      icon: <IconSummarize size={15} />,
       label: t("quickSummarize"),
       desc: t("aiSummarizeDesc"),
       prompt: t("aiPromptSummarize")
     },
     {
       id: "structure",
-      glyph: "¶",
+      icon: <IconStructure size={15} />,
       label: t("aiStructureAction"),
       desc: t("aiStructureDesc"),
       prompt: t("aiPromptStructure")
@@ -293,7 +293,6 @@ export function AiSidebar({
           </span>
         </div>
         <div className="agent-status-row" data-configured={configured ? "true" : "false"}>
-          <span className="tfo-status-dot" data-tone={configured ? "ok" : "muted"} aria-hidden="true" />
           <span className="agent-status-text">
             {configured ? `${config.provider === "ollama" ? "Ollama" : "OpenAI-compatible"} · ${config.model}` : t("aiNotConfigured")}
           </span>
@@ -401,7 +400,7 @@ export function AiSidebar({
                   data-quick-action={action.id}
                 >
                   <span className="agent-quick-glyph" aria-hidden="true">
-                    {action.glyph}
+                    {action.icon}
                   </span>
                   <span className="agent-quick-text">
                     <strong>{action.label}</strong>

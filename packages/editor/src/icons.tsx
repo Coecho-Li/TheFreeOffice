@@ -335,3 +335,49 @@ export const IconEdit = (p: IconProps) => (
     <path d="M13.5 6.5l4 4M4 20l.5-4" />
   </Svg>
 );
+export const IconSuperscript = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 8l6 10M10 8L4 18" />
+    <path d="M15 4h4v4h-4z" />
+  </Svg>
+);
+export const IconSubscript = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 4l6 10M10 4L4 14" />
+    <path d="M15 14h4v5h-4z" />
+  </Svg>
+);
+export const IconIndent = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 6h16M11 10h9M11 14h9M4 18h16" />
+    <path d="M4 10l4 2-4 2z" />
+  </Svg>
+);
+export const IconOutdent = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 6h16M11 10h9M11 14h9M4 18h16" />
+    <path d="M8 10l-4 2 4 2z" />
+  </Svg>
+);
+export const IconSwap = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 8h13l-3-3M20 16H7l3 3" />
+  </Svg>
+);
+export const IconSummarize = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 6h16M4 11h12M4 16h8M4 20h5" />
+  </Svg>
+);
+export const IconStructure = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="16" height="5" rx="1" />
+    <rect x="4" y="12" width="7" height="8" rx="1" />
+    <rect x="13" y="12" width="7" height="8" rx="1" />
+  </Svg>
+);
+export const IconText = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 5h14M12 5v14M8 19h8" />
+  </Svg>
+);

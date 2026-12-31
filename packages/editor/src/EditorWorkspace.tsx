@@ -49,6 +49,7 @@ import {
   IconFile,
   IconFit,
   IconImpress,
+  IconIndent,
   IconInfo,
   IconItalic,
   IconLayout,
@@ -58,6 +59,7 @@ import {
   IconMinus,
   IconMore,
   IconNumberedList,
+  IconOutdent,
   IconPaste,
   IconPdf,
   IconPlus,
@@ -69,6 +71,8 @@ import {
   IconSlideAdd,
   IconSparkles,
   IconStrike,
+  IconSubscript,
+  IconSuperscript,
   IconTable,
   IconTrash,
   IconUnderline,
@@ -243,8 +247,8 @@ function RibbonColor({
         <input type="color" value={value} disabled={disabled} aria-label={label} onChange={(e) => onChange(e.target.value)} />
       </label>
       {clearable && onClear && (
-        <button type="button" className="ribbon-color-clear" onClick={onClear} disabled={disabled} aria-label={`${label} · ${"✕"}`} title={label}>
-          ✕
+        <button type="button" className="ribbon-color-clear" onClick={onClear} disabled={disabled} aria-label={`${label}`} title={label}>
+          <IconClose size={12} />
         </button>
       )}
     </span>
@@ -1310,14 +1314,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 {ribbonTool({ icon: <IconUnderline size={17} />, label: t("underline"), onClick: () => toggleWriterStyle("underline"), active: Boolean(headerSelected?.underline), disabled: readonly || !canFormat })}
                 {ribbonTool({ icon: <IconStrike size={17} />, label: t("strikethrough"), onClick: () => toggleWriterStyle("strike"), active: Boolean(headerSelected?.strike), disabled: readonly || !canFormat })}
                 {ribbonTool({
-                  icon: <span className="ribbon-glyph">x²</span>,
+                  icon: <IconSuperscript size={17} />,
                   label: t("superscript"),
                   onClick: () => toggleWriterStyle("superscript"),
                   active: Boolean(headerSelected?.superscript),
                   disabled: readonly || !canFormat
                 })}
                 {ribbonTool({
-                  icon: <span className="ribbon-glyph">x₂</span>,
+                  icon: <IconSubscript size={17} />,
                   label: t("subscript"),
                   onClick: () => toggleWriterStyle("subscript"),
                   active: Boolean(headerSelected?.subscript),
@@ -1365,13 +1369,13 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   disabled: readonly || !canFormat
                 })}
                 {ribbonTool({
-                  icon: <span className="ribbon-glyph">⇤</span>,
+                  icon: <IconOutdent size={17} />,
                   label: t("indentDecrease"),
                   onClick: () => headerSelected && updateBlock(headerSelected.id, { indent: Math.max(0, (headerSelected.indent ?? 0) - 1) }),
                   disabled: readonly || !canFormat || (headerSelected?.indent ?? 0) <= 0
                 })}
                 {ribbonTool({
-                  icon: <span className="ribbon-glyph">⇥</span>,
+                  icon: <IconIndent size={17} />,
                   label: t("indentIncrease"),
                   onClick: () => headerSelected && updateBlock(headerSelected.id, { indent: Math.min(8, (headerSelected.indent ?? 0) + 1) }),
                   disabled: readonly || !canFormat || (headerSelected?.indent ?? 0) >= 8
@@ -1823,7 +1827,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   className={`outline-item${selectedId === b.id ? " is-active" : ""}${b.type === "heading" ? " is-heading" : ""}`}
                   onClick={() => selectBlock(b.id)}
                 >
-                  <span className="outline-tag">{b.type === "heading" ? `H${b.level ?? 1}` : b.type === "list" ? "•" : `${i + 1}`}</span>
+                  <span className="outline-tag">{b.type === "heading" ? `H${b.level ?? 1}` : b.type === "list" ? <IconList size={12} /> : `${i + 1}`}</span>
                   <span className="outline-text">{b.text || t("startTypingPlaceholder")}</span>
                 </button>
               </li>
