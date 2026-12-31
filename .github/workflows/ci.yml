@@ -32,6 +32,18 @@ jobs:
         run: npm test
       - name: Build desktop and mobile UIs
         run: npm run build:ui
+      - name: Upload desktop UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfo-ui-desktop
+          path: apps/ui-desktop/dist
+          retention-days: 7
+      - name: Upload mobile UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfo-ui-mobile
+          path: apps/ui-mobile/dist
+          retention-days: 7
       - name: Protocol catalog validation
         run: npm run protocols:validate
       - name: Capability registry validation
