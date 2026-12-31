@@ -93,6 +93,8 @@ class WsClient {
     });
     const welcome = await this.waitFor((m) => m.type === "welcome");
     assert.ok(welcome.capabilities);
+    assert.deepEqual(welcome.protocol, { name: "tfo-view", major: 0, minor: 1 });
+    assert.equal((welcome.capabilities as { page_format?: number }).page_format, 1);
     const attached = await this.request("doc.attach", { doc_id: docId });
     assert.equal(attached.type, "doc.attached");
     const view = await this.request("view.create", {});
@@ -201,6 +203,23 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     assert.equal(aiCommitted.author, "alice_AI");
     assert.equal(aiCommitted.attribution, "ai");
 
+    // New Writer page-format command (v0 minor 1) is accepted through the authoritative View API.
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "hf1",
+      seq: 5,
+      kind: "writer.setHeaderFooter",
+      payload: {
+        kind: "header",
+        variant: "default",
+        slot: { enabled: true, paragraphs: [{ align: "center", runs: [{ text: "Plan Header" }, { field: "PAGE" }] }] }
+      }
+    });
+    const hfAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "hf1");
+    assert.equal(hfAck.status, "ok");
+    assert.equal(hfAck.rev, 5);
+
     // ---- viewer sharing: read only over WS ----
     const shareRes = await fetch(`${base}/api/docs/${docId}/share`, {
       method: "POST",
@@ -229,6 +248,18 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     const denied = await bobWs.waitFor((m) => m.type === "ack" && m.txn_id === "b1");
     assert.equal(denied.status, "rejected");
     assert.equal((denied.error as { code: string }).code, "E_FORBIDDEN");
+    // Read-only connections are rejected for new page-format commands as well.
+    bobWs.send({
+      type: "input.command",
+      view_id: String(bobSession.view.view_id),
+      txn_id: "b2",
+      seq: 2,
+      kind: "writer.insertPageBreak",
+      payload: { id: "pb-bob", afterId: blockId }
+    });
+    const deniedPage = await bobWs.waitFor((m) => m.type === "ack" && m.txn_id === "b2");
+    assert.equal(deniedPage.status, "rejected");
+    assert.equal((deniedPage.error as { code: string }).code, "E_FORBIDDEN");
     bobWs.close();
 
     // ---- WebDAV with PAT ----

@@ -429,7 +429,7 @@ export class ViewHub {
       this.send(conn, {
         type: "welcome",
         connection_id: conn.id,
-        protocol: { name: "tfo-view", major: 0, minor: 0 },
+        protocol: { name: "tfo-view", major: 0, minor: 1 },
         capabilities: negotiated.capabilities,
         warnings: negotiated.warnings,
         heartbeat_ms: SERVER_CAPABILITIES.heartbeat_ms

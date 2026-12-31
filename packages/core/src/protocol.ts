@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-export const PROTOCOL = { name: "tfo-view", major: 0, version: "0", subprotocol: "tfo-view.v0" } as const;
+export const PROTOCOL = { name: "tfo-view", major: 0, minor: 1, version: "0", subprotocol: "tfo-view.v0" } as const;
 
 export interface Capabilities {
   tile_sizes: number[];
@@ -13,6 +13,8 @@ export interface Capabilities {
   replay: boolean;
   max_frame_bytes: number;
   heartbeat_ms: number;
+  /** Optional page-format model capability version; 1 means structured page setup and section commands are supported. */
+  page_format?: number;
   [key: string]: unknown;
 }
 
@@ -23,7 +25,8 @@ export const SERVER_CAPABILITIES: Capabilities = {
   a11y: true,
   replay: true,
   max_frame_bytes: 8 * 1024 * 1024,
-  heartbeat_ms: 15000
+  heartbeat_ms: 15000,
+  page_format: 1
 };
 
 export interface CapabilityNegotiationResult {
@@ -58,6 +61,16 @@ export function negotiateCapabilities(offered: Partial<Capabilities> | undefined
   if (offered.a11y === false) result.a11y = false;
   if (offered.max_frame_bytes && Number.isFinite(offered.max_frame_bytes)) {
     result.max_frame_bytes = Math.min(supported.max_frame_bytes, Math.max(4096, Math.trunc(offered.max_frame_bytes)));
+  }
+  if (typeof supported.page_format === "number") {
+    if (offered.page_format === undefined) {
+      result.page_format = supported.page_format;
+    } else if (typeof offered.page_format === "number" && Number.isFinite(offered.page_format) && offered.page_format >= 1) {
+      result.page_format = Math.min(supported.page_format, Math.trunc(offered.page_format));
+    } else {
+      warnings.push("page_format not supported; using server defaults");
+      result.page_format = supported.page_format;
+    }
   }
   return { capabilities: result, warnings };
 }

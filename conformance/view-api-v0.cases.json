@@ -1,9 +1,10 @@
 {
   "suite": "tfo-view-v0",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "protocol": {
     "name": "tfo-view",
     "major": 0,
+    "minor": 1,
     "subprotocol": "tfo-view.v0"
   },
   "cases": [
@@ -126,6 +127,41 @@
       "id": "i18n.locales-and-fallback",
       "expected": "12 locales registered, zh-CN/en complete, English fallback for missing keys, ar is RTL, locales normalized",
       "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "handshake.welcome-page-format",
+      "expected": "welcome reports protocol minor 1 and optional capabilities.page_format=1 on server and Host gateway; old minor-0/omitted-minor hello accepted",
+      "evidence": "apps/server/test/server.test.ts, apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "writer.page-setup-extended",
+      "expected": "writer.setPageSetup accepts paper presets/custom widthMm-heightMm, orientation, partial margins, gutter, header/footer distances, columns and page numbering; rejects conflicts with E_INVALID_PAYLOAD and returns full inverse page snapshot",
+      "evidence": "packages/core/test/page-format.test.ts"
+    },
+    {
+      "id": "writer.page-setup-legacy-compatible",
+      "expected": "Legacy writer.setPageSetup payload {size:a4|letter, orientation, margin 5..40, header/footer 200 chars} keeps semantics, truncation and inverse compatibility",
+      "evidence": "packages/core/test/core.test.ts, packages/core/test/page-format.test.ts"
+    },
+    {
+      "id": "writer.header-footer-structured",
+      "expected": "writer.setHeaderFooter updates default/first/even header/footer slots with paragraphs/runs/fields PAGE/NUMPAGES/DATE/TIME, syncs legacy projection, inverts and applies via authoritative server",
+      "evidence": "packages/core/test/page-format.test.ts, apps/server/test/server.test.ts"
+    },
+    {
+      "id": "writer.page-break-and-section-break",
+      "expected": "writer.insertPageBreak and writer.addSectionBreak/deleteSectionBreak insert and remove break nodes with inverse payloads; deleteBlock rejects sectionBreak; break nodes reject text/format commands with E_TARGET_NOT_FOUND",
+      "evidence": "packages/core/test/page-format.test.ts, apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "writer.section-page-setup",
+      "expected": "writer.updateSection and writer.setPageSetup(sectionId) edit independent multi-section page setup; deleting the last section break restores single-section page; inverses restore full normalized sections",
+      "evidence": "packages/core/test/page-format.test.ts"
+    },
+    {
+      "id": "ai.allowlist-page-commands",
+      "expected": "AI allowlist equals all 38 DOCUMENT_COMMAND_KINDS including the five Writer page/section commands; config/account/permission/sharing commands are still discarded",
+      "evidence": "packages/core/test/core.test.ts, packages/core/test/page-format.test.ts"
     }
   ]
 }

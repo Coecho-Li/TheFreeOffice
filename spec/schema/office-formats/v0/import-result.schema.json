@@ -2,19 +2,38 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/office-formats/v0/import-result.schema.json",
   "title": "TheFreeOffice standard format import result v0",
-  "description": "Structured result envelope for standard-format import: selected format/kind, non-fatal warnings (code/message/path) and error codes. The current clean-room facade throws TfoError and returns DocData directly, so warnings are a forward contract that existing importers do not emit yet.",
+  "description": "Structured result envelope for standard-format import: selected format/kind metadata (when reported), semantic DocData returned by importDocumentFileReport, non-fatal warnings (code/message/path) and error codes. exportDocumentReport returns the analogous export report with content/mime/filename/warnings. The legacy importDocumentFile/exportDocument signatures remain compatible and do not expose warnings. Writer page-format warnings use stable codes E_PAGE_VALUE_CLAMPED, E_PAGE_PRESET_INFERRED, E_PAGE_UNSUPPORTED_FEATURE, E_PAGE_DECOR_RAW_ONLY, E_PAGE_EXPORT_DEGRADED and E_PAGE_SECTION_APPROXIMATED.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["format", "kind", "warnings", "errors"],
+  "required": [
+    "warnings",
+    "errors"
+  ],
   "properties": {
     "format": {
       "type": "string",
-      "enum": ["docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "md", "csv", "html"],
+      "enum": [
+        "docx",
+        "xlsx",
+        "pptx",
+        "odt",
+        "ods",
+        "odp",
+        "txt",
+        "md",
+        "csv",
+        "html"
+      ],
       "description": "Detected/imported format."
     },
     "kind": {
       "type": "string",
-      "enum": ["writer", "calc", "impress", "pdf"],
+      "enum": [
+        "writer",
+        "calc",
+        "impress",
+        "pdf"
+      ],
       "description": "Document kind determined by the import (pdf import is currently unsupported and reported in errors)."
     },
     "title": {
@@ -22,18 +41,34 @@
       "maxLength": 200,
       "description": "Derived or overridden document title."
     },
+    "doc": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Semantic DocData returned by importDocumentFileReport (import-result envelope metadata format/kind/title may also be present)."
+    },
     "warnings": {
       "type": "array",
       "description": "Non-fatal diagnostics for content that was degraded or skipped during import.",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["code", "message"],
+        "required": [
+          "code",
+          "message"
+        ],
         "properties": {
           "code": {
             "type": "string",
             "pattern": "^E_[A-Z0-9_]+$",
-            "description": "Stable warning code, for example E_UNSUPPORTED_FEATURE or E_DEGRADED_LAYOUT."
+            "description": "Stable warning code matching ^E_[A-Z0-9_]+$, for example E_UNSUPPORTED_FEATURE, E_DEGRADED_LAYOUT, E_PAGE_VALUE_CLAMPED, E_PAGE_PRESET_INFERRED, E_PAGE_UNSUPPORTED_FEATURE, E_PAGE_DECOR_RAW_ONLY, E_PAGE_EXPORT_DEGRADED or E_PAGE_SECTION_APPROXIMATED.",
+            "examples": [
+              "E_PAGE_VALUE_CLAMPED",
+              "E_PAGE_PRESET_INFERRED",
+              "E_PAGE_UNSUPPORTED_FEATURE",
+              "E_PAGE_DECOR_RAW_ONLY",
+              "E_PAGE_EXPORT_DEGRADED",
+              "E_PAGE_SECTION_APPROXIMATED"
+            ]
           },
           "message": {
             "type": "string",

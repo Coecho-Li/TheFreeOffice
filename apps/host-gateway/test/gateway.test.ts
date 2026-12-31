@@ -87,6 +87,8 @@ test("host gateway + local engine local editing loop", async () => {
     ws.send(JSON.stringify({ type: "hello", protocol: { name: "tfo-view", major: 0 }, ticket: created.ticket, capabilities: {}, last_event_seq: 0 }));
     const welcome = await waitFor((m) => m.type === "welcome");
     assert.equal((welcome.capabilities as { local: boolean }).local, true);
+    assert.deepEqual(welcome.protocol, { name: "tfo-view", major: 0, minor: 1 });
+    assert.equal((welcome.capabilities as { page_format?: number }).page_format, 1);
     const attached = await request("doc.attach", { doc_id: created.docId });
     assert.equal(attached.type, "doc.attached");
     assert.equal(attached.local, true);
@@ -125,12 +127,27 @@ test("host gateway + local engine local editing loop", async () => {
     const aiCommitted = await waitFor((m) => m.type === "rev.committed" && m.rev === 2);
     assert.equal(aiCommitted.author, "local_AI");
     assert.equal(aiCommitted.attribution, "ai");
+    // New Writer page-format command (v0 minor 1) is accepted through the Host local gateway.
+    ws.send(
+      JSON.stringify({
+        type: "input.command",
+        view_id: viewId,
+        txn_id: "t3",
+        seq: 3,
+        kind: "writer.insertPageBreak",
+        payload: { id: "pb-local-1", afterId: blockId }
+      })
+    );
+    const pageAck = await waitFor((m) => m.type === "ack" && m.txn_id === "t3");
+    assert.equal(pageAck.status, "ok");
+    assert.equal(pageAck.rev, 3);
     await request("save.request", { view_id: viewId });
     ws.close();
 
-    const saved = JSON.parse(readFileSync(join(localRoot, created.path), "utf8")) as { format: string; data: { writer: { blocks: { text: string }[] } } };
+    const saved = JSON.parse(readFileSync(join(localRoot, created.path), "utf8")) as { format: string; data: { writer: { blocks: { text: string; type?: string }[] } } };
     assert.equal(saved.format, "tfo-doc-v1");
     assert.equal(saved.data.writer.blocks[0]!.text, "Local Local Doc");
+    assert.ok(saved.data.writer.blocks.some((b) => b.type === "pageBreak"));
 
     const files = await fetch(`${url}/host/files`, { headers: { cookie } });
     const list = (await files.json()) as { files: { path: string }[] };

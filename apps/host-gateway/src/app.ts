@@ -273,7 +273,7 @@ export function createHostGateway(input: HostConfig): HostGateway {
       send(conn.ws, {
         type: "welcome",
         connection_id: conn.id,
-        protocol: { name: "tfo-view", major: 0, minor: 0 },
+        protocol: { name: "tfo-view", major: 0, minor: 1 },
         capabilities: { ...neg.capabilities, local: true },
         warnings: neg.warnings,
         heartbeat_ms: SERVER_CAPABILITIES.heartbeat_ms

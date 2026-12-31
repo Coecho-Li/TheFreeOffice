@@ -1,7 +1,7 @@
 {
   "$comment": "Executable conformance cases for the clean-room standard office formats contract (spec/office-formats-v0.md). Cases are implemented in packages/core/test/core.test.ts, apps/server/test/server.test.ts and apps/host-gateway/test/gateway.test.ts.",
   "suite": "tfo-office-formats-v0",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "protocol": {
     "name": "tfo-office-formats",
     "major": 0
@@ -81,6 +81,56 @@
       "id": "host.local-import",
       "expected": "POST /host/files/import imports a standard file into the local workspace and opens it",
       "evidence": "apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "writer.docx-page-foundations",
+      "expected": "DOCX round-trips A3/B5/16K/32K/letter/custom size, landscape, asymmetric margins, gutter/gutterPosition, headerDistance/footerDistance and pageBorder/pageBackground placeholders within quantization tolerance",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.docx-header-footer-variants-fields",
+      "expected": "DOCX round-trips default/first/even header/footer slots, alignment, multiple paragraphs and PAGE/NUMPAGES/DATE/TIME fields with legacy projection",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.docx-sections-columns-pagenumber",
+      "expected": "DOCX round-trips two sections with different page setup, break start types, page-number format/start and equal/unequal columns with separator",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.odt-page-foundations",
+      "expected": "ODT round-trips page presets/custom sizes, orientation, four margins, loext gutter with approximation warning, header/footer distances and simple border/background placeholders",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.odt-header-footer-variants-fields",
+      "expected": "ODT round-trips default/first/even (loext) header/footer slots, alignment, fields and reports E_PAGE_EXPORT_DEGRADED for hidden suppressed slots",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.odt-sections-columns-pagenumber",
+      "expected": "ODT round-trips multi-section page layouts, section start types/approximation warnings, page numbering and columns with relative widths",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.paper-preset-roundtrip",
+      "expected": "Known presets are matched within ±0.5 mm (including rotation); unknown sizes stay custom with preserved width/height instead of folding to A4/Letter",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.unknown-page-feature-warning",
+      "expected": "Unknown page borders/grid/line numbering/fields are retained as bounded extras or degraded with E_PAGE_UNSUPPORTED_FEATURE/E_PAGE_DECOR_RAW_ONLY warnings",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.text-export-degradation",
+      "expected": "TXT/MD/HTML exports preserve representable default header/footer projections and report E_PAGE_EXPORT_DEGRADED/E_PAGE_UNSUPPORTED_FEATURE for structured page format loss",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
+    },
+    {
+      "id": "writer.report-api-warnings",
+      "expected": "importDocumentFileReport/exportDocumentReport return structured warnings matching E_PAGE_* codes while legacy importDocumentFile/exportDocument signatures stay compatible",
+      "evidence": "packages/core/test/page-format-formats.test.ts"
     }
   ]
 }

@@ -2,36 +2,86 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/view/v0/hello.schema.json",
   "title": "TheFreeOffice View API v0 hello",
-  "description": "First client JSON text frame after WebSocket upgrade; authenticates with a one-time ticket and offers capabilities. Unknown extra fields are ignored by the server.",
+  "description": "First client JSON text frame after WebSocket upgrade; authenticates with a one-time ticket and offers capabilities. Unknown extra fields are ignored by the server. Servers accept clients that omit protocol.minor or send minor 0 (backward compatible) as well as minor 1.",
   "type": "object",
   "additionalProperties": true,
-  "required": ["type", "protocol", "ticket"],
+  "required": [
+    "type",
+    "protocol",
+    "ticket"
+  ],
   "properties": {
-    "type": { "const": "hello" },
+    "type": {
+      "const": "hello"
+    },
     "protocol": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["name", "major"],
+      "required": [
+        "name",
+        "major"
+      ],
       "properties": {
-        "name": { "const": "tfo-view" },
-        "major": { "const": 0 },
-        "minor": { "type": "integer", "minimum": 0 }
+        "name": {
+          "const": "tfo-view"
+        },
+        "major": {
+          "const": 0
+        },
+        "minor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional client protocol minor version (0 or 1); must share major 0."
+        }
       }
     },
-    "ticket": { "type": "string", "minLength": 1 },
+    "ticket": {
+      "type": "string",
+      "minLength": 1
+    },
     "capabilities": {
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "tile_sizes": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
-        "compression": { "type": "array", "items": { "type": "string" } },
-        "command_extensions": { "type": "boolean" },
-        "a11y": { "type": "boolean" },
-        "max_frame_bytes": { "type": "integer", "minimum": 4096 }
+        "tile_sizes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "compression": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command_extensions": {
+          "type": "boolean"
+        },
+        "a11y": {
+          "type": "boolean"
+        },
+        "max_frame_bytes": {
+          "type": "integer",
+          "minimum": 4096
+        }
       }
     },
-    "last_event_seq": { "type": "integer", "minimum": 0 },
-    "unacked": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "view_id": { "type": "string", "minLength": 1 }
+    "last_event_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unacked": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "view_id": {
+      "type": "string",
+      "minLength": 1
+    }
   }
 }

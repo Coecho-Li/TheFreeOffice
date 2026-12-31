@@ -22,7 +22,7 @@
   - `ollama`：本地 Ollama `POST <endpoint>/api/chat`（允许 loopback HTTP，如 `http://localhost:11434`）。
 - 端点必须为 HTTPS；仅 `127.0.0.1`、`localhost`、`::1` 的 loopback HTTP 允许用于本地 Ollama。`file:`、远程明文 HTTP 等一律拒绝。
 - v0 使用非流式（`stream: false`）；`model` 与消息数组 `messages` 为请求必填。
-- 发送给模型的内容：系统提示（当前文档完整 JSON、全部 33 项命令参考、安全约束）、最多最近 16 条对话历史、当前用户消息，以及可选选中文本（只读上下文，最多 4000 字符）。
+- 发送给模型的内容：系统提示（当前文档完整 JSON、全部 38 项命令参考、安全约束）、最多最近 16 条对话历史、当前用户消息，以及可选选中文本（只读上下文，最多 4000 字符）。
 - 隐私：发起请求即表示当前文档内容会发送到用户配置的提供商；UI 必须明确提示该行为；服务端不记录文档内容或密钥。
 - 模型回复必须是一个 JSON 对象：`{"message": string, "commands": [{"kind": string, "payload": object}]}`。允许回复被 Markdown 代码围栏包裹或位于单段说明文本中；最多取前 200 条命令。格式无法解析时作为纯文本回复处理，`commands` 为空。
 
@@ -47,17 +47,17 @@
 
 ## 4. 消息/命令目录
 
-允许的 `kind` 完整等于 View API 用户可编辑语义命令集（共 33 项，与 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS` 单一事实来源一致）：
+允许的 `kind` 完整等于 View API 用户可编辑语义命令集（共 38 项，与 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS` 单一事实来源一致；v0 向后兼容新增 5 条 Writer 页面/节命令）：
 
 - 文本与通用格式：`text.insert`、`text.delete`、`format.block`
-- Writer：`writer.addBlock`、`writer.insertBlock`、`writer.deleteBlock`、`writer.moveBlock`、`writer.insertTable`、`writer.setPageSetup`
+- Writer：`writer.addBlock`、`writer.insertBlock`、`writer.deleteBlock`、`writer.moveBlock`、`writer.insertTable`、`writer.setPageSetup`、`writer.setHeaderFooter`、`writer.insertPageBreak`、`writer.addSectionBreak`、`writer.updateSection`、`writer.deleteSectionBreak`
 - Writer 表格：`table.setCell`、`table.addRow`、`table.deleteRow`、`table.addColumn`、`table.deleteColumn`
 - Calc：`calc.set`、`calc.format`、`calc.insertRows`、`calc.deleteRows`、`calc.insertCols`、`calc.deleteCols`
 - Impress：`slide.update`、`impress.addSlide`、`impress.insertSlide`、`impress.deleteSlide`、`impress.moveSlide`、`impress.duplicateSlide`
 - PDF：`pdf.addPage`、`pdf.insertPage`、`pdf.deletePage`、`pdf.movePage`
 - 文档与历史：`doc.setTitle`、`undo`、`redo`
 
-各命令 payload 字段与校验规则见 `spec/view-api-v0.md` §3 与 `spec/schema/view/v0/input-command.schema.json`。`writer.insertBlock` 与 `impress.insertSlide` 需要完整的 `block`/`slide` 对象（含 `id`）；`writer.insertTable`、`impress.addSlide`、`impress.duplicateSlide`、`pdf.addPage` 缺省 `id` 时由 Host 客户端补齐。AI 系统提示必须包含当前文档 JSON 与完整命令参考，要求模型使用文档中真实存在的 ID/偏移量。
+各命令 payload 字段与校验规则见 `spec/view-api-v0.md` §3 与 `spec/schema/view/v0/input-command.schema.json`。`writer.insertBlock` 与 `impress.insertSlide` 需要完整的 `block`/`slide` 对象（含 `id`）；`writer.insertTable`、`impress.addSlide`、`impress.duplicateSlide`、`pdf.addPage` 缺省 `id` 时由 Host 客户端补齐。`writer.setPageSetup` 支持旧字段与新的页面模型字段（纸型预设/自定义宽高、四边边距、gutter、页眉页脚距离、开关、分栏、页码、整页恢复 `page` / `sectionId`），新命令支持 `sectionId`、`afterId`、`id`、`blockId`、`targetId` 等定位参数；AI 系统提示必须包含当前文档 JSON 与完整命令参考，要求模型使用文档中真实存在的 `sectionId`、`afterId`、`id`、`targetId`、块 ID 与偏移量，不得虚构对象或结构。页面/节命令与既有命令一样经过客户端白名单、`applyCommand` 与服务器权威权限校验，只读文档不可由 AI 修改；AI 不能修改 AI 配置/密钥/端点/模型/语言/署名开关、账号、权限或共享。
 
 策略禁止的命令（不得通过 allowlist，即使模型返回也丢弃）：修改 AI 配置/密钥/端点/模型/署名开关、账号、权限、共享、文件系统/网络、扩展安装、任意脚本或 HTML。
 
@@ -66,7 +66,7 @@
 1. 用户仅在本机配置端点/模型/密钥与署名开关（`tfo-ai-config`）；密钥不入服务端。
 2. 用户发送对话消息；客户端构建系统提示（完整文档 JSON + 命令参考 + 安全规则）+ 最近历史 + 用户消息，调用用户配置端点。
 3. 收到回复后解析 `message` 与 `commands`；先按白名单规范化/过滤。
-4. 在编辑器中按顺序执行命令：普通命令先本地乐观应用并同步发送 `input.command`（带上用户选择的 `attribution`），权威 rej/冲突时以 `doc.sync` 快照收敛；`undo`/`redo` 通过权威服务器/本地引擎执行并等待 `doc.sync` 结果后再执行后续命令。
+4. 在编辑器中按顺序执行命令（含页面/节命令与 `attribution`）：普通命令先本地乐观应用并同步发送 `input.command`（带上用户选择的 `attribution`），权威 rej/冲突时以 `doc.sync` 快照收敛；`undo`/`redo` 通过权威服务器/本地引擎执行并等待 `doc.sync` 结果后再执行后续命令。
 5. 会话线程记录用户消息、助手回复、已应用命令数与失败信息。只读文档不可由 AI 修改。
 
 ## 6. 错误目录
@@ -97,5 +97,5 @@
   - `spec/schema/ai/v0/agent-reply.schema.json`
   - `spec/schema/view/v0/input-command.schema.json`
   - `spec/schema/view/v0/rev-committed.schema.json`
-- 一致性用例：`conformance/ai-agent-v0.cases.json`、`conformance/view-api-v0.cases.json`
+- 一致性用例：`conformance/ai-agent-v0.cases.json`、`conformance/view-api-v0.cases.json`（含 38 命令白名单与页面格式命令用例）
 - 自动化证据：`packages/core/test/core.test.ts`、`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts`；CI 执行测试与 `npm run protocols:validate`。

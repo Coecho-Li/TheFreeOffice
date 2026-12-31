@@ -2,24 +2,48 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/office-formats/v0/format-options.schema.json",
   "title": "TheFreeOffice standard format operation options v0",
-  "description": "Selects a standard-format import or export operation and its supported options. The options block documents the currently implemented facade/HTTP options; it does not add unimplemented page or style conversion options.",
+  "description": "Selects a standard-format import or export operation and its supported options. The options block documents the currently implemented facade/HTTP options. Writer DOCX/ODT operations carry the P0 page-format model (paper presets/custom size, orientation, margins/gutter, header/footer slots and fields, columns, sections, page numbering, breaks); text formats (txt/md/html) degrade unsupported page features and expose warnings through importDocumentFileReport/exportDocumentReport.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["format", "kind", "direction"],
+  "required": [
+    "format",
+    "kind",
+    "direction"
+  ],
   "properties": {
     "format": {
       "type": "string",
-      "enum": ["docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "md", "csv", "html", "pdf"],
-      "description": "Standard format identifier. pdf is export-only; txt/md/csv/html are import-only through the standard-format facade (text/md/html/csv exports use the text export facade)."
+      "enum": [
+        "docx",
+        "xlsx",
+        "pptx",
+        "odt",
+        "ods",
+        "odp",
+        "txt",
+        "md",
+        "csv",
+        "html",
+        "pdf"
+      ],
+      "description": "Standard format identifier. pdf is export-only; txt/md/csv/html are import-only through the standard-format facade (text/md/html/csv exports use the text export facade and report page-format degradation warnings)."
     },
     "kind": {
       "type": "string",
-      "enum": ["writer", "calc", "impress", "pdf"],
+      "enum": [
+        "writer",
+        "calc",
+        "impress",
+        "pdf"
+      ],
       "description": "Target document kind (DocData.kind)."
     },
     "direction": {
       "type": "string",
-      "enum": ["import", "export"],
+      "enum": [
+        "import",
+        "export"
+      ],
       "description": "Operation direction."
     },
     "options": {

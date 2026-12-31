@@ -1,6 +1,6 @@
 # Standard Office Formats Protocol v0
 
-Status: draft · Version: 0 · Visibility: public (core facade, HTTP API and Host loopback)
+Status: draft · Version: 0 (page-format model contract synced in v0) · Visibility: public (core facade, HTTP API and Host loopback)
 License: spec CC BY-SA 4.0; implementation LGPL-3.0-or-later.
 
 This document specifies the clean-room, dependency-free import and export of
@@ -36,13 +36,14 @@ formats (`.doc`, `.xls`, `.ppt`) are explicitly unsupported.
 Machine-readable operation contracts:
 
 - [`spec/schema/office-formats/v0/format-descriptor.schema.json`](../schema/office-formats/v0/format-descriptor.schema.json) — format descriptors.
-- [`spec/schema/office-formats/v0/format-options.schema.json`](../schema/office-formats/v0/format-options.schema.json) — format/kind/direction and implemented import/export options (`locale`, `titleOverride`, `filename`).
-- [`spec/schema/office-formats/v0/import-result.schema.json`](../schema/office-formats/v0/import-result.schema.json) — structured import result with `warnings[]` (`code`/`message`/`path`) and `errors[]` (shared error schema).
+- [`spec/schema/office-formats/v0/format-options.schema.json`](../schema/office-formats/v0/format-options.schema.json) — format/kind/direction and implemented import/export options (`locale`, `titleOverride`, `filename`); Writer DOCX/ODT carry the P0 page-format model while txt/md/html degrade unsupported page features with report warnings.
+- [`spec/schema/office-formats/v0/import-result.schema.json`](../schema/office-formats/v0/import-result.schema.json) — structured import result / report with optional `doc` (`DocData`) and `warnings[]` (`code`/`message`/`path`, including `E_PAGE_*` warning codes) plus `errors[]` (shared error schema).
 - [`spec/schema/common/v0/error.schema.json`](../schema/common/v0/error.schema.json) — shared `E_*` error object.
 
-Current importers throw `TfoError` and return `DocData`; they do not yet emit structured
-`warnings[]`. The options/import-result schemas are the draft contract for adding lossless
-degradation diagnostics in follow-up work without silently dropping content.
+Legacy `importDocumentFile` still throws `TfoError` and returns `DocData`; the report
+APIs (`importDocumentFileReport` / `exportDocumentReport`) return structured
+`warnings[]` without silently dropping content. Page-format degradation and approximation
+warnings use the stable `E_PAGE_*` codes catalogued in §8.1.
 
 ## 2. Core facade (`@tfo/core`, `packages/core/src/office-formats.ts`)
 
@@ -81,7 +82,19 @@ Exports:
 - `importTextDocument(fileName, text): DocData`.
 - `importDocumentFile(fileName, data, titleOverride?): Promise<DocData>` —
   accepts `Uint8Array`, `ArrayBuffer` or string text; enforces the 64 MB size
-  limit (`E_IMPORT_TOO_LARGE`) and the supported formats above.
+  limit (`E_IMPORT_TOO_LARGE`) and the supported formats above. Delegates to
+  `importDocumentFileReport` and returns only `doc`, preserving the legacy
+  signature.
+- `importDocumentFileReport(fileName, data, titleOverride?): Promise<{ doc: DocData, warnings: Warning[], errors: Error[], format?, kind?, title? }>` —
+  report form of the importer; structured `warnings[]` (`code`/`message`/`path`)
+  satisfy `import-result.schema.json`. Non-fatal page-format issues (clamping,
+  preset inference, unsupported or raw-only page features) are reported here
+  instead of failing the import.
+- `exportDocumentReport(doc, format, locale?): { content: string, mime: string, filename: string, warnings: Warning[] }` —
+  report form of the text export facade; `exportDocument` remains the legacy
+  wrapper returning the same object without `warnings`. Text/Markdown/HTML
+  degradation of page settings emits `E_PAGE_EXPORT_DEGRADED` /
+  `E_PAGE_UNSUPPORTED_FEATURE` warnings (see §4 and §8.1).
 
 ## 3. Packaging and safety
 
@@ -102,8 +115,34 @@ Exports:
 - **Writer:** title, heading levels, paragraph/list blocks, list style/indent,
   inline formatting (bold, italic, underline, strike, superscript, subscript,
   color, highlight, font family/size), alignment, line spacing, space
-  before/after, tables (rows, header row) and page setup (paper, orientation,
-  margin, header, footer).
+  before/after, tables (rows, header row), explicit `pageBreak` and
+  `sectionBreak` blocks, and the P0 page-format model:
+  - paper presets (`a3`, `a4`, `a5`, `b5` ISO 176×250 mm, `16k` 184×260 mm,
+    `32k` 130×184 mm, `letter`, `custom`) and physical `widthMm`/`heightMm` with
+    orientation; unknown sizes remain `custom` and are never folded to A4/Letter;
+  - four independent margins, gutter and gutter position, header/footer
+    distances, different-first-page and odd/even flags;
+  - structured default/first/even header/footer slots with paragraphs, run
+    alignment and fields `PAGE`/`NUMPAGES`/`DATE`/`TIME`, plus legacy
+    `header`/`footer` projections (200-char limit, fields projected as literal
+    `{PAGE}` tokens);
+  - columns (count 1..12, equal/relative widths, gap, separator), page-number
+    format and start (`1..99999`), page-border and page-background simple
+    placeholders;
+  - multi-section `writer.sections` (`startType`: continuous/nextPage/
+    nextColumn/evenPage/oddPage) with independent page setup per section;
+  - docs still reserve `extras` for bounded raw page-level XML that is not
+    modelled in P0; export merges known safe fragments or emits warnings instead
+    of silently discarding them.
+  Round-trip tolerances: length values quantized to 0.001 mm; DOCX twips use
+  `Math.round(mm * 1440 / 25.4)`; ODT emits cm with 4 decimals. Numeric
+  out-of-range import values clamp with `E_PAGE_VALUE_CLAMPED`; commands reject
+  invalid values with the command errors in `spec/view-api-v0.md`.
+- **Text formats (txt/md/html):** retain only block text and the legacy
+  default-slot header/footer projections where representable; structured page
+  settings, other slots, columns, multi-section, page numbering and decorations
+  are degraded and reported through `exportDocumentReport().warnings`
+  (`E_PAGE_EXPORT_DEGRADED` / `E_PAGE_UNSUPPORTED_FEATURE`).
 - **Calc:** sheet name, cell values, formulas (stored and re-evaluated where
   possible), cell formatting (bold, italic, underline, align, color, background,
   font size) and number formats (number, currency, percent, date, text).
@@ -187,9 +226,27 @@ public `/api/docs/import` endpoint.
 | `E_PAYLOAD_TOO_LARGE` | HTTP upload exceeds the 64 MiB body limit | no |
 
 Shared error object schema: [`spec/schema/common/v0/error.schema.json`](../schema/common/v0/error.schema.json)
-(`code`/`message`/`retryable`, optional `retry_after_ms`/`details`). Import warnings (when
-emitted in a future structured import result) use `import-result.schema.json` with
-`warnings[].code`/`message`/`path`.
+(`code`/`message`/`retryable`, optional `retry_after_ms`/`details`). Structured report
+warnings use `import-result.schema.json` with `warnings[].code`/`message`/`path`.
+
+### 8.1 Page-format warning codes
+
+Warnings are non-fatal diagnostics returned by `importDocumentFileReport` and
+`exportDocumentReport`; `warnings[].code` matches `^E_[A-Z0-9_]+$` and codes are
+stable across v0. Commands never silently truncate page fields (except legacy
+`margin` 5..40 mm clamp) and instead fail with `E_INVALID_PAYLOAD`.
+
+| Code | Direction | Meaning |
+| --- | --- | --- |
+| `E_PAGE_VALUE_CLAMPED` | import | A page numeric field was out of range and clamped; `path` identifies the field. |
+| `E_PAGE_PRESET_INFERRED` | import | Paper size did not match a preset within ±0.5 mm or an orientation/size inconsistency forced `custom`/inference; width/height are preserved. |
+| `E_PAGE_UNSUPPORTED_FEATURE` | import/export | A page-level feature outside the P0 model (e.g. line numbering, text grid, unknown field, complex section start) was preserved as raw extras or degraded. |
+| `E_PAGE_DECOR_RAW_ONLY` | import/export | Complex page border/background/watermark could not be represented by the simple placeholder and was kept only as raw extras or dropped from a lossy export. |
+| `E_PAGE_EXPORT_DEGRADED` | export | Target format (txt/md/html, or ODF limitations such as hidden header/footer slots) cannot faithfully express the page setting; lossy export is explicitly reported. |
+| `E_PAGE_SECTION_APPROXIMATED` | import/export | Multi-section or gutter/even-odd semantics were approximated by the target format (e.g. ODT `evenPage`/`oddPage` break, non-left gutter, document-level odd/even flag mismatch). |
+
+Existing generic codes `E_UNSUPPORTED_FEATURE` / `E_DEGRADED_LAYOUT` remain valid
+for non-page content; new page diagnostics should use the `E_PAGE_*` codes above.
 
 ## 9. Limitations and follow-up
 
@@ -197,6 +254,14 @@ emitted in a future structured import result) use `import-result.schema.json` wi
   `E_IMPORT_UNSUPPORTED`.
 - Styling fidelity is limited to the semantic model fields above; themes,
   images, charts, comments, tracked changes and macros are not converted.
+- P0 page decoration is limited to simple placeholder page borders and solid
+  page backgrounds; complex borders/shadows/watermarks/images, line numbering,
+  text grids, vertical alignment, footnote-area settings and other unmodelled
+  page-level XML are kept only as bounded raw `page.extras` (or degraded with
+  `E_PAGE_*` warnings on export). Hidden first/even header/footer content while
+  its switch is off is preserved in the model/DOCX but dropped from ODT with
+  `E_PAGE_EXPORT_DEGRADED`; ODT uses `loext:` extensions for first/even slots
+  and gutter while keeping `office:version="1.2"`.
 - Native LibreOfficeKit format conversion remains the long-term production
   authority; these clean-room converters provide deterministic browser/server/
   Host support without native dependencies.
@@ -208,5 +273,6 @@ Executable cases are listed in
 and implemented in:
 
 - `packages/core/test/core.test.ts`
+- `packages/core/test/page-format-formats.test.ts` (T2 page-format round-trip/warning cases)
 - `apps/server/test/server.test.ts`
 - `apps/host-gateway/test/gateway.test.ts`

@@ -1,6 +1,6 @@
 # View API v0 规范（草案，供实现与一致性套件使用）
 
-状态：v0 基线。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
+状态：v0 基线（v0 minor 1：Writer 页面格式模型、38 条语义命令与可选 `page_format: 1` 能力）。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
 
 ## 1. 传输与连接
 
@@ -16,7 +16,7 @@
 ```json
 {
   "type": "hello",
-  "protocol": { "name": "tfo-view", "major": 0 },
+  "protocol": { "name": "tfo-view", "major": 0, "minor": 1 },
   "ticket": "<opaque>",
   "capabilities": { "tile_sizes": [256], "compression": ["png"], "a11y": true },
   "last_event_seq": 0,
@@ -31,7 +31,7 @@
 {
   "type": "welcome",
   "connection_id": "...",
-  "protocol": { "name": "tfo-view", "major": 0, "minor": 0 },
+  "protocol": { "name": "tfo-view", "major": 0, "minor": 1 },
   "capabilities": {
     "tile_sizes": [256, 512],
     "compression": ["png"],
@@ -39,7 +39,8 @@
     "a11y": true,
     "replay": true,
     "max_frame_bytes": 8388608,
-    "heartbeat_ms": 15000
+    "heartbeat_ms": 15000,
+    "page_format": 1
   },
   "warnings": []
 }
@@ -47,7 +48,9 @@
 
 - 消息、字段与状态以 `spec/schema/view/v0/*.schema.json` 为准；当前 schema 覆盖 handshake（`hello`、`welcome`）、文档 attach/sync、view 生命周期、`input.command`/`ack`、`error` 通用事件信封、`snapshot` 与 `rev.committed`。
 
-能力协商：双方支持的集合取交集；服务端默认能力（`a11y: true`、`compression: ["png"]`、`replay: true`、`max_frame_bytes: 8388608`、`heartbeat_ms: 15000`）在 v0 目标中不可降级；当前实现接受客户端将 `command_extensions`/`a11y` 置为 `false` 并忽略未知能力字段。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
+能力协商：双方支持的集合取交集；服务端默认能力（`a11y: true`、`compression: ["png"]`、`replay: true`、`max_frame_bytes: 8388608`、`heartbeat_ms: 15000`、`page_format: 1`）在 v0 目标中不可降级；当前实现接受客户端将 `command_extensions`/`a11y` 置为 `false` 并忽略未知能力字段。`page_format: 1` 是可选能力：服务端在 v0 minor 1 的 `welcome.capabilities` 中宣告，表示支持结构化页面设置、页眉页脚槽位、分栏、多节与分页/分节符命令；旧客户端可忽略该字段。客户端省略该能力时服务端仍提供 1；客户端提供非法/非正整数时服务端记录 warning 并回退服务端默认。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
+
+版本策略：本规范采用 `tfo-view` v0 向后兼容 minor 升级（`major: 0`，`minor: 0 → 1`），不升 v1。所有改动均为新增可选字段、新增命令 kind、放宽枚举与新增可选 capability；旧 33 条命令和旧 `writer.setPageSetup` payload 语义、范围与截断规则保持不变。服务端接受省略 `protocol.minor` 或携带 `minor: 0` 的旧客户端，并按 v0 minor 1 响应；客户端与服务端主版本必须一致，次要版本按“主版本一致且服务端 minor ≥ 客户端已知 minor”协商，客户端必须忽略未知 capability 字段和未知 payload 键。破坏性替换（删除旧字段、改变旧 payload 语义或错误码含义）才需要 v1。
 
 ## 2. 控制消息（JSON 文本帧）
 
@@ -91,16 +94,21 @@
 }
 ```
 
-命令种类（v0，共 33 项；“AI 用户可编辑语义命令集”完整等于本列表）：
+命令种类（v0.1，共 38 项；“AI 用户可编辑语义命令集”完整等于本列表）：
 
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
 - `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`、`superscript`、`subscript`、`indent`、`lineSpacing`、`spaceBefore`、`spaceAfter`、`listStyle`；未提供字段保持原值。
 - `writer.addBlock`：`{id?, afterId?, blockType, text?, level?, listStyle?}`，在指定块后插入（`listStyle` 为 `bullet|number`）；`id` 由客户端生成时必须全局唯一，重复返回 `E_INVALID_PAYLOAD`。
 - `writer.insertBlock`：`{index?, block: {id, type, text, level?, ...formatting}}`，在零基索引位置插入完整块；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `writer.deleteBlock` 的逆操作使用）。
-- `writer.deleteBlock`：`{targetId}`；允许删除后为空但至少保留结构一致。
+- `writer.deleteBlock`：`{targetId}`；允许删除后为空但至少保留结构一致；删除 `pageBreak` 正常入撤销栈，删除 `sectionBreak` 返回 `E_INVALID_PAYLOAD` 并提示使用 `writer.deleteSectionBreak`。
 - `writer.moveBlock`：`{targetId, direction: "up" | "down"}`；移动块并返回反向移动的逆操作。
 - `writer.insertTable`：`{id, afterId?, index?, rows: string[][], headerRow?}`；创建表格块（含表头首行标记），重复 `id` 返回 `E_INVALID_PAYLOAD`。
-- `writer.setPageSetup`：`{size?, orientation?, margin?, header?, footer?}`；页面尺寸 `a4|letter`、方向 `portrait|landscape`、边距（mm，5..40）、页眉页脚。
+- `writer.setPageSetup`：向后兼容扩展。旧 payload `{size?, orientation?, margin?, header?, footer?}` 仍被接受：`size` 放宽为 `a3|a4|a5|b5|16k|32k|letter|custom`（旧 `a4`/`letter` 行为不变），`orientation` 为 `portrait|landscape`，`margin` 仍钳制在 5..40 mm 并作用于四边，`header`/`footer` 仍截断 200 字符并写入 `headers.default`/`footers.default` 纯文本 slot（按 `\n` 分段，字面文本不解析域 token）。新可选字段：`widthMm?`、`heightMm?`（10..1000 mm，量化 0.001 mm，正文区宽高 ≥10 mm）、`margins?: {top?, right?, bottom?, left?}`（各 0..100 mm，提供哪边改哪边）、`gutter?`（0..50 mm）、`gutterPosition?`（`left|right|top`）、`headerDistance?`/`footerDistance?`（0..100 mm，默认 12.7）、`differentFirstPage?`、`oddEven?`、`columns?: {count: 1..12, equalWidth, gapMm: 0..50, separator, relativeWidths?} | null`（`null` 重置单栏）、`pageNumbering?: {format?: PageNumberFormat, start?: number | null} | null`（`null` 重置 decimal 连续；`start` 1..99999 整数）、`sectionId?`（缺省 `sec-0`，可指向 `writer.sections` 中节）、`page?: WriterPageSetup`（整页替换/恢复形式，仅可与 `sectionId` 同用）。冲突/校验：同一 payload 同时出现 `margin` 与 `margins`、`page` 与其他页面字段、`size` 预设与显式 `widthMm`/`heightMm` 不一致（>0.5 mm）、`orientation` 与显式宽高方向矛盾均返回 `E_INVALID_PAYLOAD`；非 Writer 文档或 `sectionId` 不存在返回 `E_TARGET_NOT_FOUND`；未知 payload 键忽略。成功后目标节页面写为规范化完整对象（新字段与旧投影 `margin`/`header`/`footer` 同步）；`changed.targetId` 在未显式传 `sectionId` 且目标为 `sec-0` 时为 `"page"`，否则为 `sectionId`；逆操作为 `writer.setPageSetup`，`inversePayload: {sectionId?, page: <命令前该节完整规范化页面对象>}`，完整还原嵌套字段、页眉页脚与旧字段。
+- `writer.setHeaderFooter`：`{sectionId?, kind: "header"|"footer", variant: "default"|"first"|"even", slot: {enabled?: boolean, paragraphs?: HeaderFooterParagraph[]} | null}`；`slot: null` 等价清空并禁用。run 为 `{text?}` 或 `{field?: "PAGE"|"NUMPAGES"|"DATE"|"TIME"}` 二选一（text ≤1000 字符，每槽最多 20 段、每段最多 50 run、槽总文本 ≤2000 字符）。非 Writer/节不存在返回 `E_TARGET_NOT_FOUND`；非法结构或超限返回 `E_INVALID_PAYLOAD`；更新 default 槽时同步 legacy `header`/`footer` 投影（截断 200 字符，域投影为字面 `{PAGE}` 等 token；非 default 槽不影响投影）。`changed.targetId` 为 `"page"`（未显式传 `sectionId` 时）或 `sectionId`；逆操作为同命令并携带命令前该槽完整 `slot`。
+- `writer.insertPageBreak`：`{id?, afterId?, index?}`；`afterId` 优先，否则 `index`（钳制 0..块数），否则追加；插入 `WriterBlock{type:"pageBreak"}`（空内容，不计入 `plainText()`）。`changed.targetId` 为 block id；逆操作为 `writer.deleteBlock {targetId}`。重复/超长 `id` 返回 `E_INVALID_PAYLOAD`；`afterId` 不存在或指向 break 节点、非 Writer 文档返回 `E_TARGET_NOT_FOUND`。
+- `writer.addSectionBreak`：`{id?, blockId?, sectionId?, afterId?, index?, startType?, page?}`；插入 `sectionBreak` 块并在对应顺序位置加入 `writer.sections`（仅第 2..N 节；第 1 节恒为 `writer.page`），`page` 缺省复制前一节页面，`startType` 缺省 `"nextPage"`（枚举 `continuous|nextPage|nextColumn|evenPage|oddPage`），`blockId?` 作为 break 块 id 以支持逆操作保真。`changed.targetId` 为新增节 id；逆操作为 `writer.deleteSectionBreak {targetId: breakId}`。重复块/节 id、超过 50 节、无效枚举/数值返回 `E_INVALID_PAYLOAD`；位置目标不存在返回 `E_TARGET_NOT_FOUND`。
+- `writer.updateSection`：`{sectionId, startType?, page?, section?: {startType, page}}`；`section` 为完整替换/恢复形式，与 `startType`/`page` 互斥；`sectionId: "sec-0"` 时只允许更新 `page`，不得提供 `startType`。`changed.targetId` 为 `sectionId`；逆操作为 `writer.updateSection {sectionId, section: 命令前完整节对象}`（`sec-0` 使用 `writer.setPageSetup {page}` 形式完整恢复）。节不存在返回 `E_TARGET_NOT_FOUND`；非法值或对首节提供 `startType` 返回 `E_INVALID_PAYLOAD`。
+- `writer.deleteSectionBreak`：`{targetId}`，`targetId` 必须是 `sectionBreak` 块 id；删除 break 块及其 `sectionId` 对应节（后一节内容并入前一节，前一节页面不变），仅剩一个 break 也可删以恢复单节。`changed.targetId` 为 `targetId`；逆操作为 `writer.addSectionBreak`，携带 `blockId: targetId`、完整 `sectionId/startType/page` 与删除前 break 索引 `index`。目标不存在或不是 `sectionBreak` 返回 `E_TARGET_NOT_FOUND`/`E_INVALID_PAYLOAD`。
 - `table.setCell`：`{targetId, row, col, value}`；更新表格单元格文本并返回旧值逆操作。
 - `table.addRow` / `table.deleteRow`：`{targetId, index?, cells?}` / `{targetId, row}`；增删表格行并保留被删行数据用于撤销。
 - `table.addColumn` / `table.deleteColumn`：`{targetId, index?, cells?}` / `{targetId, col}`；增删表格列并保留被删列数据用于撤销。
@@ -119,15 +127,15 @@
 - `pdf.deletePage`：`{pageId}`；删除页面并保留逆操作数据。
 - `pdf.movePage`：`{pageId, direction: "up" | "down"}`；移动页面并返回反向移动的逆操作。
 - `doc.setTitle`：`{title}`。
-- `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令必须提供可逆 payload，撤销栈与重做栈保持一致。
+- `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令与页面/节命令必须提供可逆 payload，撤销栈与重做栈保持一致。`writer.setPageSetup`、`writer.updateSection`、`writer.addSectionBreak`、`writer.deleteSectionBreak` 的逆 payload 必须携带完整规范化页面/节数据，禁止依赖当前全局状态推断旧值；逆操作再次正向执行幂等。`pageBreak`/`sectionBreak` 节点不参与格式命令：`text.insert`/`text.delete`/`format.block` 以 break 节点为目标返回 `E_TARGET_NOT_FOUND`。
 
-所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举；页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。
+所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举（38 条，与 `DOCUMENT_COMMAND_KINDS` 一致；payload 保持开放 object 以兼容前向扩展）；页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。只读连接（权限 `viewer`）对全部写入命令（含扩展后的 `writer.setPageSetup` 与上方 5 条新命令）一律由服务器权威权限校验拒绝 `E_FORBIDDEN`；AI 输出的命令经过同一白名单与权限校验，不得修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 ### 3.1 AI 内容署名与 AI Agent
 
 - `input.command` 可带可选 `attribution`：`"user"`（默认）或 `"ai"`；其他值返回 `E_INVALID_MESSAGE`。真实用户名规则为 `^[a-zA-Z0-9.-]{3,64}$`（允许 `-`，禁止 `_`；`_` 保留给系统身份扩展）。
 - `attribution:"ai"` 时，服务器以已认证用户名派生非账号伪身份 `${username}_AI` 作为 `author`；`rev.committed` 与快照同时记录 `attribution:"ai"`。普通编辑保持现有账号作者行为与 `attribution:"user"`。完整契约见 `spec/ai-agent-v0.md`。
-- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含表格、页面设置、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置、账号、权限或共享。
+- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含表格、扩展页面设置与页眉页脚/分栏/页码/分页分节符命令、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 确认规则：
 
@@ -162,6 +170,8 @@ v0 payload 为 PNG tile。“最小 PNG”实现用于合成数据；接入 LOK 
 ## 6. 错误码（摘要）
 
 `E_PROTOCOL_VERSION`、`E_TICKET_REQUIRED`、`E_TICKET_INVALID`、`E_ALREADY_HELLO`、`E_NOT_AUTHENTICATED`、`E_UNKNOWN_MESSAGE`、`E_INVALID_MESSAGE`、`E_INVALID_PAYLOAD`、`E_VIEW_NOT_FOUND`、`E_DOC_NOT_FOUND`、`E_TARGET_NOT_FOUND`、`E_COMMAND_UNSUPPORTED`、`E_FORBIDDEN`、`E_RATE_LIMITED`、`E_NOTHING_TO_UNDO`、`E_NOTHING_TO_REDO`、`E_UNEXPECTED_BINARY`、`E_FRAME_INVALID`、`E_INTERNAL`。
+
+页面格式与新命令沿用上表错误码：非法枚举/数值/冲突 payload/超限/结构约束（如正文区不足、删除 `sectionBreak` 使用 `deleteBlock`）返回 `E_INVALID_PAYLOAD`；非 Writer 文档、节/块/锚点不存在或目标为 break 节点返回 `E_TARGET_NOT_FOUND`；只读连接返回 `E_FORBIDDEN`；未知命令 kind 返回 `E_COMMAND_UNSUPPORTED`。数值范围钳制仅沿用旧 `margin` 5..40 mm 约定，新字段不静默截断。
 
 ## 7. 一致性套件
 
