@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/rev-committed.schema.json",
+  "title": "TheFreeOffice View API v0 rev.committed",
+  "type": "object",
+  "required": ["type", "rev", "parent_rev", "hash", "ts", "author", "attribution", "view_id", "changed_ranges"],
+  "properties": {
+    "type": { "const": "rev.committed" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "rev": { "type": "integer", "minimum": 1 },
+    "parent_rev": { "type": "integer", "minimum": 0 },
+    "hash": { "type": "string", "minLength": 1 },
+    "ts": { "type": "integer", "minimum": 0 },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Committed author identifier. Regular edits retain the account/editor identifier for compatibility; AI-attributed edits use the pseudo username ${username}_AI."
+    },
+    "attribution": { "enum": ["user", "ai"] },
+    "view_id": { "type": "string", "minLength": 1 },
+    "changed_ranges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "targetId": { "type": "string" },
+          "offset": { "type": "integer", "minimum": 0 },
+          "length": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": true
+}

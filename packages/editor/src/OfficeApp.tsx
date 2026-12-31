@@ -338,6 +338,7 @@ export function OfficeApp({ shell }: OfficeAppProps) {
             t={t}
             locale={locale}
             title={openDoc.title}
+            username={mode.user.username}
           />
         ) : (
           <div className="tfo-editor-loading" role="status">
@@ -360,6 +361,7 @@ export function OfficeApp({ shell }: OfficeAppProps) {
           t={t}
           locale={locale}
           title={openDoc.title}
+          username={mode.user.username}
           onClose={() => setOpenDoc(null)}
           onSave={openDoc.save}
         />

@@ -8,7 +8,7 @@ import { Algorithm, hash, verify } from "@node-rs/argon2";
 import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Permission } from "@tfo/core";
+import { isValidUsername, type Permission } from "@tfo/core";
 import { constantTimeEqual, randomToken, sha256Hex } from "./utils.ts";
 
 export interface User {
@@ -150,7 +150,7 @@ export class AuthStore {
 
   async createUser(username: string, password: string, displayName?: string, role: "user" | "admin" = "user"): Promise<User> {
     const uname = username.trim();
-    if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(uname)) throw Object.assign(new Error("Invalid username"), { status: 400, code: "E_INVALID_USERNAME" });
+    if (!isValidUsername(uname)) throw Object.assign(new Error("Invalid username"), { status: 400, code: "E_INVALID_USERNAME" });
     if (password.length < 8) throw Object.assign(new Error("Password must be at least 8 characters"), { status: 400, code: "E_WEAK_PASSWORD" });
     if (this.users.some((u) => u.username.toLowerCase() === uname.toLowerCase())) {
       throw Object.assign(new Error("Username already exists"), { status: 409, code: "E_USER_EXISTS" });
@@ -194,10 +194,12 @@ export class AuthStore {
   async findOrCreateOidcUser(sub: string, usernameHint?: string, email?: string): Promise<User> {
     const existing = this.users.find((u) => u.oidcSub === sub);
     if (existing) return existing;
-    const base = (usernameHint ?? "oidc_user").replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 40) || "oidc_user";
+    const rawBase = (usernameHint ?? "oidc-user").replace(/[^a-zA-Z0-9.-]/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+    let base = rawBase || "oidc-user";
+    if (!isValidUsername(base)) base = `oidc-${base}`.slice(0, 48);
     let username = base;
     let i = 1;
-    while (this.findUserByName(username)) username = `${base}_${++i}`;
+    while (this.findUserByName(username)) username = `${base}-${++i}`;
     const user: User = {
       id: randomUUID(),
       username,
@@ -363,10 +365,11 @@ export class AuthStore {
       const user = this.findUserById(existing.userId);
       if (user) return { user, created: false };
     }
-    const safeUid = nextcloudUid.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 48);
-    let username = `nc_${safeUid}`;
+    const safeUid = nextcloudUid.replace(/[^a-zA-Z0-9.-]/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "user";
+    const base = `nc-${safeUid}`;
+    let username = base;
     let i = 1;
-    while (this.findUserByName(username)) username = `nc_${safeUid}_${++i}`;
+    while (this.findUserByName(username)) username = `${base}-${++i}`;
     const user: User = {
       id: randomUUID(),
       username,

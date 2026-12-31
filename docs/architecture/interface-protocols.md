@@ -22,13 +22,13 @@ reading our implementation.
 
 | Interface class | Standard wire/contract format | Notes |
 | --- | --- | --- |
-| Public WebSocket / event API (View API) | WebSocket subprotocol `tfo-view.v0`; JSON text frames validated by **JSON Schema 2020-12**; server→client binary frames defined by a versioned binary IDL; optional **AsyncAPI 3** channel document for discovery | `spec/schema/view-v0/*.json`, `spec/idl/view-frame-v0.md`, `spec/view-api-v0.md`; conformance traces in `conformance/` |
+| Public WebSocket / event API (View API) | WebSocket subprotocol `tfo-view.v0`; JSON text frames validated by **JSON Schema 2020-12**; server→client binary frames defined by a versioned binary IDL; optional **AsyncAPI 3** channel document for discovery | `spec/schema/view/v0/*.json`, `spec/idl/view-frame-v0.md`, `spec/view-api-v0.md`; conformance traces in `conformance/` |
 | Public/loopback HTTP APIs (server admin/API, Host `/host`) | **OpenAPI 3.1** + JSON Schema 2020-12 request/response bodies; standard HTTP status codes; RFC 7807-style error body with TFO code; SSE/WS events covered by AsyncAPI | Host API served by native Host loopback gateway; auth via Cookie+CSRF or Host bootstrap, never ambient |
 | Local / plugin / provider RPC (Host bridge, Host↔engine control channel, extension host ABI, PDF worker API, storage provider/FAL/Lock Manager, AI provider adapters) | **JSON-RPC 2.0** over length-prefixed stdio / UDS / named pipe / Binder-local socket / WebSocket; method namespaces; params/result validated by JSON Schema 2020-12; binary payloads via base64 only when interface is control-plane (tile/data streams use binary frames) | JSON-RPC error uses standard `code`/`message`/`data`; `data` carries `{ tfo_code, retryable, retry_after_ms?, details? }`. Notifications have no `id`. Request cancellation via `$/cancelRequest` or explicit `cancel` method with request id |
 | Binary frames (tiles, local engine data) | Versioned binary frame IDL (magic, version, type, flags, sequence, length, payload) + shared codec package and golden vectors; PNG/WebP payload magic verified | One canonical codec in shared core; both server and Host import it |
 | WOPI / Nextcloud | Microsoft WOPI REST/JSON protocol subset documented with our extension points (locks, callbacks, proof-key/validation); connector-side protocol uses HMAC-signed JSON over HTTPS with timestamp/nonce | Separate endpoint namespace and token type; see [server-security.md](server-security.md) |
 | WebDAV | RFC 4918 WebDAV (HTTP methods, multistatus XML, locks, ETag/If-Match) plus our quota/PAT conventions | Server and Host client share conformance cases |
-| AI provider | OpenAI-compatible Chat Completions REST schema for user-configured endpoints (local Ollama/OpenAI-compatible); request/response/streaming schema documented; no global key | Keys stay in Host Keychain/Keystore; extension `ai.provider` uses the same adapter contract |
+| AI provider / document agent | OpenAI-compatible Chat Completions / local Ollama for user-configured endpoints; structured `{message, commands}` JSON agent reply schema; commands filtered to the user-editable View API allowlist; content-attribution rules (`username_AI`) documented; no global key | Keys stay in browser session or Host Keychain/Keystore; server never proxies AI requests; extension `ai.provider` uses the same adapter contract; spec `spec/ai-agent-v0.md` |
 | Design tokens | W3C DTCG JSON tokens as single source, generated to CSS/Qt/Android | Already in `packages/design/tokens/tokens.json` |
 | Extension package/manifest | `.tfoext` zip layout + normalized `manifest.json` validated by JSON Schema 2020-12; Ed25519/minisign signature detached/embedded per documented canonicalization | Installer rejects unknown major manifest/ABI; version + hash pinned |
 
@@ -82,7 +82,7 @@ Proposed catalog entries (see the JSON file for current status):
 
 | Protocol | Boundary | Standard | Status |
 | --- | --- | --- | --- |
-| `tfo-view.v0` | Browser/desktop/mobile UI ↔ server or Host local gateway (WSS) | WS + JSON Schema + binary frame IDL + AsyncAPI (planned) | draft (spec summary + MVP code/tests; schemas/runner pending) |
+| `tfo-view.v0` | Browser/desktop/mobile UI ↔ server or Host local gateway (WSS) | WS + JSON Schema + binary frame IDL + AsyncAPI (planned) | draft (spec summary + MVP code/tests; `input-command`/`rev-committed` schemas added; IDL/runner pending) |
 | `tfo-host-api.v0` | Bundled Web UI ↔ native Host loopback (`/host`) | HTTP OpenAPI 3.1 + WS/events + JSON Schema | draft (MVP reference gateway; OpenAPI pending) |
 | `tfo-host-bridge.v0` | WebView ↔ Qt/Kotlin Host `PlatformPort` | JSON-RPC 2.0 + JSON Schema | planned |
 | `tfo-engine-ipc.v0` | Host main ↔ local engine process | JSON-RPC 2.0 control + binary frames over UDS/named pipe/Binder/socket | planned |
@@ -92,7 +92,7 @@ Proposed catalog entries (see the JSON file for current status):
 | `tfo-ext-rpc.v1` | Extension Wasm worker ↔ host supervisor/broker | JSON-RPC 2.0 over framed stdio/pipe + JSON Schema + permission mapping + binary/tile limits | planned |
 | `tfo-storage-provider.v0` | Host/engine ↔ local/SAF/WebDAV storage provider; server storage adapters | JSON-RPC 2.0 + JSON Schema (or internal TS interface with schema) | planned |
 | `tfo-lock-manager.v0` | Host/server ↔ document/lock manager | JSON Schema over JSON-RPC 2.0/HTTP; fencing tokens | planned |
-| `tfo-ai-provider.v0` | AI sidebar/extension ↔ OpenAI-compatible endpoint/adapter | OpenAI-compatible REST + JSON Schema | planned |
+| `tfo-ai-provider.v0` | AI sidebar/extension ↔ OpenAI-compatible endpoint/adapter; agent reply ↔ document command stream | OpenAI-compatible REST / Ollama + JSON Schema + `tfo-view.v0` commands | draft (agent + attribution implemented; schemas/conformance added; streaming/extension adapter pending) |
 | WOPI/Nextcloud | Server ↔ Nextcloud plugin/WOPI host | WOPI REST/JSON subset + HMAC-signed connector JSON/OpenAPI | planned/draft (connector ticket only) |
 | WebDAV | Server WebDAV endpoint; Host WebDAV client | RFC 4918 + ETag/lock/quota conventions | draft (server endpoint; client planned) |
 

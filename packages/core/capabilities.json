@@ -148,15 +148,27 @@
     },
     {
       "id": "ai.sidebar",
-      "matrix_ref": "AI:用户自配密钥 Sidebar 改写/翻译/总结",
-      "apps": ["client", "browser"],
-      "path": "Host/UI",
+      "matrix_ref": "AI:用户自配密钥 Sidebar 对话式整篇文档 Agent",
+      "apps": ["client", "browser", "server"],
+      "path": "Host/UI + View API",
       "status": "可用",
-      "evidence": "客户端直连 OpenAI 兼容/open-local Ollama，无全局密钥",
-      "test_ids": ["core:ai endpoint validation"],
+      "evidence": "客户端直连 OpenAI 兼容/本地 Ollama，无全局密钥；对话式 Agent 输出结构化命令经白名单过滤后直接修改整篇文档；规范 spec/ai-agent-v0.md + JSON Schema",
+      "test_ids": ["core:ai agent", "core:ai endpoint validation", "server:view-api collaboration"],
       "owner": "AI Lead",
       "lo_baseline": "n/a",
-      "patch_link": "dev-docs/Start/decisions/0018-cloud-collab-local-engine-sync.md"
+      "patch_link": "spec/ai-agent-v0.md"
+    },
+    {
+      "id": "ai.attribution",
+      "matrix_ref": "AI:AI 内容署名开关（username_AI 伪身份 / 用户身份）",
+      "apps": ["client", "browser", "server"],
+      "path": "Host/UI + View API",
+      "status": "可用",
+      "evidence": "用户本地开关 attribution=user|ai；服务端/本地引擎派生 ${username}_AI 非账号伪身份并写入 rev.committed/快照/审计；AI 无法修改开关；用户名禁止下划线",
+      "test_ids": ["core:ai identity", "server:ai attribution", "host:ai attribution"],
+      "owner": "AI Lead",
+      "lo_baseline": "n/a",
+      "patch_link": "spec/ai-agent-v0.md"
     },
     {
       "id": "extensions.mvp",

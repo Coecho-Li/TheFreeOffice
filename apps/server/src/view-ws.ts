@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  aiIdentityUsername,
   can,
   FRAME_TYPE_TILE_PNG,
   makeTilePng,
@@ -117,7 +118,9 @@ export class ViewSessionManager {
       if (session.ownerOfView(cmd.view_id) && session.ownerOfView(cmd.view_id) !== userId) throw new TfoError("E_VIEW_NOT_FOUND", "Unknown view_id");
       conn.views.add(cmd.view_id);
     }
-    const result = session.applyTransaction(userId, cmd.view_id, cmd);
+    const attribution = cmd.attribution === "ai" ? "ai" : "user";
+    const author = attribution === "ai" ? aiIdentityUsername(username) : undefined;
+    const result = session.applyTransaction(userId, cmd.view_id, cmd, Date.now(), author);
     rt.dirty = true;
     const ackSeq = result.ack.seq;
     if (!result.duplicate && result.event) {
@@ -138,17 +141,17 @@ export class ViewSessionManager {
           hash: ev.hash,
           ts: ev.ts,
           author: ev.author,
+          attribution: ev.attribution,
           view_id: ev.view_id,
           changed_ranges: ranges
         }),
         ackSeq
       );
       this.broadcast(docId, () => ({ type: "tiles.invalidated", rev: ev.rev, seq: ackSeq, rect: ranges[0] ?? { x: 0, y: 0, w: 1, h: 1 } }));
-      this.audit.append({ action: "doc.edit", actor: userId, target: docId, outcome: "allow", correlation_id: cmd.txn_id, metadata: { rev: ev.rev, view_id: cmd.view_id } });
+      this.audit.append({ action: "doc.edit", actor: userId, target: docId, outcome: "allow", correlation_id: cmd.txn_id, metadata: { rev: ev.rev, view_id: cmd.view_id, author: ev.author, attribution: ev.attribution } });
     } else if (result.duplicate) {
       if (conn.ws.readyState === 1) conn.ws.send(JSON.stringify({ type: "ack", ...result.ack, duplicate: true }));
     }
-    void username;
     return result;
   }
 

@@ -5,6 +5,8 @@
 
 export type DocKind = "writer" | "calc" | "impress" | "pdf";
 export type Permission = "owner" | "editor" | "viewer";
+/** Content attribution for AI-assisted edits; "ai" uses the pseudo identity `${username}_AI`. */
+export type AiAttribution = "user" | "ai";
 
 export type TextAlign = "left" | "center" | "right" | "justify";
 
@@ -72,6 +74,7 @@ export interface StoredSnapshot {
   hash: string;
   ts: number;
   author: string;
+  attribution?: AiAttribution;
   data: DocData;
 }
 
@@ -97,6 +100,8 @@ export interface InputCommand {
   seq: number;
   kind: InputKind | string;
   payload: Record<string, unknown>;
+  /** Optional content attribution metadata; server derives the actual author from the authenticated user. */
+  attribution?: AiAttribution;
 }
 
 export interface ChangedRange {

@@ -62,7 +62,7 @@
 | `cursor.update` | C→S | 广播 presence；服务器对其他连接发 `cursor.updated` |
 | `save.request` | C→S | 原子保存并推进持久化 ETag；回复 `save.status` |
 | `ping` / `pong` | C↔S | 应用层心跳；服务器同时每 15s 发 WebSocket ping |
-| `rev.committed` | S→all | 权威提交事件（含 `rev`、`parent_rev`、`hash`、`ts`、`author`、`view_id`、`changed_ranges`） |
+| `rev.committed` | S→all | 权威提交事件（含 `rev`、`parent_rev`、`hash`、`ts`、`author`、`attribution`、`view_id`、`changed_ranges`） |
 | `tiles.invalidated` | S→all | `{rev, seq, rect}` |
 | `session.closed` | S→all | 会话撤销/权限回收/文档删除 |
 | `permission.changed` | S→all | 权限降级；编辑器立即变只读 |
@@ -92,13 +92,21 @@
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
 - `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`；未提供字段保持原值。
 - `writer.addBlock`：`{id?, afterId?, blockType, text?, level?}`，在指定块后插入；`id` 由客户端生成时必须全局唯一，重复返回 `E_INVALID_PAYLOAD`。
+- `writer.insertBlock`：`{index?, block: {id, type, text, level?, ...formatting}}`，在零基索引位置插入完整块；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `writer.deleteBlock` 的逆操作使用）。
 - `writer.deleteBlock`：`{targetId}`；允许删除后为空但至少保留结构一致。
 - `calc.set`：`{row, col, value}`，空值清空单元格。
 - `slide.update`：`{slideId, title?, body?, notes?}`。
 - `impress.addSlide`：`{id?, afterId?, title?, body?, notes?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.insertSlide`：`{index?, slide: {id, title, body, notes?}}`，在零基索引位置插入完整幻灯片；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `impress.deleteSlide` 的逆操作使用）。
 - `impress.deleteSlide`：`{slideId}`。
 - `doc.setTitle`：`{title}`。
 - `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令必须提供可逆 payload，撤销栈与重做栈保持一致。
+
+### 3.1 AI 内容署名与 AI Agent
+
+- `input.command` 可带可选 `attribution`：`"user"`（默认）或 `"ai"`；其他值返回 `E_INVALID_MESSAGE`。真实用户名规则为 `^[a-zA-Z0-9.-]{3,64}$`（允许 `-`，禁止 `_`；`_` 保留给系统身份扩展）。
+- `attribution:"ai"` 时，服务器以已认证用户名派生非账号伪身份 `${username}_AI` 作为 `author`；`rev.committed` 与快照同时记录 `attribution:"ai"`。普通编辑保持现有账号作者行为与 `attribution:"user"`。完整契约见 `spec/ai-agent-v0.md`。
+- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含 `writer.insertBlock`、`impress.insertSlide`、`undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置、账号、权限或共享。
 
 确认规则：
 
@@ -132,8 +140,8 @@ v0 payload 为 PNG tile。“最小 PNG”实现用于合成数据；接入 LOK 
 
 ## 6. 错误码（摘要）
 
-`E_PROTOCOL_VERSION`、`E_TICKET_REQUIRED`、`E_TICKET_INVALID`、`E_ALREADY_HELLO`、`E_NOT_AUTHENTICATED`、`E_UNKNOWN_MESSAGE`、`E_INVALID_MESSAGE`、`E_INVALID_PAYLOAD`、`E_VIEW_NOT_FOUND`、`E_DOC_NOT_FOUND`、`E_TARGET_NOT_FOUND`、`E_FORBIDDEN`、`E_RATE_LIMITED`、`E_NOTHING_TO_UNDO`、`E_NOTHING_TO_REDO`、`E_UNEXPECTED_BINARY`、`E_FRAME_INVALID`、`E_INTERNAL`。
+`E_PROTOCOL_VERSION`、`E_TICKET_REQUIRED`、`E_TICKET_INVALID`、`E_ALREADY_HELLO`、`E_NOT_AUTHENTICATED`、`E_UNKNOWN_MESSAGE`、`E_INVALID_MESSAGE`、`E_INVALID_PAYLOAD`、`E_VIEW_NOT_FOUND`、`E_DOC_NOT_FOUND`、`E_TARGET_NOT_FOUND`、`E_COMMAND_UNSUPPORTED`、`E_FORBIDDEN`、`E_RATE_LIMITED`、`E_NOTHING_TO_UNDO`、`E_NOTHING_TO_REDO`、`E_UNEXPECTED_BINARY`、`E_FRAME_INVALID`、`E_INTERNAL`。
 
 ## 7. 一致性套件
 
-`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts` 与 `packages/core/test/core.test.ts` 为可执行证据。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`、`packages/core/src/capabilities.json`、本规范与一致性用例。
+`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts` 与 `packages/core/test/core.test.ts` 为可执行证据。机器可读 Schema 位于 `spec/schema/view/v0/`（`input-command.schema.json`、`rev-committed.schema.json`）。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`、`packages/core/src/capabilities.json`、本规范、Schema 与一致性用例。

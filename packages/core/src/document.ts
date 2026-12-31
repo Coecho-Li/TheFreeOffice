@@ -3,7 +3,8 @@
  * The same code drives server authoritative state and the local engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { TfoError, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type StoredSnapshot, type TextAlign, type WriterBlock } from "./types.ts";
+import { TfoError, type AiAttribution, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type StoredSnapshot, type TextAlign, type WriterBlock } from "./types.ts";
+import { aiIdentityUsername } from "./identity.ts";
 
 let idCounter = 0;
 export function newId(prefix = "id"): string {
@@ -266,6 +267,7 @@ export interface CommittedEvent {
   hash: string;
   ts: number;
   author: string;
+  attribution: AiAttribution;
   view_id: string;
   changed_ranges: ChangedRange[];
 }
@@ -334,7 +336,7 @@ export class DocSession {
     return this.viewOwners.get(viewId);
   }
 
-  applyTransaction(userId: string, viewId: string, cmd: InputCommand, now = Date.now()): ApplyTxnResult {
+  applyTransaction(userId: string, viewId: string, cmd: InputCommand, now = Date.now(), authorOverride?: string): ApplyTxnResult {
     const idemKey = `${viewId}\u0000${cmd.txn_id}`;
     const prior = this.idempotency.get(idemKey);
     if (prior) return { ...prior, duplicate: true };
@@ -342,6 +344,8 @@ export class DocSession {
       throw new TfoError("E_INVALID_PAYLOAD", "txn_id must be 1..128 chars");
     }
     this.bindView(viewId, userId);
+    const attribution: AiAttribution = cmd.attribution === "ai" ? "ai" : "user";
+    const author = authorOverride ?? (attribution === "ai" ? aiIdentityUsername(userId) : userId);
 
     let record: TransactionRecord;
     let changed: ChangedRange[] = [];
@@ -385,7 +389,7 @@ export class DocSession {
     this.rev += 1;
     const hash = docHash(this.doc);
     const ts = now;
-    this.rememberSnapshot({ rev: this.rev, parentRev, hash, ts, author: userId, data: cloneDoc(this.doc) });
+    this.rememberSnapshot({ rev: this.rev, parentRev, hash, ts, author, attribution, data: cloneDoc(this.doc) });
     this.seq += 1;
     const event: CommittedEvent = {
       type: "rev.committed",
@@ -393,7 +397,8 @@ export class DocSession {
       parent_rev: parentRev,
       hash,
       ts,
-      author: userId,
+      author,
+      attribution,
       view_id: viewId,
       changed_ranges: changed
     };
@@ -444,11 +449,15 @@ export function validateInputCommand(raw: unknown): InputCommand {
   if (o.payload !== undefined && (typeof o.payload !== "object" || o.payload === null || Array.isArray(o.payload))) {
     throw new TfoError("E_INVALID_MESSAGE", "payload must be an object");
   }
+  if (o.attribution !== undefined && o.attribution !== "user" && o.attribution !== "ai") {
+    throw new TfoError("E_INVALID_MESSAGE", "attribution must be \"user\" or \"ai\"");
+  }
   return {
     view_id: o.view_id,
     txn_id: o.txn_id,
     seq: o.seq,
     kind: o.kind,
-    payload: (o.payload as Record<string, unknown>) ?? {}
+    payload: (o.payload as Record<string, unknown>) ?? {},
+    ...(o.attribution !== undefined ? { attribution: o.attribution as AiAttribution } : {})
   };
 }

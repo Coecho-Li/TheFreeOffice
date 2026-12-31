@@ -116,6 +116,12 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     assert.equal(alice.user.role, "admin");
     const bob = await register(base, "bob");
     assert.equal(bob.user.role, "user");
+    const badUsername = await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "bad_name", password: "correct horse battery" })
+    });
+    assert.equal(badUsername.status, 400);
 
     const meRes = await fetch(`${base}/api/auth/me`, { headers: { cookie: alice.cookie } });
     assert.equal(meRes.status, 200);
@@ -184,6 +190,15 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     assert.match(got.snapshot.data.writer.blocks[0]!.text, /2026$/);
     assert.equal(got.meta.rev, 3);
     assert.match(got.meta.etag, /^"doc-3-/);
+
+    // AI content attribution wraps edits as username_AI without creating an account.
+    ws.send({ type: "input.command", view_id: viewId, txn_id: "ai1", seq: 4, kind: "doc.setTitle", payload: { title: "Plan AI" }, attribution: "ai" });
+    const aiAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "ai1");
+    assert.equal(aiAck.status, "ok");
+    assert.equal(aiAck.rev, 4);
+    const aiCommitted = await ws.waitFor((m) => m.type === "rev.committed" && m.rev === 4);
+    assert.equal(aiCommitted.author, "alice_AI");
+    assert.equal(aiCommitted.attribution, "ai");
 
     // ---- viewer sharing: read only over WS ----
     const shareRes = await fetch(`${base}/api/docs/${docId}/share`, {

@@ -10,6 +10,8 @@ import {
   applyCommand,
   newId,
   plainText,
+  type AiAttribution,
+  type AiDocumentCommand,
   type DocData,
   type DocKind,
   type Permission,
@@ -72,6 +74,7 @@ export interface EditorWorkspaceProps {
   onSave?: () => Promise<unknown>;
   onClose?: () => void;
   title?: string;
+  username?: string;
 }
 
 type RibbonTab = "file" | "home" | "insert" | "layout" | "review" | "view";
@@ -207,7 +210,7 @@ function RibbonGroup({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title }: EditorWorkspaceProps) {
+export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username }: EditorWorkspaceProps) {
   const [doc, setDoc] = useState<DocData | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
@@ -580,27 +583,60 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     setZoomClamped(available / 840);
   };
 
-  /* ------------------------- AI apply / insert ----------------------------- */
+  /* ---------------------- AI direct document edits ------------------------ */
 
-  const applyAiReplace = (text: string) => {
-    if (!doc) return;
-    if (doc.kind === "writer" || doc.kind === "pdf") replaceText(selectedId, text);
-    else if (doc.kind === "impress" && selectedSlide) updateSlide(selectedSlide.id, { body: text });
-    else if (doc.kind === "calc") {
-      const [r, c] = selectedId.split(",").map(Number);
-      setCell(r ?? 0, c ?? 0, text, false);
-    }
-  };
-  const applyAiInsert = (text: string) => {
-    if (!doc) return;
-    if (doc.kind === "writer") addBlockAfter(selectedId, "paragraph", text);
-    else if (doc.kind === "impress") addSlide(t("newSlideTitle"), text);
-    else if (doc.kind === "pdf") replaceText(selectedId, `${blockText(doc, selectedId)}\n${text}`);
-    else if (doc.kind === "calc") {
-      const [r, c] = selectedId.split(",").map(Number);
-      setCell(Math.min((r ?? 0) + 1, (doc.calc?.sheet.rows ?? 1) - 1), c ?? 0, text, true);
-    }
-  };
+  const executeAiCommands = useCallback(
+    async (commands: AiDocumentCommand[], attribution: AiAttribution): Promise<{ applied: number; errors: string[] }> => {
+      if (!doc) return { applied: 0, errors: [t("loadingDocument")] };
+      if (readonly) return { applied: 0, errors: [t("aiReadOnly")] };
+      let working = doc;
+      let applied = 0;
+      const errors: string[] = [];
+      const options = attribution === "ai" ? { attribution: "ai" as const } : undefined;
+      for (const raw of commands) {
+        const kind = raw.kind;
+        const payload: Record<string, unknown> = { ...raw.payload };
+        if (kind === "writer.addBlock" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("b");
+        if (kind === "impress.addSlide" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("s");
+        if (kind === "writer.insertBlock") {
+          const block: Record<string, unknown> =
+            payload.block && typeof payload.block === "object" && !Array.isArray(payload.block) ? { ...(payload.block as Record<string, unknown>) } : {};
+          if (typeof block.id !== "string" || !block.id) block.id = newId("b");
+          payload.block = block;
+        }
+        if (kind === "impress.insertSlide") {
+          const slide: Record<string, unknown> =
+            payload.slide && typeof payload.slide === "object" && !Array.isArray(payload.slide) ? { ...(payload.slide as Record<string, unknown>) } : {};
+          if (typeof slide.id !== "string" || !slide.id) slide.id = newId("s");
+          payload.slide = slide;
+        }
+        try {
+          if (kind === "undo" || kind === "redo") {
+            // Undo/redo are authoritative per-user server stacks; wait for the
+            // document sync so later commands in the same AI batch see the result.
+            client.sendCommand(kind, payload, options);
+            const snap = await client.sync();
+            working = snap.data;
+            applied += 1;
+            continue;
+          }
+          const result = applyCommand(working, kind, payload);
+          client.sendCommand(kind, payload, options);
+          working = result.doc;
+          applied += 1;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+          break;
+        }
+      }
+      if (applied > 0) {
+        setDoc(working);
+        setSelectedId((prev) => (hasSelection(working, prev) ? prev : defaultSelection(working)));
+      }
+      return { applied, errors };
+    },
+    [client, doc, readonly, t]
+  );
 
   /* ------------------------- command palette ------------------------------ */
 
@@ -1404,8 +1440,9 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           selectedText={selectedText}
           doc={doc}
           locale={locale}
-          onReplace={applyAiReplace}
-          onInsert={applyAiInsert}
+          username={username}
+          readOnly={readonly}
+          onExecuteCommands={executeAiCommands}
         />
 
         <aside className="editor-rail" role="toolbar" aria-label={t("viewGroup")} aria-orientation="vertical">

@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import {
+  aiIdentityUsername,
   createDocData,
   DocSession,
   docHash,
@@ -160,8 +161,10 @@ export class LocalEngine {
       }
       case "command": {
         const d = this.doc(String(p.docId ?? ""));
-        const cmd = validateInputCommand({ view_id: p.view_id, txn_id: p.txn_id, seq: p.seq, kind: p.kind, payload: p.payload }) as InputCommand;
-        const result = d.session.applyTransaction("local-user", cmd.view_id, cmd);
+        const cmd = validateInputCommand({ view_id: p.view_id, txn_id: p.txn_id, seq: p.seq, kind: p.kind, payload: p.payload, attribution: p.attribution }) as InputCommand;
+        const username = typeof p.username === "string" && p.username ? p.username : "local-user";
+        const author = cmd.attribution === "ai" ? aiIdentityUsername(username) : undefined;
+        const result = d.session.applyTransaction("local-user", cmd.view_id, cmd, Date.now(), author);
         d.dirty = true;
         return { ack: result.ack, event: result.event ?? null, duplicate: Boolean(result.duplicate) };
       }

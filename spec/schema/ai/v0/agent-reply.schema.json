@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/ai/v0/agent-reply.schema.json",
+  "title": "TheFreeOffice AI document agent reply v0",
+  "description": "Structured reply expected from the user-configured chat model. Unknown fields are ignored by the host; commands outside the user-editable View API command allowlist are discarded and can never modify AI settings, accounts, permissions or sharing.",
+  "type": "object",
+  "required": ["message", "commands"],
+  "properties": {
+    "message": { "type": "string" },
+    "commands": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["kind", "payload"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text.insert",
+              "text.delete",
+              "format.block",
+              "writer.addBlock",
+              "writer.deleteBlock",
+              "writer.insertBlock",
+              "calc.set",
+              "slide.update",
+              "impress.addSlide",
+              "impress.deleteSlide",
+              "impress.insertSlide",
+              "doc.setTitle",
+              "undo",
+              "redo"
+            ]
+          },
+          "payload": { "type": "object" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

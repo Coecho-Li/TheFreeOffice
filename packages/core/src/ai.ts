@@ -1,10 +1,15 @@
 /**
- * User-configured AI thin client (no global server key).
+ * User-configured AI thin client (no global server key) and whole-document
+ * editing agent protocol. AI edits enter the authoritative document stream as
+ * ordinary semantic View API commands; AI can never change AI settings such as
+ * endpoint, key, model or content-attribution switch.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
+import type { AiAttribution, DocData } from "./types.ts";
 
 export type AiAction = "rewrite" | "translate" | "summarize";
 export type AiProviderKind = "openai-compatible" | "ollama";
+export type AiChatRole = "system" | "user" | "assistant";
 
 export interface AiConfig {
   provider: AiProviderKind;
@@ -12,6 +17,22 @@ export interface AiConfig {
   apiKey: string;
   model: string;
   language: string;
+  /** User-only content attribution switch; defaults to "user". */
+  attribution?: AiAttribution;
+}
+
+export const DEFAULT_AI_CONFIG: AiConfig & { attribution: AiAttribution } = {
+  provider: "openai-compatible",
+  endpoint: "https://api.openai.com/v1",
+  apiKey: "",
+  model: "gpt-4o-mini",
+  language: "en",
+  attribution: "user"
+};
+
+export interface AiChatMessage {
+  role: AiChatRole;
+  content: string;
 }
 
 export interface AiRequest {
@@ -22,7 +43,64 @@ export interface AiRequest {
   fetchImpl?: typeof fetch;
 }
 
-export function buildMessages(action: AiAction, text: string, language = "en"): { role: "system" | "user"; content: string }[] {
+export interface AiDocumentCommand {
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AiAgentRequest {
+  config: AiConfig;
+  doc: DocData;
+  /** Conversation history before userMessage. */
+  messages?: AiChatMessage[];
+  userMessage: string;
+  /** Optional selected text supplied as read-only context. */
+  selection?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface AiAgentResponse {
+  reply: string;
+  commands: AiDocumentCommand[];
+  raw: string;
+}
+
+/** Same complete document-mutating command set the user has through the View API UI. */
+export const AI_DOCUMENT_COMMAND_KINDS = [
+  "text.insert",
+  "text.delete",
+  "format.block",
+  "writer.addBlock",
+  "writer.deleteBlock",
+  "writer.insertBlock",
+  "calc.set",
+  "slide.update",
+  "impress.addSlide",
+  "impress.deleteSlide",
+  "impress.insertSlide",
+  "doc.setTitle",
+  "undo",
+  "redo"
+] as const;
+
+export const AI_DOCUMENT_COMMAND_GUIDE = [
+  "- text.insert {targetId, offset?, text}: insert into a Writer block or PDF page text.",
+  "- text.delete {targetId, offset?, length}: delete text from a Writer block or PDF page text.",
+  "- format.block {targetId, blockType?: \"paragraph\"|\"heading\"|\"list\", level?: 1..6, bold?, italic?, underline?, strike?, align?: \"left\"|\"center\"|\"right\"|\"justify\", fontSize?: 8..96, fontFamily?, color?: \"#rrggbb\"}.",
+  "- writer.addBlock {id?, afterId?, blockType?: \"paragraph\"|\"heading\"|\"list\", text?, level?: 1..6}: add a Writer block; omit afterId to append.",
+  "- writer.insertBlock {index?, block: {id, type: \"paragraph\"|\"heading\"|\"list\", text, level?, ...formatting}}: insert a full Writer block at a zero-based index.",
+  "- writer.deleteBlock {targetId}: delete a Writer block (at least one block must remain).",
+  "- calc.set {row, col, value}: set a zero-based Calc cell; empty string clears it.",
+  "- slide.update {slideId, title?, body?, notes?}: update an Impress slide.",
+  "- impress.addSlide {id?, afterId?, title?, body?, notes?}: add an Impress slide; omit afterId to append.",
+  "- impress.insertSlide {index?, slide: {id, title, body, notes?}}: insert a full Impress slide at a zero-based index.",
+  "- impress.deleteSlide {slideId}: delete an Impress slide (at least one slide must remain).",
+  "- doc.setTitle {title}: change the document title.",
+  "- undo {}: undo the current user's most recent transaction.",
+  "- redo {}: redo the current user's most recently undone transaction."
+].join("\n");
+
+export function buildMessages(action: AiAction, text: string, language = "en"): AiChatMessage[] {
   const system =
     action === "translate"
       ? `You are a professional translator. Translate the user's text into ${language}. Return only the translated text.`
@@ -47,14 +125,75 @@ export function validateAiEndpoint(endpoint: string): boolean {
   }
 }
 
-export async function runAi(req: AiRequest): Promise<string> {
-  const { config, action, text } = req;
-  if (!text.trim()) throw new Error("No selected text");
+export function buildAgentSystemPrompt(doc: DocData, selection?: string): string {
+  const docJson = JSON.stringify(doc);
+  const selected = selection?.trim() ? `\n\nCurrent selection (read-only context):\n${selection.slice(0, 4000)}` : "";
+  return [
+    "You are the AI document editing agent embedded in TheFreeOffice.",
+    "You can directly edit the ENTIRE current document using exactly the same semantic document commands available to the user. Read the current document JSON, reason about the user's request, and emit the commands needed to apply changes directly.",
+    "The AI provider settings, API key, endpoint, model and the AI content-attribution switch are user-only settings. You cannot view or change them, and must never emit commands that attempt to change AI settings, accounts, permissions, sharing or access control.",
+    'Return ONLY one JSON object with this exact shape: {"message": string, "commands": [{"kind": string, "payload": object}]}. Do not wrap it in prose. Use an empty commands array when no document edit is needed.',
+    `Allowed command kinds: ${AI_DOCUMENT_COMMAND_KINDS.join(", ")}.`,
+    `Command reference:\n${AI_DOCUMENT_COMMAND_GUIDE}`,
+    "Rules: use exact existing IDs and offsets from the current document JSON; offsets are UTF-16 code unit positions; never invent IDs for existing objects. For a new block/slide, provide a unique id only if a later command in the same response must reference it, otherwise omit id (the host fills a missing id). Commands are applied in order against the current user's document history; undo/redo affect only that user's stack. Keep destructive edits minimal and preserve content the user did not ask to change. Reply in the user's language.",
+    `Current document JSON:\n${docJson}${selected}`
+  ].join("\n\n");
+}
+
+/** Validate/filter model-proposed commands to the user-editable document command allowlist. */
+export function normalizeAiCommands(input: unknown): AiDocumentCommand[] {
+  if (!Array.isArray(input)) return [];
+  const allowed = new Set<string>(AI_DOCUMENT_COMMAND_KINDS);
+  const commands: AiDocumentCommand[] = [];
+  for (const item of input.slice(0, 200)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const kind = typeof obj.kind === "string" ? obj.kind : "";
+    if (!allowed.has(kind)) continue;
+    const payloadRaw = obj.payload;
+    if (!payloadRaw || typeof payloadRaw !== "object" || Array.isArray(payloadRaw)) continue;
+    commands.push({ kind, payload: { ...(payloadRaw as Record<string, unknown>) } });
+  }
+  return commands;
+}
+
+/** Parse an agent reply, tolerating markdown code fences or a single JSON object in prose. */
+export function parseAiAgentReply(raw: string): { reply: string; commands: AiDocumentCommand[] } {
+  const text = String(raw ?? "").trim();
+  if (!text) return { reply: "", commands: [] };
+  let candidate = text;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidate = fenced[1].trim();
+  if (!candidate.startsWith("{")) {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) candidate = candidate.slice(start, end + 1);
+  }
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const o = parsed as Record<string, unknown>;
+      const reply = typeof o.message === "string" ? o.message : typeof o.reply === "string" ? o.reply : "";
+      const rawCommands = Array.isArray(o.commands)
+        ? o.commands
+        : Array.isArray(o.operations)
+          ? o.operations
+          : Array.isArray(o.actions)
+            ? o.actions
+            : [];
+      return { reply: reply.trim(), commands: normalizeAiCommands(rawCommands) };
+    }
+  } catch {
+    /* fall through to plain text reply */
+  }
+  return { reply: text, commands: [] };
+}
+
+async function chatCompletion(config: AiConfig, messages: AiChatMessage[], fetchImpl?: typeof fetch): Promise<string> {
   if (!validateAiEndpoint(config.endpoint)) throw new Error("AI endpoint must use HTTPS (or loopback HTTP for Ollama)");
   if (config.provider === "openai-compatible" && !config.apiKey) throw new Error("API key is required for OpenAI-compatible endpoints");
   if (!config.model) throw new Error("Model name is required");
-  const fetchFn = req.fetchImpl ?? fetch;
-  const messages = buildMessages(action, text, req.language ?? config.language);
+  const fetchFn = fetchImpl ?? fetch;
   if (config.provider === "ollama") {
     const url = config.endpoint.replace(/\/+$/, "") + "/api/chat";
     const res = await fetchFn(url, {
@@ -76,4 +215,29 @@ export async function runAi(req: AiRequest): Promise<string> {
   if (!res.ok) throw new Error(`AI endpoint error: HTTP ${res.status}`);
   const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   return data.choices?.[0]?.message?.content ?? "";
+}
+
+export async function runAi(req: AiRequest): Promise<string> {
+  const { config, action, text } = req;
+  if (!text.trim()) throw new Error("No selected text");
+  const messages = buildMessages(action, text, req.language ?? config.language);
+  return await chatCompletion(config, messages, req.fetchImpl);
+}
+
+/** Ask the AI to edit the whole document with semantic View API commands. */
+export async function runAiAgent(req: AiAgentRequest): Promise<AiAgentResponse> {
+  const userMessage = req.userMessage.trim();
+  if (!userMessage) throw new Error("No user message");
+  const history = (req.messages ?? [])
+    .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim() !== "")
+    .slice(-16)
+    .map((m) => ({ role: m.role, content: m.content }));
+  const messages: AiChatMessage[] = [
+    { role: "system", content: buildAgentSystemPrompt(req.doc, req.selection) },
+    ...history,
+    { role: "user", content: userMessage }
+  ];
+  const raw = await chatCompletion(req.config, messages, req.fetchImpl);
+  const parsed = parseAiAgentReply(raw);
+  return { ...parsed, raw };
 }

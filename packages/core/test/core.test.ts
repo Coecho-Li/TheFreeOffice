@@ -7,6 +7,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  AI_DOCUMENT_COMMAND_KINDS,
+  aiIdentityUsername,
   applyCommand,
   buildA11yMirror,
   buildMessages,
@@ -20,11 +22,14 @@ import {
   encodeFrame,
   FRAME_TYPE_TILE_PNG,
   makeTilePng,
+  isValidUsername,
   negotiateCapabilities,
+  parseAiAgentReply,
   pickPrimaryStatus,
   plainText,
   processSyncQueue,
   resolveConflict,
+  runAiAgent,
   SERVER_CAPABILITIES,
   t,
   validateAiEndpoint,
@@ -186,4 +191,69 @@ test("permissions, i18n, a11y mirror and AI client validation", () => {
   assert.equal(validateAiEndpoint("file:///etc/passwd"), false);
   assert.equal(buildMessages("translate", "hi", "zh-CN")[0]!.content.includes("zh-CN"), true);
   assert.equal(docHash(doc).length, 8);
+});
+
+test("AI agent: identity rules, attributed edits and command-only replies", async () => {
+  assert.equal(isValidUsername("alice-1"), true);
+  assert.equal(isValidUsername("alice_1"), false);
+  assert.equal(aiIdentityUsername("alice"), "alice_AI");
+  assert.throws(() => aiIdentityUsername("alice_1"));
+  const allKinds = [
+    "text.insert", "text.delete", "format.block", "writer.addBlock", "writer.deleteBlock", "writer.insertBlock",
+    "calc.set", "slide.update", "impress.addSlide", "impress.deleteSlide", "impress.insertSlide",
+    "doc.setTitle", "undo", "redo"
+  ];
+  assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
+
+  const doc = createDocData("writer", "Agent");
+  const blockId = doc.writer!.blocks[1]!.id;
+  const session = new DocSession(doc, 0);
+  const cmd = validateInputCommand({
+    view_id: "viewAI",
+    txn_id: "ai1",
+    seq: 1,
+    kind: "text.insert",
+    payload: { targetId: blockId, offset: 0, text: "AI " },
+    attribution: "ai"
+  });
+  assert.equal(cmd.attribution, "ai");
+  assert.throws(() => validateInputCommand({ view_id: "v", txn_id: "t", seq: 1, kind: "doc.setTitle", payload: {}, attribution: "robot" }), TfoError);
+  const result = session.applyTransaction("alice", "viewAI", cmd);
+  assert.equal(result.event?.author, "alice_AI");
+  assert.equal(result.event?.attribution, "ai");
+  assert.equal(session.currentSnapshot().author, "alice_AI");
+  assert.equal(session.currentSnapshot().attribution, "ai");
+
+  const parsed = parseAiAgentReply(
+    '```json\n{"message":"Updated","commands":[{"kind":"doc.setTitle","payload":{"title":"New"}},{"kind":"ai.setConfig","payload":{"attribution":"user"}}]}\n```'
+  );
+  assert.equal(parsed.reply, "Updated");
+  assert.deepEqual(parsed.commands, [{ kind: "doc.setTitle", payload: { title: "New" } }]);
+  let edited = doc;
+  for (const command of parsed.commands) edited = applyCommand(edited, command.kind, command.payload).doc;
+  assert.equal(edited.title, "New");
+  const parsedAll = parseAiAgentReply(
+    '{"message":"Edit","commands":[{"kind":"writer.insertBlock","payload":{"block":{"id":"b1","type":"paragraph","text":"x"}}},{"kind":"undo","payload":{}},{"kind":"ai.setConfig","payload":{"attribution":"user"}}]}'
+  );
+  assert.deepEqual(parsedAll.commands.map((c) => c.kind), ["writer.insertBlock", "undo"]);
+
+  let requestBody = "";
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    requestBody = String(init?.body ?? "");
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(parsed) } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  };
+  const agent = await runAiAgent({
+    config: { provider: "openai-compatible", endpoint: "https://api.example.com/v1", apiKey: "k", model: "m", language: "en", attribution: "ai" },
+    doc,
+    messages: [],
+    userMessage: "Rename the document",
+    fetchImpl: fakeFetch
+  });
+  assert.equal(agent.reply, "Updated");
+  assert.equal(agent.commands.length, 1);
+  assert.match(requestBody, /user-only settings/);
+  assert.match(requestBody, /Current document JSON/);
 });

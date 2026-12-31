@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export * from "./identity.ts";
 export * from "./permissions.ts";
 export * from "./document.ts";
 export * from "./protocol.ts";

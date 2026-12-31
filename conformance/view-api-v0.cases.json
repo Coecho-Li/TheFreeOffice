@@ -1,20 +1,96 @@
 {
   "suite": "tfo-view-v0",
   "version": "0.1.0",
-  "protocol": { "name": "tfo-view", "major": 0, "subprotocol": "tfo-view.v0" },
+  "protocol": {
+    "name": "tfo-view",
+    "major": 0,
+    "subprotocol": "tfo-view.v0"
+  },
   "cases": [
-    { "id": "handshake.requires-subprotocol", "expected": "HTTP 426 without Sec-WebSocket-Protocol: tfo-view.v0", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "handshake.origin-allowlist", "expected": "WS upgrade rejected for unregistered Origin", "evidence": "apps/server/src/view-ws.ts" },
-    { "id": "handshake.ticket-single-use", "expected": "Second hello with same ticket closes 4401 E_TICKET_INVALID", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "handshake.capability-negotiation", "expected": "Intersection with server mandatory fields; warnings on unsupported offers", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "doc.attach.snapshot", "expected": "doc.attached returns rev, permission, readonly and snapshot", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "input.txn-idempotent", "expected": "Duplicate (view_id, txn_id) returns duplicate ack without new rev", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "input.permission-viewer-rejected", "expected": "Viewer input.command acknowledged rejected E_FORBIDDEN", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "undo.per-user-isolation", "expected": "Undo stacks isolated by user id", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "binary.frame-header-20-bytes", "expected": "Magic TFO0, version 0, type 1, u64 seq, u32 length", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "tile.png-magic", "expected": "Tile payload is a PNG (89 50 4E 47 0D 0A 1A 0A)", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "reconnect.replay", "expected": "Replay since last_event_seq or resync_required when buffer overflowed", "evidence": "packages/core/test/core.test.ts" },
-    { "id": "save.etag-cas", "expected": "save.request persists snapshot and advances ETag; conflicting save rejected", "evidence": "apps/server/test/server.test.ts" },
-    { "id": "binary.client-frame-rejected", "expected": "Client binary frame returns E_UNEXPECTED_BINARY", "evidence": "apps/server/src/view-ws.ts" }
+    {
+      "id": "handshake.requires-subprotocol",
+      "expected": "HTTP 426 without Sec-WebSocket-Protocol: tfo-view.v0",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "handshake.origin-allowlist",
+      "expected": "WS upgrade rejected for unregistered Origin",
+      "evidence": "apps/server/src/view-ws.ts"
+    },
+    {
+      "id": "handshake.ticket-single-use",
+      "expected": "Second hello with same ticket closes 4401 E_TICKET_INVALID",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "handshake.capability-negotiation",
+      "expected": "Intersection with server mandatory fields; warnings on unsupported offers",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "doc.attach.snapshot",
+      "expected": "doc.attached returns rev, permission, readonly and snapshot",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "input.txn-idempotent",
+      "expected": "Duplicate (view_id, txn_id) returns duplicate ack without new rev",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "input.permission-viewer-rejected",
+      "expected": "Viewer input.command acknowledged rejected E_FORBIDDEN",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "undo.per-user-isolation",
+      "expected": "Undo stacks isolated by user id",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "binary.frame-header-20-bytes",
+      "expected": "Magic TFO0, version 0, type 1, u64 seq, u32 length",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "tile.png-magic",
+      "expected": "Tile payload is a PNG (89 50 4E 47 0D 0A 1A 0A)",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "reconnect.replay",
+      "expected": "Replay since last_event_seq or resync_required when buffer overflowed",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "save.etag-cas",
+      "expected": "save.request persists snapshot and advances ETag; conflicting save rejected",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "binary.client-frame-rejected",
+      "expected": "Client binary frame returns E_UNEXPECTED_BINARY",
+      "evidence": "apps/server/src/view-ws.ts"
+    },
+    {
+      "id": "identity.username-rules",
+      "expected": "Usernames allow '-' and reject '_'; '_' is reserved for system identities like username_AI",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "input.attribution-ai",
+      "expected": "input.command attribution=ai derives author username_AI and rev.committed attribution=ai without creating an account",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "input.attribution-invalid",
+      "expected": "Unknown attribution value rejected with E_INVALID_MESSAGE",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "ai.agent-direct-editing",
+      "expected": "AI agent reply commands are filtered to the user-editable semantic command set and applied through input.command",
+      "evidence": "packages/core/test/core.test.ts"
+    }
   ]
 }

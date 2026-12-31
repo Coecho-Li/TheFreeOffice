@@ -10,12 +10,20 @@
       "visibility": "public",
       "boundary": "browser/desktop/mobile UI <-> server or Host local gateway (WSS /view)",
       "transport": "WebSocket subprotocol tfo-view.v0; JSON text frames + server->client binary frames",
-      "standards": ["WebSocket", "JSON Schema 2020-12", "binary frame IDL", "AsyncAPI 3 (planned)"],
+      "standards": [
+        "WebSocket",
+        "JSON Schema 2020-12",
+        "binary frame IDL",
+        "AsyncAPI 3 (planned)"
+      ],
       "auth": "one-time ticket in first hello frame; Origin allowlist; per-command permission re-check",
       "spec": "spec/view-api-v0.md",
-      "schemas": [],
+      "schemas": [
+        "spec/schema/view/v0/input-command.schema.json",
+        "spec/schema/view/v0/rev-committed.schema.json"
+      ],
       "conformance": "conformance/view-api-v0.cases.json",
-      "notes": "MVP shape implemented; normative JSON schemas, binary IDL file, AsyncAPI and executable runner pending."
+      "notes": "MVP shape implemented incl. AI attribution metadata and schema artifacts; binary IDL/AsyncAPI and executable runner pending."
     },
     {
       "id": "tfo-host-api",
@@ -24,7 +32,11 @@
       "visibility": "public",
       "boundary": "bundled Web UI <-> native Host loopback gateway (/host, /view)",
       "transport": "HTTP/1.1 loopback + WebSocket; JSON bodies/events",
-      "standards": ["OpenAPI 3.1 (planned)", "JSON Schema 2020-12", "AsyncAPI 3 (events, planned)"],
+      "standards": [
+        "OpenAPI 3.1 (planned)",
+        "JSON Schema 2020-12",
+        "AsyncAPI 3 (events, planned)"
+      ],
       "auth": "one-time bootstrap -> HttpOnly SameSite=Strict tfo_host cookie + CSRF token; Origin exact check; loopback only",
       "spec": "docs/architecture/host-web-bridge.md",
       "schemas": [],
@@ -38,7 +50,10 @@
       "visibility": "internal",
       "boundary": "Qt WebEngine/Android WebView <-> native Host PlatformPort",
       "transport": "JSON-RPC 2.0 over QWebChannel/typed message bridge or loopback; same method schema on both Hosts",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12"
+      ],
       "auth": "in-process typed bridge with host-controlled allowlist; no arbitrary host object exposure",
       "spec": "docs/architecture/host-web-bridge.md",
       "schemas": [],
@@ -52,7 +67,11 @@
       "visibility": "internal",
       "boundary": "Host main process <-> local engine process",
       "transport": "length-prefixed frames over UDS (Linux) / named pipe (Windows) / Binder or local socket (Android); JSON-RPC 2.0 control + binary frames",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12", "binary frame IDL"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12",
+        "binary frame IDL"
+      ],
       "auth": "OS peer permissions + per-launch connection token; opaque storage capability handles (no raw paths)",
       "spec": "docs/architecture/host-engine-ipc.md",
       "schemas": [],
@@ -66,7 +85,11 @@
       "visibility": "internal",
       "boundary": "WSD <-> ForKit/Kit processes",
       "transport": "private framed IPC; JSON-RPC 2.0 control + binary tile frames; event stream",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12", "binary frame IDL"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12",
+        "binary frame IDL"
+      ],
       "auth": "supervisor-issued per-process token/pipe; sandboxed Kit; no network",
       "spec": "docs/architecture/lok-engine-process.md",
       "schemas": [],
@@ -80,7 +103,11 @@
       "visibility": "internal",
       "boundary": "WSD/Host/engine adapter <-> PDF surgery worker",
       "transport": "internal HTTP/JSON-RPC 2.0 with OpenAPI/JSON Schema; binary document/tile payloads",
-      "standards": ["OpenAPI 3.1", "JSON-RPC 2.0", "JSON Schema 2020-12"],
+      "standards": [
+        "OpenAPI 3.1",
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12"
+      ],
       "auth": "internal service auth / local socket permissions; capability-scoped temp files only",
       "spec": "docs/architecture/pdf.md",
       "schemas": [],
@@ -94,7 +121,11 @@
       "visibility": "plugin",
       "boundary": "extension package (.tfoext) <-> installer/host",
       "transport": "zip archive with normalized manifest.json + module/signature files",
-      "standards": ["JSON Schema 2020-12", "Ed25519/minisign (optional OpenPGP)", "SHA-256"],
+      "standards": [
+        "JSON Schema 2020-12",
+        "Ed25519/minisign (optional OpenPGP)",
+        "SHA-256"
+      ],
       "auth": "signature/hash verification at install and activation; server rejects unsigned by default",
       "spec": "docs/architecture/extensions.md",
       "schemas": [],
@@ -108,7 +139,10 @@
       "visibility": "plugin",
       "boundary": "Wasm extension worker <-> host supervisor/broker",
       "transport": "length-prefixed JSON-RPC 2.0 over stdio/pipe; events as notifications; bounded binary payloads",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12"
+      ],
       "auth": "activation handle issued after explicit grants; every RPC checked for capability/scope/params/limits; no WASI",
       "spec": "docs/architecture/extensions.md",
       "schemas": [],
@@ -122,7 +156,10 @@
       "visibility": "internal",
       "boundary": "Host/engine <-> FAL/SAF/WebDAV storage provider; server <-> storage adapters",
       "transport": "JSON-RPC 2.0 + JSON Schema (or internal typed interface with schema conformance)",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12"
+      ],
       "auth": "opaque DocumentRef/capability handles; Keychain/Keystore for credentials; no raw path exposure to Web UI",
       "spec": "docs/architecture/storage-and-sync.md",
       "schemas": [],
@@ -136,7 +173,10 @@
       "visibility": "internal",
       "boundary": "Host/server <-> document and WebDAV lock manager",
       "transport": "JSON-RPC 2.0 or internal HTTP; JSON Schema",
-      "standards": ["JSON-RPC 2.0", "JSON Schema 2020-12"],
+      "standards": [
+        "JSON-RPC 2.0",
+        "JSON Schema 2020-12"
+      ],
       "auth": "session/service auth; distributed lock fencing tokens; expiry enforced",
       "spec": "docs/architecture/storage-and-sync.md",
       "schemas": [],
@@ -146,16 +186,22 @@
     {
       "id": "tfo-ai-provider",
       "version": "0",
-      "status": "planned",
+      "status": "draft",
       "visibility": "plugin",
       "boundary": "AI sidebar/extension <-> user-configured OpenAI-compatible endpoint or local Ollama",
       "transport": "HTTPS REST OpenAI-compatible Chat Completions (+streaming); extension adapter uses tfo-ext-rpc",
-      "standards": ["OpenAI-compatible REST", "JSON Schema 2020-12"],
-      "auth": "user-supplied key in Host Keychain/Keystore or local endpoint; no global shared key",
-      "spec": "docs/architecture/interface-protocols.md",
-      "schemas": [],
-      "conformance": "planned",
-      "notes": "Request/response/streaming validation + endpoint validation already partly in packages/core/src/ai.ts."
+      "standards": [
+        "OpenAI-compatible REST",
+        "JSON Schema 2020-12"
+      ],
+      "auth": "user-supplied key stays in browser session/Keychain or local endpoint; no global shared key; model output is untrusted and filtered to the user-editable command allowlist; attribution is derived server-side from the authenticated username",
+      "spec": "spec/ai-agent-v0.md",
+      "schemas": [
+        "spec/schema/ai/v0/agent-reply.schema.json",
+        "spec/schema/view/v0/input-command.schema.json"
+      ],
+      "conformance": "conformance/ai-agent-v0.cases.json",
+      "notes": "Conversational whole-document agent and content attribution implemented in core/editor/server/local Host; provider streaming/extension adapter pending."
     },
     {
       "id": "wopi-nextcloud",
@@ -164,7 +210,12 @@
       "visibility": "public",
       "boundary": "server WOPI module <-> Nextcloud plugin/WOPI host",
       "transport": "HTTPS REST/JSON; connector HMAC-signed JSON; callbacks",
-      "standards": ["WOPI REST/JSON", "OpenAPI 3.1", "JSON Schema 2020-12", "HMAC-SHA256"],
+      "standards": [
+        "WOPI REST/JSON",
+        "OpenAPI 3.1",
+        "JSON Schema 2020-12",
+        "HMAC-SHA256"
+      ],
       "auth": "WOPI access_token capability; per-instance connector secret + timestamp/replay window; separate from user sessions",
       "spec": "docs/architecture/server-security.md",
       "schemas": [],
@@ -178,7 +229,11 @@
       "visibility": "public",
       "boundary": "server WebDAV endpoint <-> clients; Host WebDAV sync client <-> arbitrary WebDAV servers",
       "transport": "HTTP/HTTPS WebDAV XML",
-      "standards": ["RFC 4918 WebDAV", "ETag/If-Match", "HTTP Basic/PAT"],
+      "standards": [
+        "RFC 4918 WebDAV",
+        "ETag/If-Match",
+        "HTTP Basic/PAT"
+      ],
       "auth": "Basic/PAT Bearer; per-user quota; path traversal/symlink checks",
       "spec": "docs/architecture/storage-and-sync.md",
       "schemas": [],

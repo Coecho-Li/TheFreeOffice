@@ -1,25 +1,46 @@
 /**
- * Smart AI assistant sidebar: user-supplied provider config stored locally only.
- * No global server-side AI key; server never proxies these requests.
+ * Conversational AI document agent sidebar. The model proposes semantic
+ * View API document commands, which the workspace applies directly through the
+ * same authoritative edit stream as user edits. Provider config and the
+ * user-only attribution switch stay local and can never be changed by AI.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useEffect, useMemo, useState } from "react";
-import { runAi, validateAiEndpoint, type AiAction, type AiConfig, type DocData } from "@tfo/core";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  DEFAULT_AI_CONFIG,
+  newId,
+  runAiAgent,
+  validateAiEndpoint,
+  type AiAction,
+  type AiAttribution,
+  type AiChatMessage,
+  type AiConfig,
+  type AiDocumentCommand,
+  type DocData
+} from "@tfo/core";
 import { IconCheck, IconClose, IconSettings, IconSparkles } from "./icons.tsx";
 
 const STORAGE_KEY = "tfo-ai-config";
+type SidebarConfig = AiConfig & { attribution: AiAttribution };
+type AgentTurn = { id: string; role: "user" | "assistant"; content: string; applied?: number; errors?: string[] };
 
-function loadConfig(): AiConfig {
-  if (typeof localStorage === "undefined") {
-    return { provider: "openai-compatible", endpoint: "https://api.openai.com/v1", apiKey: "", model: "gpt-4o-mini", language: "en" };
-  }
+function loadConfig(): SidebarConfig {
+  if (typeof localStorage === "undefined") return { ...DEFAULT_AI_CONFIG };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...JSON.parse(raw), apiKey: sessionStorage.getItem("tfo-ai-key") ?? "" } as AiConfig;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SidebarConfig>;
+      return {
+        ...DEFAULT_AI_CONFIG,
+        ...parsed,
+        apiKey: sessionStorage.getItem("tfo-ai-key") ?? "",
+        attribution: parsed.attribution === "ai" ? "ai" : "user"
+      };
+    }
   } catch {
-    /* ignore */
+    /* ignore corrupt local config */
   }
-  return { provider: "openai-compatible", endpoint: "https://api.openai.com/v1", apiKey: "", model: "gpt-4o-mini", language: "en" };
+  return { ...DEFAULT_AI_CONFIG };
 }
 
 export interface AiSidebarProps {
@@ -29,9 +50,9 @@ export interface AiSidebarProps {
   selectedText?: string;
   doc?: DocData | null;
   locale?: string;
-  onReplace?: (text: string) => void;
-  onInsert?: (text: string) => void;
-  onApply?: (text: string) => void;
+  username?: string;
+  readOnly?: boolean;
+  onExecuteCommands?: (commands: AiDocumentCommand[], attribution: AiAttribution) => Promise<{ applied: number; errors: string[] }> | { applied: number; errors: string[] };
 }
 
 function docPlain(doc?: DocData | null): string {
@@ -53,21 +74,14 @@ function countWords(text: string, locale: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
-export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", onReplace, onInsert, onApply }: AiSidebarProps) {
-  const [config, setConfig] = useState<AiConfig>(loadConfig);
-  const [text, setText] = useState(selectedText ?? "");
-  const [output, setOutput] = useState("");
+export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", username, readOnly, onExecuteCommands }: AiSidebarProps) {
+  const [config, setConfig] = useState<SidebarConfig>(loadConfig);
+  const [turns, setTurns] = useState<AgentTurn[]>([]);
+  const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showSettings, setShowSettings] = useState(false);
-  const [applied, setApplied] = useState(false);
-
-  useEffect(() => {
-    if (open && selectedText) {
-      setText(selectedText);
-      setApplied(false);
-    }
-  }, [open, selectedText]);
+  const threadRef = useRef<HTMLDivElement | null>(null);
 
   const fullText = useMemo(() => docPlain(doc), [doc]);
   const words = useMemo(() => countWords(fullText, locale), [fullText, locale]);
@@ -87,9 +101,15 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
 
   const configured = validateAiEndpoint(config.endpoint) && config.model.trim() !== "" && (config.provider === "ollama" || config.apiKey.trim() !== "");
 
+  useEffect(() => {
+    if (!open) return;
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [open, turns, busy]);
+
   if (!open) return null;
 
-  const saveConfig = (next: AiConfig) => {
+  const saveConfig = (next: SidebarConfig) => {
     setConfig(next);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, apiKey: "" }));
@@ -100,26 +120,56 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
     }
   };
 
-  const run = async (action: AiAction, source?: string) => {
+  const ask = async (raw?: string) => {
+    const message = (raw ?? prompt).trim();
+    if (!message || busy) return;
     setError("");
-    setApplied(false);
+    if (readOnly) {
+      setError(t("aiReadOnly"));
+      return;
+    }
     if (!configured) {
       setShowSettings(true);
       setError(t("aiNoKey"));
       return;
     }
-    const input = (source ?? text).trim();
-    if (!input) return;
+    if (!doc) return;
+    const history: AiChatMessage[] = turns.slice(-12).map(({ role, content }) => ({ role, content }));
+    setPrompt("");
+    setTurns((prev) => [...prev, { id: newId("msg"), role: "user", content: message }]);
     setBusy(true);
     try {
-      const result = await runAi({ config, action, text: input, language: config.language });
-      setOutput(result);
+      const result = await runAiAgent({
+        config,
+        doc,
+        messages: history,
+        userMessage: message,
+        selection: selectedText
+      });
+      let applied = 0;
+      let errors: string[] = [];
+      if (result.commands.length > 0) {
+        if (onExecuteCommands) {
+          const outcome = await onExecuteCommands(result.commands, config.attribution);
+          applied = outcome.applied;
+          errors = outcome.errors;
+        } else {
+          errors = [t("aiReadOnly")];
+        }
+      }
+      const content = result.reply || (applied > 0 ? t("aiAppliedCommands", { count: applied }) : t("aiNoChanges"));
+      setTurns((prev) => [
+        ...prev,
+        { id: newId("msg"), role: "assistant", content, ...(applied > 0 ? { applied } : {}), ...(errors.length ? { errors } : {}) }
+      ]);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const aiIdentityName = `${username ?? "username"}_AI`;
 
   return (
     <aside className="tfo-ai-sidebar" aria-label={t("aiAssistant")} data-testid="ai-sidebar">
@@ -147,9 +197,10 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
         </div>
       </div>
 
-      <div className="ai-status-line" data-configured={configured ? "true" : "false"}>
+      <div className="ai-status-line" data-configured={configured ? "true" : "false"} data-attribution={config.attribution}>
         <span className="tfo-status-dot" data-tone={configured ? "ok" : "muted"} aria-hidden="true" />
         <span>{configured ? `${config.provider === "ollama" ? "Ollama" : "OpenAI-compatible"} · ${config.model}` : t("aiNotConfigured")}</span>
+        <span className="ai-attribution-pill">{config.attribution === "ai" ? aiIdentityName : t("username")}</span>
       </div>
 
       {showSettings && (
@@ -186,6 +237,18 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
             {t("aiLanguage")}
             <input value={config.language} onChange={(e) => saveConfig({ ...config, language: e.target.value })} />
           </label>
+          <label>
+            {t("aiAttribution")}
+            <select
+              value={config.attribution}
+              onChange={(e) => saveConfig({ ...config, attribution: e.target.value === "ai" ? "ai" : "user" })}
+              data-testid="ai-attribution-select"
+            >
+              <option value="user">{t("aiAttributionUser")}</option>
+              <option value="ai">{t("aiAttributionAi", { name: aiIdentityName })}</option>
+            </select>
+            <span className="ai-settings-note">{t("aiAttributionNote")}</span>
+          </label>
           {config.endpoint && !validateAiEndpoint(config.endpoint) && (
             <p className="tfo-error">Endpoint must be HTTPS, or loopback HTTP for Ollama.</p>
           )}
@@ -199,7 +262,7 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
             <li key={i}>
               <span>{item.text}</span>
               {item.action && (
-                <button type="button" className="ai-inline-action" disabled={busy} onClick={() => run(item.action!, fullText)}>
+                <button type="button" className="ai-inline-action" disabled={busy || readOnly} onClick={() => void ask(t("aiPromptTighten"))}>
                   {t("fixWithAi")}
                 </button>
               )}
@@ -208,35 +271,38 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
         </ul>
       </section>
 
-      <section className="ai-compose" aria-label={t("aiSelected")}>
-        <label className="ai-field-label">
-          {t("aiSelected")}
-          <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={t("aiPlaceholder")} />
-        </label>
-        <div className="tfo-ai-actions">
-          <button type="button" className="chip-button" disabled={busy || !text.trim()} onClick={() => run("rewrite")}>
-            {t("quickRewrite")}
-          </button>
-          <button type="button" className="chip-button" disabled={busy || !text.trim()} onClick={() => run("translate")}>
-            {t("quickTranslate")}
-          </button>
-          <button type="button" className="chip-button" disabled={busy || !text.trim()} onClick={() => run("summarize")}>
-            {t("quickSummarize")}
-          </button>
-        </div>
-        {!text.trim() && fullText.trim() && (
-          <button type="button" className="ai-whole-doc" disabled={busy} onClick={() => run("summarize", fullText)}>
-            <IconSparkles size={14} /> {t("summaryOfDocument")}
-          </button>
+      <div className="ai-chat" ref={threadRef} aria-live="polite">
+        {turns.length === 0 && <p className="ai-empty">{t("aiIntro")}</p>}
+        {turns.map((turn) => (
+          <div key={turn.id} className={`ai-turn ai-turn-${turn.role}`}>
+            {turn.role === "assistant" && (
+              <span className="ai-turn-avatar" aria-hidden="true">
+                <IconSparkles size={13} />
+              </span>
+            )}
+            <div className="ai-turn-body">
+              {turn.content && <p>{turn.content}</p>}
+              {turn.applied ? (
+                <span className="ai-applied">
+                  <IconCheck size={13} /> {t("aiAppliedCommands", { count: turn.applied })}
+                </span>
+              ) : null}
+              {turn.errors?.map((message, i) => (
+                <p className="ai-turn-error" role="alert" key={i}>
+                  {t("aiCommandFailed", { message })}
+                </p>
+              ))}
+            </div>
+          </div>
+        ))}
+        {busy && (
+          <p className="ai-thinking" role="status">
+            <span className="ai-spinner" aria-hidden="true" />
+            {t("aiWorking")}
+          </p>
         )}
-      </section>
+      </div>
 
-      {busy && (
-        <p className="ai-thinking" role="status">
-          <span className="ai-spinner" aria-hidden="true" />
-          {t("aiThinking")}
-        </p>
-      )}
       {error && (
         <p className="tfo-error ai-error" role="alert">
           {error}
@@ -247,40 +313,50 @@ export function AiSidebar({ t, open, onClose, selectedText, doc, locale = "en", 
           )}
         </p>
       )}
-      {output && (
-        <section className="tfo-ai-output" aria-label={t("aiResult")}>
-          <div className="ai-output-head">
-            <span>{t("aiResult")}</span>
-            {applied && (
-              <span className="ai-applied">
-                <IconCheck size={14} /> {t("applied")}
-              </span>
-            )}
-          </div>
-          <textarea rows={6} value={output} onChange={(e) => setOutput(e.target.value)} />
-          <div className="ai-output-actions">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                (onReplace ?? onApply)?.(output);
-                setApplied(true);
-              }}
-            >
-              {t("applyReplace")}
+
+      <section className="ai-compose" aria-label={t("aiChatLabel")}>
+        <div className="tfo-ai-actions">
+          <button type="button" className="chip-button" disabled={busy || Boolean(readOnly)} onClick={() => void ask(t("aiPromptRewrite"))}>
+            {t("quickRewrite")}
+          </button>
+          <button
+            type="button"
+            className="chip-button"
+            disabled={busy || Boolean(readOnly)}
+            onClick={() => void ask(t("aiPromptTranslate", { language: config.language }))}
+          >
+            {t("quickTranslate")}
+          </button>
+          <button type="button" className="chip-button" disabled={busy} onClick={() => void ask(t("aiPromptSummarize"))}>
+            {t("quickSummarize")}
+          </button>
+          {turns.length > 0 && (
+            <button type="button" className="chip-button chip-button-ghost" disabled={busy} onClick={() => { setTurns([]); setError(""); }}>
+              {t("aiClearChat")}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onInsert?.(output);
-                setApplied(true);
-              }}
-            >
-              {t("applyInsert")}
-            </button>
-          </div>
-        </section>
-      )}
+          )}
+        </div>
+        <p className="ai-settings-note">{t("aiPrivacyNote")}</p>
+        <label className="ai-field-label">
+          {t("aiChatLabel")}
+          <textarea
+            rows={3}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder={t("aiChatPlaceholder")}
+            disabled={Boolean(readOnly)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void ask();
+              }
+            }}
+          />
+        </label>
+        <button type="button" className="primary ai-send-btn" disabled={busy || Boolean(readOnly) || !prompt.trim()} onClick={() => void ask()}>
+          <IconSparkles size={14} /> {t("aiSend")}
+        </button>
+      </section>
     </aside>
   );
 }

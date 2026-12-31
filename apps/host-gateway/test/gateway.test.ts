@@ -105,6 +105,25 @@ test("host gateway + local engine local editing loop", async () => {
     const ack = await waitFor((m) => m.type === "ack" && m.txn_id === "t1");
     assert.equal(ack.status, "ok");
     assert.equal(ack.rev, 1);
+    const committed = await waitFor((m) => m.type === "rev.committed" && m.rev === 1);
+    assert.equal(committed.author, "local-user");
+    ws.send(
+      JSON.stringify({
+        type: "input.command",
+        view_id: viewId,
+        txn_id: "t2",
+        seq: 2,
+        kind: "doc.setTitle",
+        payload: { title: "AI Local Doc" },
+        attribution: "ai"
+      })
+    );
+    const aiAck = await waitFor((m) => m.type === "ack" && m.txn_id === "t2");
+    assert.equal(aiAck.status, "ok");
+    assert.equal(aiAck.rev, 2);
+    const aiCommitted = await waitFor((m) => m.type === "rev.committed" && m.rev === 2);
+    assert.equal(aiCommitted.author, "local_AI");
+    assert.equal(aiCommitted.attribution, "ai");
     await request("save.request", { view_id: viewId });
     ws.close();
 

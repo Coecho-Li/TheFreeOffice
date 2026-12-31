@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { decodeFrame, encodeFrame, PROTOCOL, negotiateCapabilities, type Capabilities } from "./protocol.ts";
-import type { AckMessage, DocData, InputCommand, ProtocolError, StoredSnapshot } from "./types.ts";
+import type { AckMessage, AiAttribution, DocData, InputCommand, ProtocolError, StoredSnapshot } from "./types.ts";
 
 export type ViewState = "disconnected" | "connecting" | "connected" | "readonly" | "reconnecting";
 
@@ -12,7 +12,7 @@ export interface ViewApiEvents {
   state: (state: ViewState) => void;
   attached: (info: { doc_id: string; rev: number; permission: string; readonly: boolean; snapshot: StoredSnapshot }) => void;
   ack: (ack: AckMessage) => void;
-  committed: (event: { rev: number; parent_rev: number; hash: string; ts: number; author: string; view_id: string }) => void;
+  committed: (event: { rev: number; parent_rev: number; hash: string; ts: number; author: string; attribution?: AiAttribution; view_id: string }) => void;
   tile: (frame: { seq: number; payload: Uint8Array }) => void;
   presence: (cursor: { view_id: string; user_id: string; anchor: number; head: number }) => void;
   error: (err: ProtocolError) => void;
@@ -156,10 +156,11 @@ export class ViewApiClient {
     this.ws.send(JSON.stringify(msg));
   }
 
-  sendCommand(kind: string, payload: Record<string, unknown>): string {
+  sendCommand(kind: string, payload: Record<string, unknown>, options?: { attribution?: AiAttribution }): string {
     if (!this.viewId) throw new Error("No active view");
     const txn_id = `t-${Date.now().toString(36)}-${++this.txnCounter}`;
     const cmd: InputCommand = { view_id: this.viewId, txn_id, seq: this.seq + 1, kind, payload };
+    if (options?.attribution) cmd.attribution = options.attribution;
     this.unacked.set(txn_id, cmd);
     this.send({ type: "input.command", ...cmd });
     return txn_id;

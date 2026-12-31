@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/view/v0/input-command.schema.json",
+  "title": "TheFreeOffice View API v0 input.command",
+  "description": "Semantic document mutation command. AI edits use the same envelope and command set as user edits; attribution is optional metadata and the server derives the actual author from the authenticated account.",
+  "type": "object",
+  "required": ["view_id", "txn_id", "seq", "kind", "payload"],
+  "properties": {
+    "type": { "const": "input.command" },
+    "view_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "txn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "text.insert",
+        "text.delete",
+        "format.block",
+        "writer.addBlock",
+        "writer.deleteBlock",
+        "writer.insertBlock",
+        "calc.set",
+        "slide.update",
+        "impress.addSlide",
+        "impress.deleteSlide",
+        "impress.insertSlide",
+        "doc.setTitle",
+        "undo",
+        "redo"
+      ]
+    },
+    "payload": { "type": "object" },
+    "attribution": {
+      "description": "Content attribution requested by the client. \"user\" (default) records the editing account; \"ai\" records the non-account pseudo identity ${username}_AI. Clients may only select this for the authenticated user; AI model output cannot change the user's local attribution setting.",
+      "enum": ["user", "ai"],
+      "default": "user"
+    }
+  },
+  "additionalProperties": false
+}

@@ -337,7 +337,9 @@ export function createHostGateway(input: HostConfig): HostGateway {
             txn_id: cmd.txn_id,
             seq: cmd.seq,
             kind: cmd.kind,
-            payload: cmd.payload
+            payload: cmd.payload,
+            attribution: cmd.attribution,
+            username: "local"
           });
           send(conn.ws, { type: "ack", ...result.ack, ...(result.duplicate ? { duplicate: true } : {}) });
           if (!result.duplicate && result.event) {
