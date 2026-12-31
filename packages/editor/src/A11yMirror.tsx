@@ -33,7 +33,7 @@ function SemanticNode({ node, selectedId, onSelect }: { node: ReturnType<typeof 
   const common = {
     id: `a11y-${node.id}`,
     "aria-label": node.name,
-    "aria-current": node.id === selectedId ? "true" : undefined,
+    "aria-current": node.id === selectedId ? ("true" as const) : undefined,
     "data-selected": node.id === selectedId ? "true" : undefined,
     onClick: () => onSelect?.(node.id)
   };
