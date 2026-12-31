@@ -29,6 +29,8 @@ jobs:
         run: npm test
       - name: Build desktop and mobile UIs
         run: npm run build:ui
+      - name: Protocol catalog validation
+        run: npm run protocols:validate
       - name: Capability registry validation
         run: npm run capabilities:report
       - name: License and NOTICE check

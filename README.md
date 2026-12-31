@@ -6,8 +6,17 @@ Writer, Calc, Impress and PDF viewing/editing, two browser-compatible UIs
 and an offline local client mode with a separate local engine process.
 
 This repository is the **version 1 implementation workspace** (branch
-`start` for implementation; `main` stable, `dev` latest). Planning documents
-live in `dev-docs/Start/`.
+`start` for architecture preparation/prototype; `main` stable, `dev` latest).
+Planning documents live in `dev-docs/Start/`.
+
+> **Status:** the current `start` branch is a protocol/UI/security skeleton with
+> a synthetic reference engine (`DocData`/`DocSession`). It is **not yet wired
+> to LibreOfficeKit, Qt or Android**; the local engine saves a demo JSON format,
+> the Canvas renderer draws synthetic data rather than LOK tiles, and the
+> capability registry is being reconciled with real evidence. Architecture
+> boundaries, gap register and phased plan are in
+> [`docs/architecture/`](docs/architecture/README.md). Treat mock-backed
+> features as adapters/tests, not production Office capabilities.
 
 ## Architecture implemented in this MVP
 
@@ -36,17 +45,20 @@ apps/host-gateway    Loopback-only local gateway: one-time bootstrap -> host
                      IPC -> engine, serves bundled desktop/mobile UI.
 apps/ui-desktop      Vite + React desktop shell (also served at `/` by server).
 apps/ui-mobile       Vite + React mobile shell (served at `/m/` by host).
-spec/                View API v0 specification.
-conformance/         Machine-readable conformance case list.
+spec/                Protocol specs, schema folders and protocol catalog.
+conformance/         Machine-readable conformance cases and runner (planned).
 fonts/               Free font baseline manifest and substitution policy.
+docs/architecture/   Architecture baseline, decision log, gap register and roadmap.
 ```
 
 Production builds replace the mock LOK stand-ins (synthetic document model and
-tile renderer) with the real headless LibreOfficeKit process behind the same
-interfaces. See `dev-docs/Start/` for full planned native hosts, PDF surgery
-and distribution details; this environment has no LibreOffice/Qt/Android
-toolchain, so native hosts are documented interfaces rather than compiled
-binaries.
+tile renderer) with the real headless LibreOfficeKit process behind the engine
+adapter contract described in `docs/architecture/engine-adapter.md`. That
+contract and the real LOK/native builds are not implemented yet; see
+`docs/architecture/baseline-audit.md` and `docs/architecture/roadmap.md` for the
+gap register and dependency-ordered plan. Native hosts (Qt 6, Android Kotlin)
+and PDF/extensions runtime work are tracked there; this environment has no
+LibreOffice/Qt/Android toolchain.
 
 ## Quick start
 
@@ -105,3 +117,15 @@ Self-developed code is LGPL-3.0-or-later (`LICENSE`). Documentation and
 specifications are CC BY-SA 4.0. Based on LibreOffice/LibreOfficeKit; see
 `NOTICE`. Contributions use DCO 1.1 (`DCO`, `CONTRIBUTING.md`). Never bundle
 proprietary fonts or AGPL/GPL-incompatible dependencies in this repository.
+
+## Planning and architecture
+
+- Product decisions and constraints: `dev-docs/Start/main.md` and
+  `dev-docs/Start/decisions/0040–0050`.
+- Architecture baseline and open confirmations:
+  `docs/architecture/README.md` and `docs/architecture/decisions.md`.
+- Interface/plugin protocol standard and protocol catalog:
+  `docs/architecture/interface-protocols.md`, `spec/README.md`,
+  `spec/protocols/catalog.json`.
+- Gap register and phased plan: `docs/architecture/baseline-audit.md`,
+  `docs/architecture/roadmap.md`.

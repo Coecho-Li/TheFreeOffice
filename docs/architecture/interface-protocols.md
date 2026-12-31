@@ -1,0 +1,161 @@
+# Interface Protocols and Plugin API Standard
+
+Status: architecture requirement (user instruction 2026-12-31: every interface
+must have a standard, documented, versioned protocol so plugins and external
+integrations can rely on it). See ADR-A108 in [decisions.md](decisions.md).
+
+## Rule
+
+**Every interface boundary — public, local, internal, or plugin-facing — must
+have a versioned protocol specification with a machine-readable schema, an
+error catalog, a conformance suite and a compatibility policy.** No feature may
+ship behind an undocumented ad-hoc JSON shape, a string `switch` on message
+names, a raw filesystem path, or an internal function signature that third
+parties could accidentally depend on.
+
+Third-party extensions (`.tfoext` Wasm modules), native Host plugins, AI
+providers, storage providers and alternative engines must be able to implement
+or consume the protocol from its schema and conformance tests alone, without
+reading our implementation.
+
+## Standard formats by interface class
+
+| Interface class | Standard wire/contract format | Notes |
+| --- | --- | --- |
+| Public WebSocket / event API (View API) | WebSocket subprotocol `tfo-view.v0`; JSON text frames validated by **JSON Schema 2020-12**; server→client binary frames defined by a versioned binary IDL; optional **AsyncAPI 3** channel document for discovery | `spec/schema/view-v0/*.json`, `spec/idl/view-frame-v0.md`, `spec/view-api-v0.md`; conformance traces in `conformance/` |
+| Public/loopback HTTP APIs (server admin/API, Host `/host`) | **OpenAPI 3.1** + JSON Schema 2020-12 request/response bodies; standard HTTP status codes; RFC 7807-style error body with TFO code; SSE/WS events covered by AsyncAPI | Host API served by native Host loopback gateway; auth via Cookie+CSRF or Host bootstrap, never ambient |
+| Local / plugin / provider RPC (Host bridge, Host↔engine control channel, extension host ABI, PDF worker API, storage provider/FAL/Lock Manager, AI provider adapters) | **JSON-RPC 2.0** over length-prefixed stdio / UDS / named pipe / Binder-local socket / WebSocket; method namespaces; params/result validated by JSON Schema 2020-12; binary payloads via base64 only when interface is control-plane (tile/data streams use binary frames) | JSON-RPC error uses standard `code`/`message`/`data`; `data` carries `{ tfo_code, retryable, retry_after_ms?, details? }`. Notifications have no `id`. Request cancellation via `$/cancelRequest` or explicit `cancel` method with request id |
+| Binary frames (tiles, local engine data) | Versioned binary frame IDL (magic, version, type, flags, sequence, length, payload) + shared codec package and golden vectors; PNG/WebP payload magic verified | One canonical codec in shared core; both server and Host import it |
+| WOPI / Nextcloud | Microsoft WOPI REST/JSON protocol subset documented with our extension points (locks, callbacks, proof-key/validation); connector-side protocol uses HMAC-signed JSON over HTTPS with timestamp/nonce | Separate endpoint namespace and token type; see [server-security.md](server-security.md) |
+| WebDAV | RFC 4918 WebDAV (HTTP methods, multistatus XML, locks, ETag/If-Match) plus our quota/PAT conventions | Server and Host client share conformance cases |
+| AI provider | OpenAI-compatible Chat Completions REST schema for user-configured endpoints (local Ollama/OpenAI-compatible); request/response/streaming schema documented; no global key | Keys stay in Host Keychain/Keystore; extension `ai.provider` uses the same adapter contract |
+| Design tokens | W3C DTCG JSON tokens as single source, generated to CSS/Qt/Android | Already in `packages/design/tokens/tokens.json` |
+| Extension package/manifest | `.tfoext` zip layout + normalized `manifest.json` validated by JSON Schema 2020-12; Ed25519/minisign signature detached/embedded per documented canonicalization | Installer rejects unknown major manifest/ABI; version + hash pinned |
+
+External standards (HTTP, WebSocket, JSON-RPC 2.0, JSON Schema 2020-12,
+OpenAPI 3.1, AsyncAPI 3, WOPI, WebDAV RFC 4918, W3C DTCG, OpenAI-compatible API)
+are preferred over inventing new encodings. Custom parts are limited to the
+TFO message/method catalog, error codes and binary frame layout.
+
+## Mandatory contents of each protocol spec
+
+Every protocol document (even private/internal ones) must define:
+
+1. **Identity and versioning** — protocol ID, semantic version, major/minor
+   compatibility rules, status (draft/stable/deprecated), owner.
+2. **Transport and framing** — endpoint/transport, subprotocol/namespace,
+   encoding, max frame/body/stream sizes, timeouts, backpressure/cancellation.
+3. **Auth and trust boundary** — credentials/tokens, peer authentication,
+   Origin checks, permission model, what is never sent (secrets/document content).
+4. **Handshake and capabilities** — version/feature negotiation, mandatory vs
+   optional fields, unknown field/message handling, downgrade rules.
+5. **Message/method catalog** — request/response/notification/event/error
+   schemas with examples, fields required/optional, limits and idempotency keys.
+6. **Lifecycle and ordering** — session/document/view/transaction lifecycle,
+   revision/sequence rules, reconnect/resync, cancellation, shutdown.
+7. **Error catalog** — stable `E_*` codes, retryability, retry-after, mapping to
+   standard error objects (JSON-RPC/HTTP).
+8. **Compatibility policy** — additive minor changes allowed; breaking changes
+   require a new major/version namespace, migration note and explicit decision;
+   deprecation window; unknown fields ignored; unknown message types answered
+   with structured error, not connection crash (unless protocol violation).
+9. **Schema artifacts** — paths under `spec/schema/`, `spec/openapi/`,
+   `spec/asyncapi/`, `spec/idl/` or `spec/protocols/`; schemas are normative.
+10. **Conformance evidence** — executable cases linked in the protocol catalog
+    and run in CI; capability registry "可用" rows must reference them.
+
+## Protocol catalog
+
+`spec/protocols/catalog.json` is the machine-readable index of every interface
+protocol: ID, version, status, transport, schema/spec paths, auth mode,
+conformance suite, and plugin visibility. CI must:
+
+- fail if a catalog entry points to a missing spec/schema path once marked
+  stable;
+- fail if a plugin-facing or capability-registered feature has no protocol
+  entry;
+- generate protocol documentation/types from schemas where practical;
+- run each protocol's conformance suite when its code changes (and at least a
+  smoke subset on every PR).
+
+Proposed catalog entries (see the JSON file for current status):
+
+| Protocol | Boundary | Standard | Status |
+| --- | --- | --- | --- |
+| `tfo-view.v0` | Browser/desktop/mobile UI ↔ server or Host local gateway (WSS) | WS + JSON Schema + binary frame IDL + AsyncAPI (planned) | draft (spec summary + MVP code/tests; schemas/runner pending) |
+| `tfo-host-api.v0` | Bundled Web UI ↔ native Host loopback (`/host`) | HTTP OpenAPI 3.1 + WS/events + JSON Schema | draft (MVP reference gateway; OpenAPI pending) |
+| `tfo-host-bridge.v0` | WebView ↔ Qt/Kotlin Host `PlatformPort` | JSON-RPC 2.0 + JSON Schema | planned |
+| `tfo-engine-ipc.v0` | Host main ↔ local engine process | JSON-RPC 2.0 control + binary frames over UDS/named pipe/Binder/socket | planned |
+| `tfo-kit-ipc.v0` | WSD ↔ ForKit/Kit processes | Private JSON-RPC 2.0 + binary frames | planned |
+| `tfo-pdf-worker.v0` | WSD/Host/engine adapter ↔ PDF surgery worker | Internal HTTP/JSON-RPC 2.0 + OpenAPI/JSON Schema + binary result | planned (spike docs in 0041) |
+| `tfoext-manifest.v1` | Extension package/manifest | JSON Schema 2020-12 + zip layout + Ed25519/minisign | planned/draft (MVP validation in `packages/extensions`) |
+| `tfo-ext-rpc.v1` | Extension Wasm worker ↔ host supervisor/broker | JSON-RPC 2.0 over framed stdio/pipe + JSON Schema + permission mapping + binary/tile limits | planned |
+| `tfo-storage-provider.v0` | Host/engine ↔ local/SAF/WebDAV storage provider; server storage adapters | JSON-RPC 2.0 + JSON Schema (or internal TS interface with schema) | planned |
+| `tfo-lock-manager.v0` | Host/server ↔ document/lock manager | JSON Schema over JSON-RPC 2.0/HTTP; fencing tokens | planned |
+| `tfo-ai-provider.v0` | AI sidebar/extension ↔ OpenAI-compatible endpoint/adapter | OpenAI-compatible REST + JSON Schema | planned |
+| WOPI/Nextcloud | Server ↔ Nextcloud plugin/WOPI host | WOPI REST/JSON subset + HMAC-signed connector JSON/OpenAPI | planned/draft (connector ticket only) |
+| WebDAV | Server WebDAV endpoint; Host WebDAV client | RFC 4918 + ETag/lock/quota conventions | draft (server endpoint; client planned) |
+
+## Plugin-facing API requirements (0044)
+
+Plugins/extensions are first-class consumers of standard protocols. The
+extension system must expose:
+
+- **Manifest v1 schema** (`tfoext-manifest.v1`): id, version, ABI/protocol
+  version ranges, entry point, module SHA-256, signature metadata, permissions
+  with scopes (exact origins for `net.outbound`), extension points and limits.
+  Unknown major versions rejected; unknown fields ignored only as defined by
+  schema (`additionalProperties` policy explicit).
+- **`.tfoext` package format**: deterministic zip layout, no traversal/symlink/
+  zip-bomb, size limits, detached or embedded Ed25519/minisign signature with
+  defined canonicalization; installer verifies signature/hash before enabling.
+  Server default rejects unsigned packages; admin allow requires warning/audit.
+- **Host ABI/RPC v1** (`tfo-ext-rpc.v1`): JSON-RPC 2.0 lifecycle methods
+  (`initialize`, `activate`, `deactivate`, `shutdown`), event notifications
+  (`doc.changed`, `selection.changed`, ...), host-call methods grouped by
+  permission (`doc.*`, `files.*`, `net.fetch`, `clipboard.*`, `ai.*`,
+  `secret.use`, `ui.*`, `http.route`/`events.subscribe`/`user.read` on server).
+  Each method has JSON Schema params/result, permission mapping, size/rate limits,
+  idempotency/timeout rules and structured errors (`E_EXT_PERMISSION_DENIED`,
+  `E_EXT_SCOPE_DENIED`,...). No WASI/raw filesystem/process methods exist.
+- **Extension points**: client command/menu registration, declarative sidebar,
+  AI provider adapter, import/export hooks, server namespaced HTTP routes,
+  read-only event hooks, declarative settings — each point has its own schema
+  and version in the manifest. Arbitrary HTML/script UI, native code, storage
+  providers and content-write hooks are forbidden in v1.
+- **UI/declarative schema** for settings/sidebar contributions: JSON schema
+  describing controls/validation/localization keys, rendered by the host, never
+  arbitrary remote script.
+- **Broker enforcement**: host checks permission+scope+params+limits on every
+  RPC, commits writes transactionally, injects secrets without exposing plaintext,
+  validates outbound HTTP against exact origin/SSRF/DNS-rebinding/redirect rules,
+  and writes audit records the extension cannot modify.
+- **Portability**: the same manifest and RPC contract applies on desktop,
+  Android and server (server exposes only its allowed server extension points).
+  SDK/type definitions are generated from the JSON Schemas; reference extensions
+  `doc-stats`, `openai-compatible-provider`, `server-webhook` and malicious
+  fixtures exercise the contract in CI.
+
+## Migration of current ad-hoc interfaces
+
+| Current code | Problem | Protocol target |
+| --- | --- | --- |
+| `apps/local-engine/src/protocol.ts` / `engine.ts` | newline JSON, string switch, single connection, raw path/envelope save | `tfo-engine-ipc.v0` framed JSON-RPC + binary tiles; capability handles |
+| `apps/host-gateway/src/app.ts` `/host/*` routes | hand-written routes, no OpenAPI, crosses app import | `tfo-host-api.v0` OpenAPI + shared View API gateway |
+| `packages/extensions/src/wasm-worker.ts` / `broker.ts` | Node worker scalar call, broker not on RPC path | `tfo-ext-rpc.v1` + `tfoext-manifest.v1` native runtime |
+| `apps/server/src/view-ws.ts` | JSON shapes only in TS; no schema files/runner | `tfo-view.v0` JSON Schema + IDL + AsyncAPI + conformance |
+| Internal storage/auth/locks | TS classes/files, in-memory state | `tfo-storage-provider.v0`/`tfo-lock-manager.v0` interfaces + adapter conformance |
+| `packages/core/src/sync.ts` | pure functions only | Host WebDAV sync state machine protocol + persistent journal schema |
+
+## Acceptance
+
+- `spec/protocols/catalog.json` lists every boundary/protocol with version,
+  owner, schema/spec paths, auth, conformance suite and visibility; CI validates
+  paths and required fields.
+- Each public/plugin-facing protocol has normative schema files (JSON Schema
+  2020-12 / OpenAPI 3.1 / AsyncAPI where applicable), error catalog, versioning
+  policy, examples and an executable conformance suite.
+- Extension SDK types/docs are generated/derived from the manifest and RPC
+  schemas; reference + malicious extensions pass the same contract.
+- No new interface or feature merges without a catalog entry and conformance
+  evidence; breaking changes require a new major version and explicit decision.

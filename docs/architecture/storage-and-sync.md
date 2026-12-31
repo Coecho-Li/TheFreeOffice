@@ -1,0 +1,103 @@
+# Storage, Local Files and Sync
+
+Status: proposed abstractions + gap analysis. Related: 0036, P14, F4, F6, 0049.
+
+## Server-side ports
+
+The MVP stores users in a single `auth.json` (`apps/server/src/auth.ts`) and
+documents as JSON files under `TFO_DATA_DIR` (`apps/server/src/store.ts`), with
+tickets/locks/WS runtimes in process memory. That is fine for a single-node
+demo but violates multi-instance requirements (0049) and crash-atomicity.
+
+Define ports (interfaces in `packages/core` or a server contract package):
+
+| Port | Responsibilities | Embedded adapter (dev/test) | Shared adapter (prod, recommended ADR-A102) |
+| --- | --- | --- | --- |
+| `DocumentStore` | document metadata, snapshots, CAS etag, history resolve | local files + atomic temp/rename + per-process lock | PostgreSQL metadata/revs + object store blobs; transactional CAS |
+| `AuthStore` | users, password hashes, sessions, PATs, OIDC links | JSON with **atomic** rename/fsync (fix current copy-over-file) | PostgreSQL (sessions/PATs hashed, revocable) |
+| `TicketStore` | embed/view/WS/OIDC one-time tickets/state with TTL | in-memory is acceptable only in dev/test; file/redis for single-node persistence | Redis or PostgreSQL with atomic consume (`GETDEL`/unique update returning row) |
+| `LockManager` | WebDAV locks + document edit locks with fencing tokens | in-process/file with expiry | Redis/DB with expiry + fencing token; never rely on wall clock alone |
+| `RevisionStore` | snapshots/rev chain + `rev N-1` retention (default 20 / ≥24h) | files | object store + metadata index; configurable retention/cleanup |
+| `EventBus` | WS fan-out across server instances | in-process | Redis pub/sub or similar; or documented sticky routing fallback with limits |
+| `AuditSink` | append-only JSONL/structured audit with correlation IDs | local JSONL | append-only log/object store/syslog; no document content/passwords/full tokens |
+| `BlobStore` | uploads/exports/attachments/temp files | local isolated dir | S3-compatible/object store; random temp names, quarantine/limits |
+
+Rules:
+
+- All writes are atomic and durable (temp + fsync + rename, or DB transaction);
+  never read-back-copy over the target.
+- ETag/rev CAS is enforced atomically (`UPDATE ... WHERE etag = $expected`).
+- Ticket consumption is atomic across instances; expired/consumed tickets are
+  indistinguishable enough to prevent replay enumeration.
+- Secrets/keys (`kid` rotation) live outside repo, mounted 0600; support old+new
+  verification during rotation.
+- Large binary document blobs do not go in the auth JSON or git; per-user quota
+  and upload limits enforced before/while streaming.
+- Storage adapters chosen at startup via config; production refuses to start
+  with embedded/in-memory adapters when `TFO_MULTI_INSTANCE=1` (or equivalent).
+
+## Local client FAL / DocumentRef / Lock Manager (F4/F6)
+
+- **FAL (File Access Layer)** in native Host is the only path to OS files:
+  open/read/write/stat/list/delete/move plus picker integration and file
+  associations. Returns opaque `DocumentRef`/capability handles; Web UI and local
+  engine never get raw OS paths from the page.
+- **DocumentRef** identifies a local file, SAF URI, or cached copy; includes
+  display name, mime, etag/hash/mtime, storage provider id, permission state.
+- **Android SAF**: open → copy to app-private cache as a local working copy →
+  engine edits cache copy → save writes back atomically (temp doc in tree +
+  rename/replace or SAF write with conflict check) → on write-back failure keep
+  cached copy and surface error/recovery; never silently lose edits.
+- **Storage Provider** abstraction covers local filesystem, SAF, WebDAV and
+  future providers; Lock Manager coordinates open/editing/sync locks and
+  multi-window coordination.
+- Symlink containment (`realpath`) and special-file rejection on desktop; scoped
+  storage access on Android; no engine access outside granted handle.
+
+## WebDAV client sync (Host module)
+
+- Sync journal persisted by Host (not WebView storage/IndexedDB). Records file
+  baseline `{etag, hash, mtimeMs}`, last synced state, pending operations and
+  unresolved conflicts.
+- Detection: ETag + mtime; optional content hash. If remote unchanged → upload
+  local; if local unchanged → pull remote; if both changed → conflict.
+- **P14 default**: ask user, default focus on defer/stay; configurable default
+  but initial default ask. Never auto-overwrite, never silent merge, never
+  recommend based on mtime. Options: local overwrites remote, remote overwrites
+  local, keep both/conflict copy, cancel/defer. Persist unresolved state across
+  restart.
+- Background sync: a conflicted file pauses **only that file** and notifies;
+  other files continue (`processSyncQueue`). Status semantics/priorities per
+  0031/0032/0045 (status dot + icon/shape/text/a11y name; color mapping decided
+  later via sampling card).
+- Offline queue with retry/backoff and credential handling in Keychain/Keystore;
+  redact credentials from logs. State machine aligned with Syncthing/rclone
+  ideas (0035/P51) but no GPL/AGPL code copied.
+- Open documents: coordinate save/sync; conflict with an open document uses the
+  same UI path and does not corrupt the open editor.
+
+## Current gaps
+
+- `apps/server/src/auth.ts` `save()` does tmp + `writeFileSync(file, readFileSync(tmp))`
+  (not atomic rename/fsync); session/ticket state partly in memory; no OIDC
+  persistence/real IdP tests.
+- `apps/server/src/store.ts` per-document files, no cross-process CAS/locking;
+  history retention/file layout need review. `apps/server/src/locks.ts` memory
+  only. `apps/server/src/webdav.ts` `FileStore` lacks symlink checks and
+  `usedBytes()` walks the whole tree per request.
+- `apps/server/src/view-ws.ts` runtimes/replay buffers memory-only; no shared
+  event bus; embed/WS tickets memory-only.
+- `apps/local-engine` save JSON envelope is demo-only; Host has no FAL/DocumentRef/
+  StorageProvider/WebDAV client; `/host/files` only scans `localRoot`.
+
+## Acceptance
+
+- Multi-instance integration test: issue ticket on instance A, consume on B
+  exactly once; revoke session on A invalidates on B; lock on A blocks B;
+  WS broadcast or routed delivery works; CAS save conflict rejects stale etag.
+- Atomic write/crash test: kill process during save leaves old or new complete
+  file, never truncated/partial; ticket replay after restart fails.
+- Android SAF write-back test on device/emulator: edit → save → failure retains
+  cache and surfaces recovery; success replaces document atomically.
+- WebDAV conflict matrix: each option/default/defer-restart/paused-other-files-
+  continue/status semantics; no silent overwrite in any path.

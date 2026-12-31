@@ -16,7 +16,8 @@
     "dev:host": "tsx apps/host-gateway/src/index.ts",
     "test": "node --import tsx --test packages/core/test/*.test.ts packages/extensions/test/*.test.ts apps/server/test/*.test.ts apps/host-gateway/test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "capabilities:report": "tsx packages/core/src/capability-cli.ts"
+    "capabilities:report": "tsx packages/core/src/capability-cli.ts",
+    "protocols:validate": "node scripts/validate-protocols.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

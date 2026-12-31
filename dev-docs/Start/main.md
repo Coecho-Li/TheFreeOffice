@@ -1,10 +1,12 @@
 # TheFreeOffice 实施计划
 
-> 状态：**规划阶段，尚未启动项目实现**
+> 状态：**规划基线已完成；已进入架构准备与原型阶段**
 >
 > 本文件是唯一维护实施计划的入口。当前未解决冲突/待细化见 [open-issues.md](open-issues.md)；讨论背景见 `discussions/`，关键决策见 `decisions/`，已否定方案见 `rejected/rejected-options.md`。
 >
-> 最后更新：2026-12-30（0040–0050 整合；当前未决冲突 0 项）
+> 实现级架构、差距清单、开放架构确认项与分阶段路线见仓库 [docs/architecture/](../../docs/architecture/README.md)（2026-12-31 起）。当前 `start` 分支为 TypeScript 协议/UI/安全骨架 + 合成参考引擎，尚未接入真实 LibreOfficeKit/Qt/Android。
+>
+> 最后更新：2026-12-31（架构准备：现状审计、架构文档与路线；产品决策仍以 0040–0050 为准）
 
 ## 1. 项目目标
 
@@ -131,11 +133,12 @@
 - **仓库布局与汇总（已确认，0028）**：主仓库负责汇总；其他仓库/组件各自编译（各自 CI）；主仓库以**带参数的 `workflow_dispatch`** 触发/收集/汇总产物（参数至少含组件、ref/tag、平台、产物/版本）。
 - **两大主分支（已确认，0037）**：每个仓库长期保留 **`main`（稳定）** 与 **`dev`（最新）**；`dev` 实时跟随 LibreOffice 最新稳定版并开发最新改动，合适时机合并到 `main`；正式发布/标签从 `main` 产出（仍受 0034 门槛）。
 - **扩展机制（0028 原则；0044/E9 MVP 已确认）**：v1 仅**离线安装、默认禁用、显式授权**；第三方扩展运行在**独立 worker 内的 Wasm 沙箱**（桌面/服务端 Wasmtime Apache-2.0 WITH LLVM-exception；Android 嵌入不达标时换 WasmEdge Apache-2.0，扩展 Wasm ABI 不变），**不开放 WASI 文件/网络/环境变量/进程能力**，外层再叠加 OS 沙箱（seccomp/Landlock、AppContainer+Job Object、Android 独立进程、服务端无网络命名空间），服务端按“扩展 × 用户”隔离。所有资源访问经宿主 **broker**（FAL 文件、带 SSRF/源校验的 HTTP 代理、文档句柄、仅声明式 UI），worker 与 supervisor 用 stdio 长度前缀 JSON-RPC 2.0；包格式 `.tfoext`（zip，防穿越/符号链接）+ 规范化 manifest JSON；权限清单覆盖 `doc.read/write`、`files.read/write`、`net.outbound`（精确 origin）、`clipboard`、`ai.provider`、`secret.use`、`ui.command/sidebar/settings`、服务端 `http.route`/`events.subscribe`/`user.read`；v1 禁止 `process.exec`、`native.load`、`net.listen`、原始 FS、任意 HTML/脚本 UI、`system.admin`。强制点：安装验签/哈希 → 启用授权 → 激活发句柄 → 每次 RPC 校验能力/作用域/参数/大小/频率 → 事件/UI 过滤 → 宿主提交变更；越权返回结构化错误（如 `E_EXT_PERMISSION_DENIED`/`E_EXT_SCOPE_DENIED`），不静默降级；审计写宿主不可写日志，记主体/扩展 ID/版本/哈希/能力/资源/允许拒绝/关联 ID，不记正文与密钥。签名用开放格式 Ed25519/minisign（可选 OpenPGP），不依赖专有 CA/商店；**服务端默认拒绝未签名包**（管理员显式放行需告警），v1 仅离线侧载；v1 扩展点白名单：客户端命令/菜单、声明式侧栏、AI provider、导入导出；服务端命名空间 HTTP 路由、只读事件钩子、声明式设置；不做市场/在线安装/任意 UI 注入/存储 Provider/内容写钩子。资源限制 128MiB 内存、命令 CPU 2s（导入导出 30s）、模块 32MB，超时/崩溃惰性重启与退避；参考扩展 `doc-stats`、`openai-compatible-provider`、`server-webhook` + 恶意测试扩展；官方参考扩展采用 **LGPL-3.0-or-later**（0040）。
+- **接口协议化（2026-12-31 补充要求）**：**每个接口（公开、本地、内部、插件/扩展接口）都必须有标准、版本化、机器可读的协议规范**，便于插件与外部集成仅依据协议实现；统一索引 `spec/protocols/catalog.json`，架构规则见 [docs/architecture/interface-protocols.md](../../docs/architecture/interface-protocols.md)。优先采用外部标准：HTTP API 用 OpenAPI 3.1，WS/事件用 AsyncAPI 3 + JSON Schema 2020-12，本地/插件/内部 RPC 用 JSON-RPC 2.0 + JSON Schema，二进制帧用版本化 IDL，协议目录/错误码/能力协商/限流/取消/版本兼容规则必须成文；扩展 manifest 与 host ABI/RPC、各扩展点、Host API、Host↔engine IPC、WSD/Kit IPC、PDF worker、存储 Provider/Lock Manager、AI provider、WOPI/WebDAV 均纳入目录；每个稳定协议有可执行一致性用例并在 CI 运行；插件可据 schema 生成 SDK/类型，未声明的内部接口不得成为事实依赖。破坏性变更须新主版本/命名空间并记录决策。
 - **能力登记表与核心补丁策略（0047/F1，已确认）**：机器可读 **capability registry（YAML/JSON → Markdown）** 作为版本 1 功能验收与发布门禁单一来源；逐项记录功能 ID、0027 条目、适用端、实现路径（LOK C++/UNO/dispatch/View API/Host-UI）、缺口类型、证据级别、自动化测试 ID、责任人、LO 基线与补丁链接。状态七档：**可用、可适配、仅需 UI/Host、需核心补丁、缺失、未验证、版本外**；仅“命令能执行 + 状态可读 + 结果可验证 + 自动化证据”才算可用，覆盖率只计有证据行，单列 `未验证` 数量。角色：能力登记表维护者 + Writer/Calc/Impress/PDF 功能负责人。CI 检查字段/证据/补丁上游链接、PR 改功能同步改行、LO 基线升级全量差异；版本 1 范围内不允许 `未验证`，缺口须记录并经用户确认。补丁策略 **U（上游）/A（适配）/P（维护补丁）/R（改路线）**：优先 UNO/dispatch/适配器，其次上游；≤300 行小补丁可维护、300–1500 行须隔离+测试+上游 issue+责任人、>1500 行或触及排版/撤销/渲染/无障碍树须架构决策+spike；spike 3–5 个工作日（PDF/无障碍 1–2 周）；clean-room 边界、禁止复制 AGPL 代码。P0 并行验证：a11y 树、多 view/undo/F2、PDF、剪贴板/IME、命令状态/事件/对话框。
 - **所有编译（包括测试构建）必须通过 GitHub CI 执行**，不在本地直接编译。
 - 先跑最小闭环（单文档渲染、编辑、保存、本地引擎），再增加会话管理和多用户协作。
 - **测试与质量门禁**：所有构建/测试均在 GitHub CI；View API 一致性套件（0043）、E12 视觉/axe/预算检查（0045）、E3 人工读屏/键盘/缩放审计（0042）、F3 安全扫描（0049）、F1 能力证据（0047）、E9 扩展恶意负向测试（0044）共同构成合并/发布门禁；自动扫描不替代人工验收。
-- 本会话只做规划，不启动项目实现。
+- 规划基线已完成；`start` 分支已实现 TypeScript 协议/UI/安全骨架与合成参考引擎（见 `docs/architecture/baseline-audit.md`），真实 LOK、原生 Host、PDF 手术层与扩展运行时尚未接入。后续实现按 `docs/architecture/roadmap.md` 推进，所有已验证约束仍以本文件与 0040–0050 为准。
 
 ## 3. 决策/建议状态
 
@@ -279,19 +282,19 @@
 
 | 工作流 | 范围 | 主要输出 | 状态 |
 |---|---|---|---|
-| 许可证与自由/合规 | LGPL-3.0-or-later 自研许可（0040）、Nextcloud 插件 AGPL 独立仓库、DCO 1.1、依赖白名单、SBOM、可复现构建、商标/专利/隐私、clean-room | LICENSE/NOTICE/CONTRIBUTING/DCO 文件、依赖与资产许可清单、SBOM、源码/可复现构建说明、合规核查记录 | 规划中（方向已定） |
-| 引擎与构建 | 服务端 LOK 无头构建、客户端 Linux/Windows/Android 本地 LOK 构建、svp、版本锁定、补丁策略（0047）、能力登记表 | 服务端 Kit 引擎、本地 LOK 进程、GitHub CI 构建矩阵、能力登记表、补丁集 | 未开始（能力审计/补丁策略已定） |
-| 协议与安全 | View API v0（0043）+ schema/一致性套件、Host 本地网关（0039/0049）、服务端双会话与安全（0049） | 协议规范、一致性套件、本地/服务端网关、认证安全实现与安全测试 | 未开始（方案已确认） |
-| 协作服务端 | WSD/ForKit/Kit、会话、多 view、tile 广播、保存回调、沙箱、修订链/快照（0036） | 服务端骨架、协议实现、安全设计、运维部署文档 | 未开始 |
-| 客户端 | 程序层（主界面/OS 集成/文件/WebDAV/Server 认证）与编辑器层（查看/编辑/协作 UI + 独立本地 LOK 进程）；共享 core + 桌面/手机两套壳（0048）；完整 Office 功能（0027/0047）、PDF（0041）、字体（0050） | 两套浏览器兼容 Web UI、桌面/Android 完整 Office 客户端、deb/apk/Windows 包 | 未开始（架构/栈已定） |
-| 设计、无障碍与质量 | DTCG tokens/自研可访问原语/视觉回归（0045）、WCAG 2.1 AA 语义镜像/ACR（0042）、包体/性能预算、WebView 基线、内部测试构建（0046） | 设计系统、视觉/无障碍 CI 门禁、ACR/EN 301 549 自评、测试构建包、性能报告 | 规划中（基线已定） |
-| 云存储（WebDAV） | Host 内置 WebDAV（0025）、任意 WebDAV 连接/同步、凭据、冲突 P14、状态语义/采样卡 | WebDAV 客户端模块、同步状态机、冲突 UI/逻辑、状态点采样卡（开发将完成时） | 方向已确认，细节待细化 |
-| 云协作（Server） | 本地 Web 组件连接服务端 View API（0043）；服务端权威 Kit；修订链/缓存（0036）；断线只读 | View API 客户端、连接模块、快照缓存、冲突协调 | 方向/协议基线已定 |
-| 服务端直接访问 | 内置 WebDAV + 直连 View API；独立用户体系（本地/PAT/OIDC）+ Nextcloud 关联；F3 安全模型（0049） | 直接访问接口、认证/授权、安全测试、部署文档 | 已确认（安全方案 0049） |
-| AI 集成 | 用户密钥、本地 Ollama/OpenAI 兼容端点、Sidebar 选中文本改写/翻译/总结；扩展 AI provider（0044） | 可选 AI 面板、密钥存储、provider 接口 | 未开始（范围已定） |
-| 扩展 | Wasm-in-worker 扩展宿主、manifest/权限 broker、审计、离线安装/侧载、参考扩展、服务端扩展点（0044） | 扩展宿主、SDK/文档、参考扩展、恶意负向测试 | 未开始（MVP 规范已定） |
-| Nextcloud/WOPI | 服务端 WOPI + 独立 AGPL Nextcloud 插件；当前稳定版+上一大版本；iframe 内存 Bearer（0049） | WOPI 端点、Nextcloud 插件、回调/锁/身份关联 | 未开始（形态与安全已定） |
-| 上游与发布 | 上游同步、LO 基线（0037）、GitHub CI 汇总、F-Droid 前置（0040）、内部测试构建（0046）、发布门槛（0034） | 发布流程、版本策略、安全披露、各平台包与元数据 | 规划中 |
+| 许可证与自由/合规 | LGPL-3.0-or-later 自研许可（0040）、Nextcloud 插件 AGPL 独立仓库、DCO 1.1、依赖白名单、SBOM、可复现构建、商标/专利/隐私、clean-room | LICENSE/NOTICE/CONTRIBUTING/DCO 文件、依赖与资产许可清单、SBOM、源码/可复现构建说明、合规核查记录 | 原型已落地 LICENSE/DCO/NOTICE；SBOM/锁定/扫描待补 |
+| 引擎与构建 | 服务端 LOK 无头构建、客户端 Linux/Windows/Android 本地 LOK 构建、svp、版本锁定、补丁策略（0047）、能力登记表 | 服务端 Kit 引擎、本地 LOK 进程、GitHub CI 构建矩阵、能力登记表、补丁集 | 仅合成参考引擎与能力登记表骨架；真实 LOK/CI 矩阵未开始 |
+| 协议与安全 | View API v0（0043）+ schema/一致性套件、Host 本地网关（0039/0049）、服务端双会话与安全（0049） | 协议规范、一致性套件、本地/服务端网关、认证安全实现与安全测试 | 原型已有 WSS/双会话/WebDAV/网关与测试；schema/一致性 runner/多实例/硬安全门禁待补 |
+| 协作服务端 | WSD/ForKit/Kit、会话、多 view、tile 广播、保存回调、沙箱、修订链/快照（0036） | 服务端骨架、协议实现、安全设计、运维部署文档 | 单进程原型；WSD/ForKit/Kit 隔离/沙箱/多实例未开始 |
+| 客户端 | 程序层（主界面/OS 集成/文件/WebDAV/Server 认证）与编辑器层（查看/编辑/协作 UI + 独立本地 LOK 进程）；共享 core + 桌面/手机两套壳（0048）；完整 Office 功能（0027/0047）、PDF（0041）、字体（0050） | 两套浏览器兼容 Web UI、桌面/Android 完整 Office 客户端、deb/apk/Windows 包 | React 共享壳/两套 Vite UI 原型已有；Tile 渲染、原生 Host、离线同步、打包未开始 |
+| 设计、无障碍与质量 | DTCG tokens/自研可访问原语/视觉回归（0045）、WCAG 2.1 AA 语义镜像/ACR（0042）、包体/性能预算、WebView 基线、内部测试构建（0046） | 设计系统、视觉/无障碍 CI 门禁、ACR/EN 301 549 自评、测试构建包、性能报告 | tokens/语义镜像原型已有；原语/Storybook/Playwright/axe/预算/内部构建未开始 |
+| 云存储（WebDAV） | Host 内置 WebDAV（0025）、任意 WebDAV 连接/同步、凭据、冲突 P14、状态语义/采样卡 | WebDAV 客户端模块、同步状态机、冲突 UI/逻辑、状态点采样卡（开发将完成时） | 服务端 WebDAV + 纯函数同步规则原型；Host 同步模块未开始 |
+| 云协作（Server） | 本地 Web 组件连接服务端 View API（0043）；服务端权威 Kit；修订链/缓存（0036）；断线只读 | View API 客户端、连接模块、快照缓存、冲突协调 | View API 客户端/服务端原型（合成引擎）；真实 Kit/缓存未开始 |
+| 服务端直接访问 | 内置 WebDAV + 直连 View API；独立用户体系（本地/PAT/OIDC）+ Nextcloud 关联；F3 安全模型（0049） | 直接访问接口、认证/授权、安全测试、部署文档 | 原型已有本地账号/PAT/WebDAV/View API/embed 隔离；OIDC 真实联调/WOPI/多实例待补 |
+| AI 集成 | 用户密钥、本地 Ollama/OpenAI 兼容端点、Sidebar 选中文本改写/翻译/总结；扩展 AI provider（0044） | 可选 AI 面板、密钥存储、provider 接口 | Sidebar 薄客户端原型；Host Keychain/Keystore 与 provider 集成未开始 |
+| 扩展 | Wasm-in-worker 扩展宿主、manifest/权限 broker、审计、离线安装/侧载、参考扩展、服务端扩展点（0044） | 扩展宿主、SDK/文档、参考扩展、恶意负向测试 | manifest/broker/Node wasm-worker 原型；真实 Wasmtime/WasmEdge/签名/沙箱未开始 |
+| Nextcloud/WOPI | 服务端 WOPI + 独立 AGPL Nextcloud 插件；当前稳定版+上一大版本；iframe 内存 Bearer（0049） | WOPI 端点、Nextcloud 插件、回调/锁/身份关联 | 仅 connector embed-ticket/HMAC 原型；WOPI 端点与独立插件未开始 |
+| 上游与发布 | 上游同步、LO 基线（0037）、GitHub CI 汇总、F-Droid 前置（0040）、内部测试构建（0046）、发布门槛（0034） | 发布流程、版本策略、安全披露、各平台包与元数据 | Node CI/基础文档已有；LOK/原生构建、内部测试构建、发布配方未开始 |
 
 ## 6. 版本 1 工作范围与推进顺序（无里程碑编号）
 
@@ -409,9 +412,13 @@
 | 能力登记表/LO 补丁漂移 | 中高 | 0047：能力登记表作为发布门禁、证据/测试/责任人/基线/补丁链接 CI 检查、v1 无 `未验证`；U/A/P/R 策略与补丁规模门槛、上游优先、spike 时间盒；clean-room |
 | “零法律风险”预期 | — | 文档中明确不可保证，以风险管理和许可证/合规审查替代 |
 
-## 9. 下一步（仅规划）
+## 9. 下一步（架构准备与实现推进）
 
-当前未解决冲突和全部待细化事项统一维护在 [open-issues.md](open-issues.md)：
+当前未解决冲突和全部待细化事项统一维护在 [open-issues.md](open-issues.md)。实现级架构边界、差距清单、开放确认项与分阶段路线统一见 [docs/architecture/README.md](../../docs/architecture/README.md)、[decisions.md](../../docs/architecture/decisions.md)、[baseline-audit.md](../../docs/architecture/baseline-audit.md)、[roadmap.md](../../docs/architecture/roadmap.md)。
+
+- **当前状态**：`start` 分支已实现 TypeScript 协议/UI/安全骨架与合成参考引擎（`DocData`/`DocSession`）；真实 LOK、Qt/Android Host、PDF 手术层、真实 Wasm 扩展运行时与原生打包尚未接入。架构审查识别 8 项 P0 / 6 项 P1 缺口，见 [baseline-audit.md](../../docs/architecture/baseline-audit.md)。
+- **需确认的架构决策（docs/architecture/decisions.md，待用户确认）**：LOK 为生产文档唯一权威（TS core 降为协议/UI/测试参考引擎）；多实例共享状态后端选型；共享 Kit 上每用户 undo 的事务日志/补偿策略；PDF 手术层独立 worker 边界；a11y 数据源 LOK `XAccessible*`/模型提取 go-no-go；`start` 原型分支治理；扩展运行时 Wasmtime/WasmEdge 基线。
+- **下一步优先级**：确认上述决策 → 提交 lockfile + CI 可复现/SBOM/许可证/敏感信息门禁 → 引擎契约与假引擎适配层 + 一致性 runner + View API 客户端/IME/乐观回滚修复 → 并行启动 LOK CI 构建与 `LokEngineAdapter` 骨架 → `font-substitution.json` 单一来源与能力登记表诚实化 → 排期 a11y 与 PDF 时间盒 spike；详细验收见 [roadmap.md](../../docs/architecture/roadmap.md) 阶段 0–5。
 
 - **当前未决冲突：0 项**。2026-12-30 用户已确认全部推荐方案：E2/E3/E4/E9/E11/E12/E13/F1/F13 + F3 服务端/F5（0040–0050）；E11 许可证按用户选择定为 **LGPL-3.0-or-later**；原未决 E/F 全部关闭（历史记录保留在 [open-issues.md](open-issues.md) 与 [decisions/0039](decisions/0039-unified-v1-and-confirmations.md) 后的 0040–0050）。
 - **许可与自由（0040）**：自研客户端/共享前端/服务端/扩展 SDK 为 LGPL-3.0-or-later；Nextcloud 插件独立仓库 AGPL-3.0-or-later；LO 上游 MPL-2.0/LGPL-3.0+；文档 CC BY-SA 4.0；DCO 1.1（无 CLA）；发布提供源码/构建配方/SBOM/NOTICE/可复现构建；公开仓库/F-Droid 前置技术清单进 open-issues 待细化（不是未决冲突）。
@@ -432,6 +439,6 @@
 - **近期 UI 流程**：按 0035/0046，先出初版图片调研 → 修改图片 → 重复一次 → 第三轮内部测试构建；视觉/无障碍/预算门禁按 0045/0042 同步建立；WebDAV 状态颜色采样卡在开发将完成、汇总各组件状态信息后统一制作确认（0032/0045）。
 - **未来/搁置**：S7 macOS/iOS/Safari（v1 Safari 仅不支持页）；S10 LaTeX（未来功能，不在版本 1，具体范围待定）；CRDT 完整支持（0033：v1 仅预留接口，下一大版本且至少 5 人提交相关 issue/PR 后规划）。
 - **待细化（非冲突、执行项）**：统一见 [open-issues.md](open-issues.md) 第二节（构建矩阵/缓存、PDF spike 执行细节、A11y 50 条追踪与 ACR 文本、扩展 SDK/Android Wasm 包体、字体词典逐项审计/语言包 UI、性能预算校准/截图基线/真机清单、服务端部署/多实例/代理配置、F-Droid 元数据与可复现配方、状态点采样卡、AI 细节等）。
-- 仍需用户明确指示后，才进入实现阶段。
+- 下一步实现按 [docs/architecture/roadmap.md](../../docs/architecture/roadmap.md) 的阶段 0–5 推进；任何阶段开始前需先确认 [decisions.md](../../docs/architecture/decisions.md) 中的待确认架构项。
 
-> 当前会话只做计划，不开始任何项目实现、构建或代码编写。
+> 规划基线与架构准备已完成；后续实现/构建须遵守本文件已确认约束，真实 LOK/原生构建仅在 GitHub CI 执行。

@@ -2,9 +2,10 @@
 
 > 本文件是**当前未解决冲突和待细化事项的唯一汇总入口**。
 > 当前已确认基线见 [main.md](main.md)；单项决策见 [decisions/](decisions/)。
+> 实现级架构、P0/P1 差距与分阶段路线见 [docs/architecture/README.md](../../docs/architecture/README.md)（2026-12-31 起；待确认架构项见 [decisions.md](../../docs/architecture/decisions.md)）。
 > 规则：冲突解决或事项细化后，更新本文件对应状态，并同步更新 `main.md` 与 `decisions/`；已关闭项保留简短记录，不删除历史。
 
-- 最后更新：2026-12-30
+- 最后更新：2026-12-31
 - 当前未决冲突：**0 项**。全部 E/F 项已关闭（详见下文及 [decisions/0040–0050](decisions/)）
 - 2026-12-30 复核：用户已确认全部推荐方案；E11 许可证按用户选择定为 **LGPL-3.0-or-later**（0040）；其余 E2/E3/E4/E9/E12/E13/F1/F13 + F3 服务端/F5 分别由 0041–0050 确认
 - 当前待细化：按领域分组，见第二节（均为执行项，不是待决策冲突）
