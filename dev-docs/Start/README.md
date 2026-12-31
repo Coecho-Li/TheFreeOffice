@@ -7,6 +7,7 @@
 ## 当前先看
 
 - 实施计划：[main.md](main.md)
+- **用户零碎需求与实现清单（持续维护）：[implementation-checklist.md](implementation-checklist.md)**
 - **当前冲突与待细化清单（唯一汇总）：[open-issues.md](open-issues.md)**（2026-12-30 更新：**当前未决冲突 0 项**；全部 E/F 已关闭）
 - 关键决策：[decisions/](decisions/)（最新 0050；0001–0050）
 - 已否定/暂缓方案：[rejected/rejected-options.md](rejected/rejected-options.md)

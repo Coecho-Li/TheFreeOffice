@@ -203,7 +203,7 @@ export async function detectStandardFormat(fileName: string, data?: Uint8Array):
   if (!data || data.length === 0) return byExt;
   // ZIP magic PK\x03\x04 (OOXML and ODF are ZIP containers).
   if (data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04) {
-    if (byExt && isOfficeFormat(byExt) && byExt !== "docx" && byExt !== "xlsx" && byExt !== "pptx") return byExt;
+    if (byExt === "odt" || byExt === "ods" || byExt === "odp") return byExt;
     try {
       const entries = await readZip(data);
       if (entries.has("word/document.xml")) return "docx";
@@ -214,7 +214,6 @@ export async function detectStandardFormat(fileName: string, data?: Uint8Array):
       if (mimetype === OFFICE_FORMAT_INFO.ods.mime) return "ods";
       if (mimetype === OFFICE_FORMAT_INFO.odp.mime) return "odp";
       if (entries.has("content.xml")) {
-        if (byExt === "odt" || byExt === "ods" || byExt === "odp") return byExt;
         const content = zipText(entries, "content.xml") ?? "";
         if (/<office:spreadsheet\b/.test(content) || /<table:table\b/.test(content)) return "ods";
         if (/<office:presentation\b/.test(content) || /<draw:page\b/.test(content)) return "odp";

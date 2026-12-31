@@ -464,7 +464,7 @@ test("clean-room zip archive roundtrip and integrity checks", async () => {
   const corrupt = new Uint8Array(zip);
   const pos = new TextDecoder("latin1").decode(corrupt).indexOf("hello zip");
   assert.ok(pos > 0);
-  corrupt[pos] ^= 0xff;
+  corrupt[pos] = (corrupt[pos] ?? 0) ^ 0xff;
   await assert.rejects(
     () => readZip(corrupt),
     (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_ARCHIVE"

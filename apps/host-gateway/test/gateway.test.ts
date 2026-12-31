@@ -168,7 +168,7 @@ test("host gateway imports standard office formats into the local workspace", as
     const noCsrf = await fetch(`${url}/host/files/import?filename=Report.docx`, {
       method: "POST",
       headers: { cookie, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-      body: docx
+      body: docx as unknown as BodyInit
     });
     assert.equal(noCsrf.status, 403);
 
@@ -182,7 +182,7 @@ test("host gateway imports standard office formats into the local workspace", as
     const importedRes = await fetch(`${url}/host/files/import?filename=Report.docx`, {
       method: "POST",
       headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-      body: docx
+      body: docx as unknown as BodyInit
     });
     const importedRaw = await importedRes.text();
     assert.equal(importedRes.status, 201, importedRaw);
@@ -203,7 +203,7 @@ test("host gateway imports standard office formats into the local workspace", as
     const duplicateRes = await fetch(`${url}/host/files/import?filename=Report.docx`, {
       method: "POST",
       headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-      body: docx
+      body: docx as unknown as BodyInit
     });
     assert.equal(duplicateRes.status, 201, await duplicateRes.text());
     const duplicate = (await duplicateRes.json()) as { path: string };

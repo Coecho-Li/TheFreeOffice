@@ -335,7 +335,7 @@ test("server standard office format import/export roundtrip", async () => {
     const noCsrf = await fetch(`${base}/api/docs/import?filename=Plan.docx`, {
       method: "POST",
       headers: { cookie: alice.cookie, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-      body: docx
+      body: docx as unknown as BodyInit
     });
     assert.equal(noCsrf.status, 403);
     const unsupported = await fetch(`${base}/api/docs/import?filename=scan.pdf`, {
@@ -348,14 +348,14 @@ test("server standard office format import/export roundtrip", async () => {
     const broken = await fetch(`${base}/api/docs/import?filename=Broken.docx`, {
       method: "POST",
       headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/octet-stream" },
-      body: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3])
+      body: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]) as unknown as BodyInit
     });
     assert.equal(broken.status, 400);
 
     const importRes = await fetch(`${base}/api/docs/import?filename=Upload.docx&title=Uploaded%20Plan`, {
       method: "POST",
       headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-      body: docx
+      body: docx as unknown as BodyInit
     });
     const importRaw = await importRes.text();
     assert.equal(importRes.status, 201, importRaw);

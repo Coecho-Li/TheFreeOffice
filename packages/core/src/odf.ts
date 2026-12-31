@@ -416,7 +416,7 @@ export async function importOdt(entries: Map<string, ZipEntry>, titleFallback: s
   const stylesRoot = stylesXml ? parseXml(stylesXml) : undefined;
   const styles = parseOdtStyles(contentRoot, stylesRoot);
   const parsed = parseOdtContent(contentRoot, styles);
-  const blocks = parsed.blocks.length > 0 ? parsed.blocks : [{ id: newId("b"), type: "paragraph", text: "" }];
+  const blocks: WriterBlock[] = parsed.blocks.length > 0 ? parsed.blocks : [{ id: newId("b"), type: "paragraph", text: "" }];
   const page = parseOdtPage(stylesRoot);
   let title = titleFallback;
   const meta = zipText(entries, "meta.xml");
