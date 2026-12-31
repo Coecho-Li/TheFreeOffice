@@ -11,6 +11,7 @@ import type {
   DocData,
   HeaderFooterFieldName,
   HeaderFooterParagraph,
+  HeaderFooterRun,
   HeaderFooterSet,
   HeaderFooterSlot,
   PageNumberFormat,
