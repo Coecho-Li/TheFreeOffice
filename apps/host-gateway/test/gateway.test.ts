@@ -205,7 +205,7 @@ test("host gateway imports standard office formats into the local workspace", as
       headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
       body: docx as unknown as BodyInit
     });
-    assert.equal(duplicateRes.status, 201, await duplicateRes.text());
+    assert.equal(duplicateRes.status, 201, await duplicateRes.clone().text());
     const duplicate = (await duplicateRes.json()) as { path: string };
     assert.equal(duplicate.path, "Report (1).docx");
 

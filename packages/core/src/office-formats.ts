@@ -244,25 +244,25 @@ function blocksFromPlainText(text: string): WriterBlock[] {
 function stripInlineMarkdown(raw: string): { text: string; bold?: boolean; italic?: boolean; strike?: boolean; underline?: boolean } {
   let text = raw.trim();
   const out: { text: string; bold?: boolean; italic?: boolean; strike?: boolean; underline?: boolean } = { text };
-  if (/^<u>[\s\S]*<\/u>$/.test(text)) {
+  if (/<u>[\s\S]*<\/u>/.test(text)) {
     out.underline = true;
-    text = text.slice(3, -4);
+    text = text.replace(/<\/?u>/gi, "");
   }
-  if (/^~~[\s\S]*~~$/.test(text) && text.length >= 4) {
+  if (/~~[\s\S]*?~~/.test(text)) {
     out.strike = true;
-    text = text.slice(2, -2);
+    text = text.replace(/~~([\s\S]*?)~~/g, "$1");
   }
-  if (/^\*\*[\s\S]*\*\*$/.test(text) && text.length >= 4) {
+  if (/\*\*[\s\S]*?\*\*/.test(text)) {
     out.bold = true;
-    text = text.slice(2, -2);
+    text = text.replace(/\*\*([\s\S]*?)\*\*/g, "$1");
   }
-  if (/^\*[^*][\s\S]*\*$/.test(text) && text.length >= 2) {
+  if (/(^|[^*])\*[^*\n]+\*/.test(text)) {
     out.italic = true;
-    text = text.slice(1, -1);
+    text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1$2");
   }
-  if (/^_[^_][\s\S]*_$/.test(text) && text.length >= 2) {
+  if (/(^|[^_])_[^_\n]+_/.test(text)) {
     out.italic = true;
-    text = text.slice(1, -1);
+    text = text.replace(/(^|[^_])_([^_\n]+)_/g, "$1$2");
   }
   out.text = text;
   return out;
