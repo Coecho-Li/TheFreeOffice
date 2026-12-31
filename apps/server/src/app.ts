@@ -8,7 +8,19 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHmac, randomBytes, randomUUID, timingSafeEqual, createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { can, isReadOnly, plainText, TfoError, type DocKind, type Permission } from "@tfo/core";
+import {
+  can,
+  exportDocument,
+  exportOfficeFile,
+  importDocumentFile,
+  isOfficeFormat,
+  isReadOnly,
+  plainText,
+  TfoError,
+  type DocKind,
+  type ExportFormat,
+  type Permission
+} from "@tfo/core";
 import { AuthStore, type AuthContext, type Session } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
 import { loadConfig, type ServerConfig } from "./config.ts";
@@ -85,7 +97,14 @@ function statusForError(err: unknown): number {
     E_PAYLOAD_TOO_LARGE: 413,
     E_RATE_LIMITED: 429,
     E_ORIGIN: 403,
-    E_TICKET_INVALID: 401
+    E_TICKET_INVALID: 401,
+    E_INVALID_XML: 400,
+    E_INVALID_ARCHIVE: 400,
+    E_IMPORT_FAILED: 400,
+    E_IMPORT_UNSUPPORTED: 415,
+    E_IMPORT_TOO_LARGE: 413,
+    E_UNSUPPORTED_COMPRESSION: 415,
+    E_FORMAT_MISMATCH: 400
   };
   return map[e.code ?? ""] ?? 500;
 }
@@ -473,6 +492,18 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       sendJson(res, 201, { doc: { ...rec.meta, permission: "owner" }, snapshot: rec.snapshots[0] });
       return true;
     }
+    if (path === "/api/docs/import" && req.method === "POST") {
+      const ctx = requireTop(req, { csrf: true });
+      const filename = sanitizeFilename(String(url.searchParams.get("filename") ?? req.headers["x-tfo-filename"] ?? "document.txt"));
+      const raw = await readBody(req, 64 * 1024 * 1024);
+      const doc = await importDocumentFile(filename, new Uint8Array(raw));
+      const titleOverride = (url.searchParams.get("title") ?? "").trim();
+      const title = (titleOverride || doc.title || filename.replace(/\.[^.]+$/, "") || "Untitled").slice(0, 200);
+      const rec = store.create(ctx.user.id, title, doc.kind, doc);
+      audit.append({ action: "doc.import", actor: ctx.user.id, target: rec.meta.id, outcome: "allow", ip, metadata: { filename, kind: doc.kind } });
+      sendJson(res, 201, { doc: { ...rec.meta, permission: "owner" }, snapshot: rec.snapshots[0] });
+      return true;
+    }
     const m = /^\/api\/docs\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (!m) return false;
     const docId = decodeURIComponent(m[1]!);
@@ -547,17 +578,25 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     }
     if (rest === "export" && req.method === "GET") {
       if (!limiters.export.check(ctx.user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many exports");
-      const format = url.searchParams.get("format") ?? "txt";
+      const format = (url.searchParams.get("format") ?? "txt").toLowerCase();
       const snap = store.snapshotAt(docId, rec.meta.rev) ?? [...rec.snapshots].sort((a, b) => b.rev - a.rev)[0]!;
       const base = sanitizeFilename(snap.data.title || docId);
       if (format === "pdf") {
         const pdf = makeSimplePdf(plainText(snap.data));
         res.writeHead(200, { "content-type": "application/pdf", "content-length": pdf.length, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base)}.pdf`, "cache-control": "no-store" });
         res.end(pdf);
-      } else {
-        const body = Buffer.from(plainText(snap.data), "utf8");
-        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-length": body.length, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base)}.txt`, "cache-control": "no-store" });
+      } else if (isOfficeFormat(format)) {
+        const file = exportOfficeFile(snap.data, format);
+        const body = Buffer.from(file.bytes);
+        res.writeHead(200, { "content-type": file.mime, "content-length": body.length, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`, "cache-control": "no-store" });
         res.end(body);
+      } else if (format === "txt" || format === "md" || format === "html" || format === "csv") {
+        const exported = exportDocument(snap.data, format as ExportFormat, url.searchParams.get("locale") ?? "en");
+        const body = Buffer.from(exported.content, "utf8");
+        res.writeHead(200, { "content-type": exported.mime, "content-length": body.length, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(sanitizeFilename(exported.filename))}`, "cache-control": "no-store" });
+        res.end(body);
+      } else {
+        throw tfo(400, "E_INVALID_PAYLOAD", `Unsupported export format: ${format}`);
       }
       audit.append({ action: "doc.export", actor: ctx.user.id, target: docId, outcome: "allow", metadata: { format } });
       return true;

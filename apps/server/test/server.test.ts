@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
+import { createDocData, exportOfficeDocument, importDocumentFile } from "@tfo/core";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 
@@ -308,6 +309,107 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     const health = await fetch(`${base}/api/health`);
     assert.equal(health.headers.get("x-content-type-options"), "nosniff");
     assert.match(health.headers.get("content-security-policy") ?? "", /frame-ancestors/);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server standard office format import/export roundtrip", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-server-import-test-"));
+  const config = loadConfig({ TFO_DATA_DIR: dir, PORT: "0", TFO_PUBLIC_URL: "http://127.0.0.1:0", TFO_CONNECTOR_SECRET: "test-admin-secret" });
+  config.host = "127.0.0.1";
+  config.port = 0;
+  const app = createApp(config);
+  const { url: base } = await app.listen(0, "127.0.0.1");
+  try {
+    const alice = await register(base, "alice");
+    const source = createDocData("writer", "Source Plan");
+    source.writer!.blocks = [
+      { id: "b1", type: "heading", level: 1, text: "Plan", bold: true },
+      { id: "b2", type: "paragraph", text: "Imported body" }
+    ];
+    const docx = exportOfficeDocument(source, "docx");
+
+    // import requires CSRF and a supported filename/extension
+    const noCsrf = await fetch(`${base}/api/docs/import?filename=Plan.docx`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      body: docx
+    });
+    assert.equal(noCsrf.status, 403);
+    const unsupported = await fetch(`${base}/api/docs/import?filename=scan.pdf`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/pdf" },
+      body: new TextEncoder().encode("%PDF-1.7\n")
+    });
+    assert.equal(unsupported.status, 415);
+    assert.equal(((await unsupported.json()) as { error: { code: string } }).error.code, "E_IMPORT_UNSUPPORTED");
+    const broken = await fetch(`${base}/api/docs/import?filename=Broken.docx`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/octet-stream" },
+      body: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3])
+    });
+    assert.equal(broken.status, 400);
+
+    const importRes = await fetch(`${base}/api/docs/import?filename=Upload.docx&title=Uploaded%20Plan`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      body: docx
+    });
+    const importRaw = await importRes.text();
+    assert.equal(importRes.status, 201, importRaw);
+    const imported = JSON.parse(importRaw) as {
+      doc: { id: string; title: string; kind: string };
+      snapshot: { data: { writer: { blocks: { text: string }[] } } };
+    };
+    assert.equal(imported.doc.title, "Uploaded Plan");
+    assert.equal(imported.doc.kind, "writer");
+    assert.equal(imported.snapshot.data.writer.blocks[1]!.text, "Imported body");
+
+    const exportDocxRes = await fetch(`${base}/api/docs/${imported.doc.id}/export?format=docx`, { headers: { cookie: alice.cookie } });
+    assert.equal(exportDocxRes.status, 200);
+    assert.equal(exportDocxRes.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    assert.match(exportDocxRes.headers.get("content-disposition") ?? "", /Uploaded%20Plan\.docx/);
+    const exportedBytes = new Uint8Array(await exportDocxRes.arrayBuffer());
+    const roundtripped = await importDocumentFile("roundtrip.docx", exportedBytes);
+    assert.equal(roundtripped.title, "Uploaded Plan");
+    assert.equal(roundtripped.writer!.blocks[0]!.text, "Plan");
+
+    const exportOdtRes = await fetch(`${base}/api/docs/${imported.doc.id}/export?format=odt`, { headers: { cookie: alice.cookie } });
+    assert.equal(exportOdtRes.status, 200);
+    assert.equal(exportOdtRes.headers.get("content-type"), "application/vnd.oasis.opendocument.text");
+    assert.equal(((await exportOdtRes.arrayBuffer()).byteLength) > 100, true);
+
+    const mismatchRes = await fetch(`${base}/api/docs/${imported.doc.id}/export?format=xlsx`, { headers: { cookie: alice.cookie } });
+    assert.equal(mismatchRes.status, 400);
+    assert.equal(((await mismatchRes.json()) as { error: { code: string } }).error.code, "E_FORMAT_MISMATCH");
+
+    const csvRes = await fetch(`${base}/api/docs/import?filename=Sheet.csv`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "text/csv" },
+      body: "Name,Value\nAlice,42\n"
+    });
+    assert.equal(csvRes.status, 201);
+    const csvDoc = (await csvRes.json()) as { doc: { id: string; kind: string }; snapshot: { data: { calc: { sheet: { cells: Record<string, string> } } } } };
+    assert.equal(csvDoc.doc.kind, "calc");
+    assert.equal(csvDoc.snapshot.data.calc.sheet.cells["1,1"], "42");
+    const xlsxRes = await fetch(`${base}/api/docs/${csvDoc.doc.id}/export?format=xlsx`, { headers: { cookie: alice.cookie } });
+    assert.equal(xlsxRes.status, 200);
+    const xlsx = await importDocumentFile("sheet.xlsx", new Uint8Array(await xlsxRes.arrayBuffer()));
+    assert.equal(xlsx.calc!.sheet.cells["1,1"], "42");
+
+    const txtRes = await fetch(`${base}/api/docs/import?filename=Notes.txt`, {
+      method: "POST",
+      headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "text/plain" },
+      body: "Line 1\nLine 2"
+    });
+    assert.equal(txtRes.status, 201);
+    const txtDoc = (await txtRes.json()) as { doc: { id: string }; snapshot: { data: { writer: { blocks: { text: string }[] } } } };
+    assert.equal(txtDoc.snapshot.data.writer.blocks[1]!.text, "Line 2");
+    const mdRes = await fetch(`${base}/api/docs/${txtDoc.doc.id}/export?format=md`, { headers: { cookie: alice.cookie } });
+    assert.equal(mdRes.status, 200);
+    assert.match(await mdRes.text(), /Line 1/);
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });

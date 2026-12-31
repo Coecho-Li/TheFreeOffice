@@ -80,6 +80,7 @@ editor shell. It is **not** yet wired to LibreOfficeKit (LOK), Qt or Android.
 | [branch-and-release.md](branch-and-release.md) | Branch governance, CI-only builds, internal testing builds and release gates |
 | [roadmap.md](roadmap.md) | Phased implementation plan with acceptance and CI evidence per phase |
 | [feature-audit.md](feature-audit.md) | LibreOffice client feature audit: coverage, commands, UI, protocol/schema, evidence and LOK follow-up |
+| [office-formats-v0.md](../../spec/office-formats-v0.md) | Standard office format import/export contract (OOXML/ODF/text, HTTP APIs, Host import) |
 
 ## How to use this with `dev-docs/Start/`
 

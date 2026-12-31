@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
+import { createDocData, exportOfficeDocument, importDocumentFile } from "@tfo/core";
 import { LocalEngine } from "../../local-engine/src/engine.ts";
 import { createHostGateway } from "../src/app.ts";
 
@@ -134,6 +135,107 @@ test("host gateway + local engine local editing loop", async () => {
     const files = await fetch(`${url}/host/files`, { headers: { cookie } });
     const list = (await files.json()) as { files: { path: string }[] };
     assert.ok(list.files.some((f) => f.path === created.path));
+  } finally {
+    await gateway.close();
+    await engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("host gateway imports standard office formats into the local workspace", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-host-import-test-"));
+  const localRoot = join(dir, "files");
+  const socketPath = join(dir, "engine.sock");
+  const engine = new LocalEngine(socketPath);
+  await engine.listen();
+  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir: "", mobileUiDir: "" });
+  const { url, bootstrapUrl } = await gateway.listen();
+  try {
+    const boot = await fetch(bootstrapUrl, { redirect: "manual" });
+    assert.equal(boot.status, 302);
+    const setCookie = boot.headers.getSetCookie?.()[0] ?? boot.headers.get("set-cookie") ?? "";
+    const cookie = setCookie.split(";")[0]!;
+    const me = (await (await fetch(`${url}/host/me`, { headers: { cookie } })).json()) as { csrfToken: string };
+
+    const source = createDocData("writer", "Imported Report");
+    source.writer!.blocks = [
+      { id: "b1", type: "heading", level: 1, text: "Imported Report" },
+      { id: "b2", type: "paragraph", text: "Hello from DOCX" }
+    ];
+    const docx = exportOfficeDocument(source, "docx");
+
+    const noCsrf = await fetch(`${url}/host/files/import?filename=Report.docx`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      body: docx
+    });
+    assert.equal(noCsrf.status, 403);
+
+    const pdf = await fetch(`${url}/host/files/import?filename=Scan.pdf`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/pdf" },
+      body: new TextEncoder().encode("%PDF-1.7\n")
+    });
+    assert.equal(pdf.status, 415);
+
+    const importedRes = await fetch(`${url}/host/files/import?filename=Report.docx`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      body: docx
+    });
+    const importedRaw = await importedRes.text();
+    assert.equal(importedRes.status, 201, importedRaw);
+    const imported = JSON.parse(importedRaw) as {
+      docId: string;
+      path: string;
+      title: string;
+      kind: string;
+      ticket: string;
+      snapshot: { data: { writer: { blocks: { text: string }[] } } };
+    };
+    assert.equal(imported.kind, "writer");
+    assert.equal(imported.title, "Imported Report");
+    assert.equal(imported.path, "Report.docx");
+    assert.equal(imported.snapshot.data.writer.blocks[1]!.text, "Hello from DOCX");
+
+    // second import of the same name keeps both files by renaming
+    const duplicateRes = await fetch(`${url}/host/files/import?filename=Report.docx`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      body: docx
+    });
+    assert.equal(duplicateRes.status, 201, await duplicateRes.text());
+    const duplicate = (await duplicateRes.json()) as { path: string };
+    assert.equal(duplicate.path, "Report (1).docx");
+
+    const csvRes = await fetch(`${url}/host/files/import?filename=Values.csv`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "text/csv" },
+      body: "A,B\n1,2\n"
+    });
+    assert.equal(csvRes.status, 201, await csvRes.clone().text());
+    const csv = (await csvRes.json()) as { kind: string; path: string; snapshot: { data: { calc: { sheet: { cells: Record<string, string> } } } } };
+    assert.equal(csv.kind, "calc");
+    assert.equal(csv.path, "Values.csv");
+    assert.equal(csv.snapshot.data.calc.sheet.cells["1,0"], "1");
+
+    const saveRes = await fetch(`${url}/host/files/save`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ docId: imported.docId })
+    });
+    assert.equal(saveRes.status, 200);
+    const savedDoc = await importDocumentFile("Report.docx", new Uint8Array(readFileSync(join(localRoot, imported.path))));
+    assert.equal(savedDoc.kind, "writer");
+    assert.equal(savedDoc.writer!.blocks[0]!.text, "Imported Report");
+    const savedCsv = await importDocumentFile("Values.csv", readFileSync(join(localRoot, csv.path), "utf8"));
+    assert.equal(savedCsv.kind, "calc");
+    assert.equal(savedCsv.calc!.sheet.cells["1,1"], "2");
+
+    const files = (await (await fetch(`${url}/host/files`, { headers: { cookie } })).json()) as { files: { path: string }[] };
+    assert.ok(files.files.some((f) => f.path === imported.path));
+    assert.ok(files.files.some((f) => f.path === csv.path));
   } finally {
     await gateway.close();
     await engine.close();

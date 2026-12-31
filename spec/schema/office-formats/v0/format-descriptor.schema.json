@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thefreeoffice.org/spec/schema/office-formats/v0/format-descriptor.schema.json",
+  "title": "TheFreeOffice Standard Format Descriptor v0",
+  "description": "Machine-readable descriptor advertised by the clean-room standard-format facade for an OOXML or OpenDocument format.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "kind", "extension", "mime", "family", "label"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "enum": ["docx", "xlsx", "pptx", "odt", "ods", "odp"]
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["writer", "calc", "impress"]
+    },
+    "extension": {
+      "type": "string",
+      "enum": [".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"]
+    },
+    "mime": {
+      "type": "string",
+      "minLength": 1
+    },
+    "family": {
+      "type": "string",
+      "enum": ["ooxml", "odf"]
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -25,8 +25,13 @@ import {
   encodeFrame,
   evaluateCellValue,
   exportDocument,
+  exportOfficeDocument,
+  exportOfficeFile,
+  detectStandardFormat,
   formatCellDisplay,
   FRAME_TYPE_TILE_PNG,
+  importDocumentFile,
+  importTextDocument,
   localeDir,
   makeTilePng,
   messages,
@@ -43,8 +48,10 @@ import {
   t,
   validateAiEndpoint,
   validateInputCommand,
-  TfoError
+  TfoError,
+  type DocData
 } from "../src/index.ts";
+import { createZip, crc32, readZip } from "../src/zip.ts";
 
 test("writer text insert/delete/format commands apply and invert", () => {
   const base = createDocData("writer", "Essay");
@@ -441,4 +448,300 @@ test("i18n supports 12 locales with English fallback, RTL and locale normalizati
   assert.equal(t("ja", "deleteBlock"), "Delete block");
   assert.equal(t("ar", "aiAssistant").length > 0, true);
   assert.equal(t("de", "replaceDone", { count: 3 }).includes("3"), true);
+});
+
+test("clean-room zip archive roundtrip and integrity checks", async () => {
+  assert.equal(crc32(new TextEncoder().encode("123456789")), 0xcbf43926);
+  const zip = createZip([
+    { name: "a.txt", data: "hello zip" },
+    { name: "dir/b.bin", data: new Uint8Array([1, 2, 3, 4]) }
+  ]);
+  assert.deepEqual(Array.from(zip.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
+  const entries = await readZip(zip);
+  assert.equal(new TextDecoder().decode(entries.get("a.txt")!.data), "hello zip");
+  assert.deepEqual(Array.from(entries.get("dir/b.bin")!.data), [1, 2, 3, 4]);
+
+  const corrupt = new Uint8Array(zip);
+  const pos = new TextDecoder("latin1").decode(corrupt).indexOf("hello zip");
+  assert.ok(pos > 0);
+  corrupt[pos] ^= 0xff;
+  await assert.rejects(
+    () => readZip(corrupt),
+    (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_ARCHIVE"
+  );
+  await assert.rejects(
+    () => readZip(new Uint8Array(10)),
+    (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_ARCHIVE"
+  );
+});
+
+test("clean-room office formats export and import roundtrip for Writer", async () => {
+  const writer: DocData = {
+    kind: "writer",
+    title: "Quarterly Report",
+    writer: {
+      blocks: [
+        { id: "b1", type: "heading", level: 1, text: "Summary", bold: true },
+        {
+          id: "b2",
+          type: "paragraph",
+          text: "Line one\nLine two",
+          italic: true,
+          underline: true,
+          align: "center",
+          fontSize: 14,
+          fontFamily: "Noto Sans",
+          color: "#123456",
+          highlight: "#ffeeaa"
+        },
+        { id: "b3", type: "list", text: "Item A", listStyle: "number", indent: 1 },
+        { id: "b4", type: "table", text: "", rows: [["Name", "Value"], ["A", "1"]], headerRow: true }
+      ],
+      page: { size: "letter", orientation: "landscape", margin: 25, header: "Header", footer: "Footer" }
+    }
+  };
+
+  const docxFile = exportOfficeFile(writer, "docx");
+  assert.equal(docxFile.filename, "Quarterly Report.docx");
+  assert.equal(docxFile.mime, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  assert.deepEqual(Array.from(docxFile.bytes.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
+  const docx = await importDocumentFile("report.docx", docxFile.bytes);
+  assert.equal(docx.kind, "writer");
+  assert.equal(docx.title, "Quarterly Report");
+  const docxBlocks = docx.writer!.blocks;
+  assert.equal(docxBlocks[0]!.type, "heading");
+  assert.equal(docxBlocks[0]!.text, "Summary");
+  assert.equal(docxBlocks[0]!.level, 1);
+  assert.equal(docxBlocks[1]!.text, "Line one\nLine two");
+  assert.equal(docxBlocks[1]!.italic, true);
+  assert.equal(docxBlocks[1]!.underline, true);
+  assert.equal(docxBlocks[1]!.color, "#123456");
+  assert.equal(docxBlocks[1]!.highlight, "#ffeeaa");
+  assert.equal(docxBlocks[1]!.align, "center");
+  assert.equal(docxBlocks[1]!.fontSize, 14);
+  assert.equal(docxBlocks[2]!.type, "list");
+  assert.equal(docxBlocks[2]!.listStyle, "number");
+  assert.equal(docxBlocks[2]!.indent, 1);
+  assert.equal(docxBlocks[3]!.type, "table");
+  assert.deepEqual(docxBlocks[3]!.rows, [["Name", "Value"], ["A", "1"]]);
+  assert.equal(docx.writer!.page!.size, "letter");
+  assert.equal(docx.writer!.page!.orientation, "landscape");
+  assert.equal(docx.writer!.page!.margin, 25);
+  assert.equal(docx.writer!.page!.header, "Header");
+  assert.equal(docx.writer!.page!.footer, "Footer");
+
+  const odtFile = exportOfficeFile(writer, "odt");
+  assert.equal(odtFile.filename, "Quarterly Report.odt");
+  assert.equal(odtFile.mime, "application/vnd.oasis.opendocument.text");
+  const odt = await importDocumentFile("report.odt", odtFile.bytes);
+  assert.equal(odt.kind, "writer");
+  assert.equal(odt.title, "Quarterly Report");
+  const odtBlocks = odt.writer!.blocks;
+  assert.equal(odtBlocks[0]!.type, "heading");
+  assert.equal(odtBlocks[0]!.text, "Summary");
+  assert.equal(odtBlocks[0]!.level, 1);
+  assert.equal(odtBlocks[0]!.bold, true);
+  assert.equal(odtBlocks[1]!.text, "Line one\nLine two");
+  assert.equal(odtBlocks[1]!.italic, true);
+  assert.equal(odtBlocks[1]!.underline, true);
+  assert.equal(odtBlocks[1]!.color, "#123456");
+  assert.equal(odtBlocks[1]!.highlight, "#ffeeaa");
+  assert.equal(odtBlocks[1]!.align, "center");
+  assert.equal(odtBlocks[1]!.fontSize, 14);
+  assert.equal(odtBlocks[2]!.type, "list");
+  assert.equal(odtBlocks[2]!.listStyle, "number");
+  assert.equal(odtBlocks[2]!.indent, 1);
+  assert.equal(odtBlocks[3]!.type, "table");
+  assert.deepEqual(odtBlocks[3]!.rows, [["Name", "Value"], ["A", "1"]]);
+  assert.equal(odt.writer!.page!.size, "letter");
+  assert.equal(odt.writer!.page!.orientation, "landscape");
+  assert.equal(odt.writer!.page!.margin, 25);
+  assert.equal(odt.writer!.page!.header, "Header");
+  assert.equal(odt.writer!.page!.footer, "Footer");
+});
+
+test("clean-room office formats export and import roundtrip for Calc", async () => {
+  const calc: DocData = {
+    kind: "calc",
+    title: "Budget",
+    calc: {
+      sheet: {
+        name: "Q1",
+        rows: 50,
+        cols: 12,
+        cells: {
+          "0,0": "10",
+          "0,1": "20",
+          "1,0": "=SUM(A1:B1)",
+          "1,1": "Hello, world"
+        },
+        styles: {
+          "0,0": { bold: true, align: "right", numberFormat: "currency", background: "#ffeedd", color: "#112233", fontSize: 14 },
+          "1,1": { italic: true, underline: true, numberFormat: "text" }
+        }
+      }
+    }
+  };
+
+  const xlsxFile = exportOfficeFile(calc, "xlsx");
+  assert.equal(xlsxFile.filename, "Budget.xlsx");
+  assert.equal(xlsxFile.mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  const xlsx = await importDocumentFile("budget.xlsx", xlsxFile.bytes);
+  assert.equal(xlsx.kind, "calc");
+  assert.equal(xlsx.title, "Budget");
+  assert.equal(xlsx.calc!.sheet.name, "Q1");
+  assert.equal(xlsx.calc!.sheet.cells["0,0"], "10");
+  assert.equal(xlsx.calc!.sheet.cells["0,1"], "20");
+  assert.equal(xlsx.calc!.sheet.cells["1,0"], "=SUM(A1:B1)");
+  assert.equal(xlsx.calc!.sheet.cells["1,1"], "Hello, world");
+  const xlsxStyle = xlsx.calc!.sheet.styles!["0,0"]!;
+  assert.equal(xlsxStyle.bold, true);
+  assert.equal(xlsxStyle.align, "right");
+  assert.equal(xlsxStyle.numberFormat, "currency");
+  assert.equal(xlsxStyle.background, "#ffeedd");
+  assert.equal(xlsxStyle.color, "#112233");
+  assert.equal(xlsxStyle.fontSize, 14);
+  const xlsxTextStyle = xlsx.calc!.sheet.styles!["1,1"]!;
+  assert.equal(xlsxTextStyle.italic, true);
+  assert.equal(xlsxTextStyle.underline, true);
+  assert.equal(xlsxTextStyle.numberFormat, "text");
+
+  const odsFile = exportOfficeFile(calc, "ods");
+  assert.equal(odsFile.filename, "Budget.ods");
+  assert.equal(odsFile.mime, "application/vnd.oasis.opendocument.spreadsheet");
+  const ods = await importDocumentFile("budget.ods", odsFile.bytes);
+  assert.equal(ods.kind, "calc");
+  assert.equal(ods.title, "Budget");
+  assert.equal(ods.calc!.sheet.name, "Q1");
+  assert.equal(ods.calc!.sheet.cells["0,0"], "10");
+  assert.equal(ods.calc!.sheet.cells["1,0"], "=SUM(A1:B1)");
+  assert.equal(ods.calc!.sheet.cells["1,1"], "Hello, world");
+  const odsStyle = ods.calc!.sheet.styles!["0,0"]!;
+  assert.equal(odsStyle.bold, true);
+  assert.equal(odsStyle.align, "right");
+  assert.equal(odsStyle.numberFormat, "currency");
+  assert.equal(odsStyle.background, "#ffeedd");
+  assert.equal(odsStyle.color, "#112233");
+  assert.equal(odsStyle.fontSize, 14);
+  const odsTextStyle = ods.calc!.sheet.styles!["1,1"]!;
+  assert.equal(odsTextStyle.italic, true);
+  assert.equal(odsTextStyle.underline, true);
+  assert.equal(odsTextStyle.numberFormat, "text");
+});
+
+test("clean-room office formats export and import roundtrip for Impress", async () => {
+  const deck: DocData = {
+    kind: "impress",
+    title: "Roadmap",
+    impress: {
+      slides: [
+        { id: "s1", title: "Title Slide", body: "Subtitle", notes: "Speaker note", layout: "title", background: "#102030" },
+        { id: "s2", title: "Details", body: "Line 1\nLine 2", layout: "title-content" }
+      ]
+    }
+  };
+
+  const pptxFile = exportOfficeFile(deck, "pptx");
+  assert.equal(pptxFile.filename, "Roadmap.pptx");
+  assert.equal(pptxFile.mime, "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+  const pptx = await importDocumentFile("roadmap.pptx", pptxFile.bytes);
+  assert.equal(pptx.kind, "impress");
+  assert.equal(pptx.title, "Roadmap");
+  assert.equal(pptx.impress!.slides.length, 2);
+  assert.equal(pptx.impress!.slides[0]!.title, "Title Slide");
+  assert.equal(pptx.impress!.slides[0]!.body, "Subtitle");
+  assert.equal(pptx.impress!.slides[0]!.notes, "Speaker note");
+  assert.equal(pptx.impress!.slides[0]!.background, "#102030");
+  assert.equal(pptx.impress!.slides[1]!.title, "Details");
+  assert.equal(pptx.impress!.slides[1]!.body, "Line 1\nLine 2");
+
+  const odpFile = exportOfficeFile(deck, "odp");
+  assert.equal(odpFile.filename, "Roadmap.odp");
+  assert.equal(odpFile.mime, "application/vnd.oasis.opendocument.presentation");
+  const odp = await importDocumentFile("roadmap.odp", odpFile.bytes);
+  assert.equal(odp.kind, "impress");
+  assert.equal(odp.title, "Roadmap");
+  assert.equal(odp.impress!.slides.length, 2);
+  assert.equal(odp.impress!.slides[0]!.title, "Title Slide");
+  assert.equal(odp.impress!.slides[0]!.body, "Subtitle");
+  assert.equal(odp.impress!.slides[0]!.notes, "Speaker note");
+  assert.equal(odp.impress!.slides[0]!.background, "#102030");
+  assert.equal(odp.impress!.slides[0]!.layout, "title");
+  assert.equal(odp.impress!.slides[1]!.title, "Details");
+  assert.equal(odp.impress!.slides[1]!.body, "Line 1\nLine 2");
+  assert.equal(odp.impress!.slides[1]!.layout, "title-content");
+});
+
+test("clean-room office format detection, export validation and text imports", async () => {
+  const writer = createDocData("writer", "Detect");
+  const docx = exportOfficeDocument(writer, "docx");
+  const odt = exportOfficeDocument(writer, "odt");
+  assert.equal(await detectStandardFormat("mystery.bin", docx), "docx");
+  assert.equal(await detectStandardFormat("mystery.bin", odt), "odt");
+  assert.equal(await detectStandardFormat("doc.pdf", new TextEncoder().encode("%PDF-1.7\n")), "pdf");
+  assert.equal(await detectStandardFormat("notes.md", new TextEncoder().encode("# Hi")), "md");
+
+  assert.throws(
+    () => exportOfficeDocument(writer, "xlsx"),
+    (err: unknown) => err instanceof TfoError && err.code === "E_FORMAT_MISMATCH"
+  );
+  assert.throws(
+    () => exportOfficeDocument(writer, "ppt" as never),
+    (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_PAYLOAD"
+  );
+
+  const md = await importDocumentFile(
+    "notes.md",
+    new TextEncoder().encode("# Doc Title\n\n**Bold** paragraph\n\n- item one\n\n| A | B |\n| --- | --- |\n| 1 | 2 |")
+  );
+  assert.equal(md.kind, "writer");
+  assert.equal(md.title, "Doc Title");
+  assert.equal(md.writer!.blocks[0]!.type, "heading");
+  assert.equal(md.writer!.blocks[0]!.text, "Doc Title");
+  const mdParagraph = md.writer!.blocks.find((b) => b.type === "paragraph")!;
+  assert.equal(mdParagraph.text, "Bold paragraph");
+  assert.equal(mdParagraph.bold, true);
+  const mdList = md.writer!.blocks.find((b) => b.type === "list")!;
+  assert.equal(mdList.text, "item one");
+  assert.equal(mdList.listStyle, "bullet");
+  const mdTable = md.writer!.blocks.find((b) => b.type === "table")!;
+  assert.deepEqual(mdTable.rows, [["A", "B"], ["1", "2"]]);
+
+  const csv = await importDocumentFile("scores.csv", new TextEncoder().encode('"Name","Score"\nAlice,42\n"Bob, Jr.",7'));
+  assert.equal(csv.kind, "calc");
+  assert.equal(csv.calc!.sheet.cells["0,0"], "Name");
+  assert.equal(csv.calc!.sheet.cells["1,0"], "Alice");
+  assert.equal(csv.calc!.sheet.cells["1,1"], "42");
+  assert.equal(csv.calc!.sheet.cells["2,0"], "Bob, Jr.");
+  assert.equal(csv.calc!.sheet.cells["2,1"], "7");
+
+  const html = await importDocumentFile(
+    "page.html",
+    new TextEncoder().encode(
+      "<html><head><title>Web Page</title></head><body><h1>Hello</h1><p>World <b>x</b></p><ul><li>One</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><footer>Foot</footer></body></html>"
+    )
+  );
+  assert.equal(html.kind, "writer");
+  assert.equal(html.title, "Web Page");
+  assert.equal(html.writer!.blocks[0]!.type, "heading");
+  assert.equal(html.writer!.blocks[0]!.text, "Hello");
+  assert.ok(html.writer!.blocks.some((b) => b.type === "table" && b.rows![0]![0] === "A"));
+  assert.equal(html.writer!.page!.footer, "Foot");
+
+  const txt = importTextDocument("plain.txt", "Line 1\nLine 2\n");
+  assert.equal(txt.writer!.blocks.length, 2);
+  assert.equal(txt.writer!.blocks[1]!.text, "Line 2");
+
+  await assert.rejects(
+    () => importDocumentFile("old.doc", new Uint8Array([1, 2, 3])),
+    (err: unknown) => err instanceof TfoError && err.code === "E_IMPORT_UNSUPPORTED"
+  );
+  await assert.rejects(
+    () => importDocumentFile("scan.pdf", new TextEncoder().encode("%PDF-1.7\n")),
+    (err: unknown) => err instanceof TfoError && err.code === "E_IMPORT_UNSUPPORTED"
+  );
+  await assert.rejects(
+    () => importDocumentFile("broken.docx", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4])),
+    (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_ARCHIVE"
+  );
 });

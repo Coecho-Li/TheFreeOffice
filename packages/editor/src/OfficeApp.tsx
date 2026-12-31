@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LOCALE_OPTIONS, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
+import { LOCALE_OPTIONS, officeFormatsForKind, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
 import { useT, useTheme } from "./hooks.ts";
 import {
@@ -23,6 +23,7 @@ import {
   IconSearch,
   IconSun,
   IconTrash,
+  IconUpload,
   IconUser,
   IconWriter
 } from "./icons.tsx";
@@ -691,6 +692,7 @@ function ServerHub({
   const [shareName, setShareName] = useState("");
   const [sharePerm, setSharePerm] = useState("viewer");
   const [shareMsg, setShareMsg] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -755,18 +757,42 @@ function ServerHub({
     }
   };
 
-  const exportDoc = async (doc: DocSummary) => {
+  const exportDoc = async (doc: DocSummary, format = "txt") => {
     try {
-      const res = await fetch(`/api/docs/${encodeURIComponent(doc.id)}/export?format=txt`, { credentials: "same-origin" });
+      const res = await fetch(`/api/docs/${encodeURIComponent(doc.id)}/export?format=${encodeURIComponent(format)}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+      const filename = match ? decodeURIComponent(match[1]!) : `${doc.title}.${format}`;
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `${doc.title}.txt`;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (err) {
       onError((err as Error).message);
+    }
+  };
+
+  const importFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    onError("");
+    try {
+      const res = await jsonFetch<{ doc: DocSummary }>(`/api/docs/import?filename=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "x-csrf-token": csrf, "content-type": file.type || "application/octet-stream" },
+        body: await file.arrayBuffer()
+      });
+      await refresh();
+      await openDoc(res.doc);
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -813,6 +839,18 @@ function ServerHub({
               <IconSearch size={16} />
               <input aria-label={t("searchFiles")} placeholder={t("searchFiles")} value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              style={{ display: "none" }}
+              accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.txt,.md,.csv,.html,.htm"
+              onChange={(e) => void importFile(e)}
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+            <button type="button" className="small" onClick={() => fileInputRef.current?.click()} disabled={busy}>
+              <IconUpload size={16} /> {t("importFile")}
+            </button>
             <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
               <IconRefresh size={17} />
             </button>
@@ -873,8 +911,19 @@ function ServerHub({
                       <button type="button" className="small" onClick={() => { setShareDoc(d.id); setShareMsg(""); }}>
                         {t("share")}
                       </button>
-                      <button type="button" className="small" onClick={() => void exportDoc(d)}>
-                        {t("exportTxt")}
+                      {officeFormatsForKind(d.kind).map((format) => (
+                        <button
+                          key={format}
+                          type="button"
+                          className="small"
+                          title={t("exportOfficeFormat", { format: format.toUpperCase() })}
+                          onClick={() => void exportDoc(d, format)}
+                        >
+                          {format.toUpperCase()}
+                        </button>
+                      ))}
+                      <button type="button" className="small" title={t("exportTxt")} onClick={() => void exportDoc(d, "txt")}>
+                        TXT
                       </button>
                       <button type="button" className="small danger" onClick={() => void remove(d)}>
                         <IconTrash size={14} /> {t("delete")}
@@ -957,6 +1006,7 @@ function HostHub({
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<HubFilter>("all");
   const [query, setQuery] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -1032,6 +1082,27 @@ function HostHub({
     }
   };
 
+  const importFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    onError("");
+    try {
+      const res = await jsonFetch<{ docId: string; title: string; ticket: string }>(`/host/files/import?filename=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "x-csrf-token": csrf, "content-type": file.type || "application/octet-stream" },
+        body: await file.arrayBuffer()
+      });
+      await refresh();
+      await openTicket(res);
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const visibleFiles = useMemo(
     () =>
       files.filter((f) => {
@@ -1058,6 +1129,18 @@ function HostHub({
               <IconSearch size={16} />
               <input aria-label={t("searchFiles")} placeholder={t("searchFiles")} value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              style={{ display: "none" }}
+              accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.txt,.md,.csv,.html,.htm"
+              onChange={(e) => void importFile(e)}
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+            <button type="button" className="small" onClick={() => fileInputRef.current?.click()} disabled={busy}>
+              <IconUpload size={16} /> {t("importFile")}
+            </button>
             <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
               <IconRefresh size={17} />
             </button>

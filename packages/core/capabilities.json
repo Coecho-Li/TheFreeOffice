@@ -440,6 +440,26 @@
       "patch_link": "spec/view-api-v0.md"
     },
     {
+      "id": "office.standard-formats",
+      "matrix_ref": "通用:标准办公格式导入导出（DOCX/XLSX/PPTX/ODT/ODS/ODP/TXT/MD/CSV/HTML）",
+      "apps": [
+        "client",
+        "browser",
+        "server"
+      ],
+      "path": "Host/UI + Server API + Host local gateway",
+      "status": "可用",
+      "evidence": "clean-room 无外部依赖 ZIP/XML + OOXML/ODF 生成与解析；exportOfficeFile/importDocumentFile；EditorWorkspace 文件菜单与主页卡片导出；Server/Host 导入按钮、POST /api/docs/import、GET /api/docs/:id/export、POST /host/files/import、local-engine 标准格式打开/保存；协议 spec/office-formats-v0.md + schema + conformance 用例",
+      "test_ids": [
+        "core:clean-room office formats",
+        "server:office formats import export",
+        "host:local import"
+      ],
+      "owner": "Editor Lead",
+      "lo_baseline": "n/a (clean-room reference converter; native LOK conversion later)",
+      "patch_link": "spec/office-formats-v0.md"
+    },
+    {
       "id": "ui.i18n-locales",
       "matrix_ref": "界面语言:12 种语言与 RTL",
       "apps": [

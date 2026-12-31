@@ -6,13 +6,17 @@
  */
 import { createServer, type Server } from "node:net";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, extname } from "node:path";
 import { createHash } from "node:crypto";
 import {
   aiIdentityUsername,
   createDocData,
   DocSession,
   docHash,
+  exportDocument,
+  exportOfficeDocument,
+  importDocumentFile,
+  isOfficeFormat,
   TfoError,
   validateInputCommand,
   type DocData,
@@ -37,15 +41,21 @@ interface FileEnvelope {
   data: DocData;
 }
 
-function loadFile(path: string, title?: string, kind?: DocKind): { data: DocData; rev: number } {
+async function loadFile(path: string, title?: string, kind?: DocKind): Promise<{ data: DocData; rev: number }> {
   if (existsSync(path)) {
-    const text = readFileSync(path, "utf8");
+    const bytes = readFileSync(path);
     try {
-      const parsed = JSON.parse(text) as Partial<FileEnvelope>;
+      const parsed = JSON.parse(bytes.toString("utf8")) as Partial<FileEnvelope>;
       if (parsed.format === "tfo-doc-v1" && parsed.data) return { data: parsed.data, rev: 0 };
     } catch {
-      // plain text fallback
+      // Not a JSON envelope; try standard document import or plain text fallback.
     }
+    const ext = extname(path).toLowerCase();
+    if (ext !== ".tfo" && (isOfficeFormat(ext.slice(1)) || [".txt", ".md", ".markdown", ".csv", ".html", ".htm", ".doc", ".xls", ".ppt", ".pdf"].includes(ext))) {
+      const imported = await importDocumentFile(path.replace(/^.*[\\/]/, ""), new Uint8Array(bytes));
+      return { data: imported, rev: 0 };
+    }
+    const text = bytes.toString("utf8");
     if (kind === "calc") {
       const data = createDocData("calc", title ?? "Sheet");
       return { data, rev: 0 };
@@ -65,6 +75,23 @@ function loadFile(path: string, title?: string, kind?: DocKind): { data: DocData
     return { data, rev: 0 };
   }
   return { data: createDocData(kind ?? "writer", title ?? "Untitled"), rev: 0 };
+}
+
+function persistDoc(path: string, data: DocData): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  const ext = extname(path).toLowerCase().slice(1);
+  if (isOfficeFormat(ext)) {
+    const bytes = exportOfficeDocument(data, ext);
+    writeFileSync(tmp, Buffer.from(bytes));
+  } else if (ext === "txt" || ext === "md" || ext === "html" || ext === "csv") {
+    const exported = exportDocument(data, ext, "en");
+    writeFileSync(tmp, exported.content, "utf8");
+  } else {
+    const envelope: FileEnvelope = { format: "tfo-doc-v1", kind: data.kind, title: data.title, data };
+    writeFileSync(tmp, JSON.stringify(envelope, null, 2), "utf8");
+  }
+  renameSync(tmp, path);
 }
 
 export class LocalEngine {
@@ -119,11 +146,11 @@ export class LocalEngine {
     }
   }
 
-  private doc(docId: string, path?: string): LocalDoc {
+  private async doc(docId: string, path?: string): Promise<LocalDoc> {
     let d = this.docs.get(docId);
     if (!d) {
       if (!path) throw new TfoError("E_DOC_NOT_FOUND", "Local document not opened");
-      const loaded = loadFile(path);
+      const loaded = await loadFile(path);
       const session = new DocSession(loaded.data, loaded.rev);
       d = { docId, path, session, dirty: false, savedHash: existsSync(path) ? docHash(session.doc) : "" };
       this.docs.set(docId, d);
@@ -145,22 +172,22 @@ export class LocalEngine {
         const path = String(p.path ?? "");
         if (!path) throw new TfoError("E_INVALID_PAYLOAD", "path required");
         const docId = String(p.docId ?? `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
-        const loaded = loadFile(path, typeof p.title === "string" ? p.title : undefined, p.kind as DocKind | undefined);
+        const loaded = await loadFile(path, typeof p.title === "string" ? p.title : undefined, p.kind as DocKind | undefined);
         const session = new DocSession(loaded.data, 0);
         const d: LocalDoc = { docId, path, session, dirty: false, savedHash: existsSync(path) ? docHash(session.doc) : "" };
         this.docs.set(docId, d);
-        return { docId, rev: session.rev, snapshot: session.currentSnapshot(), path };
+        return { docId, rev: session.rev, snapshot: session.currentSnapshot(), path, kind: loaded.data.kind, title: loaded.data.title };
       }
       case "attach": {
-        const d = this.doc(String(p.docId ?? ""));
-        return { docId: d.docId, rev: d.session.rev, snapshot: d.session.currentSnapshot(), path: d.path };
+        const d = await this.doc(String(p.docId ?? ""));
+        return { docId: d.docId, rev: d.session.rev, snapshot: d.session.currentSnapshot(), path: d.path, kind: d.session.doc.kind, title: d.session.doc.title };
       }
       case "snapshot": {
-        const d = this.doc(String(p.docId ?? ""));
+        const d = await this.doc(String(p.docId ?? ""));
         return { rev: d.session.rev, snapshot: d.session.currentSnapshot(), seq: d.session.lastSeq(), dirty: d.dirty };
       }
       case "command": {
-        const d = this.doc(String(p.docId ?? ""));
+        const d = await this.doc(String(p.docId ?? ""));
         const cmd = validateInputCommand({ view_id: p.view_id, txn_id: p.txn_id, seq: p.seq, kind: p.kind, payload: p.payload, attribution: p.attribution }) as InputCommand;
         const username = typeof p.username === "string" && p.username ? p.username : "local-user";
         const author = cmd.attribution === "ai" ? aiIdentityUsername(username) : undefined;
@@ -169,13 +196,9 @@ export class LocalEngine {
         return { ack: result.ack, event: result.event ?? null, duplicate: Boolean(result.duplicate) };
       }
       case "save": {
-        const d = this.doc(String(p.docId ?? ""));
+        const d = await this.doc(String(p.docId ?? ""));
         const snap = d.session.currentSnapshot();
-        const envelope: FileEnvelope = { format: "tfo-doc-v1", kind: snap.data.kind, title: snap.data.title, data: snap.data };
-        mkdirSync(dirname(d.path), { recursive: true });
-        const tmp = `${d.path}.${process.pid}.tmp`;
-        writeFileSync(tmp, JSON.stringify(envelope, null, 2));
-        renameSync(tmp, d.path);
+        persistDoc(d.path, snap.data);
         d.dirty = false;
         d.savedHash = docHash(snap.data);
         const etag = `"sha256-${createHash("sha256").update(JSON.stringify(snap.data)).digest("hex").slice(0, 24)}"`;
@@ -185,9 +208,9 @@ export class LocalEngine {
         const docId = String(p.docId ?? "");
         const d = this.docs.get(docId);
         if (d && d.dirty) {
-          // Do not lose user data on close; save latest snapshot.
+          // Do not lose user data on close; save latest snapshot in the file's format.
           const snap = d.session.currentSnapshot();
-          writeFileSync(d.path, JSON.stringify({ format: "tfo-doc-v1", kind: snap.data.kind, title: snap.data.title, data: snap.data }, null, 2));
+          persistDoc(d.path, snap.data);
         }
         this.docs.delete(docId);
         return { closed: true };

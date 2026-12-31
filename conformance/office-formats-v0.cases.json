@@ -1,0 +1,86 @@
+{
+  "$comment": "Executable conformance cases for the clean-room standard office formats contract (spec/office-formats-v0.md). Cases are implemented in packages/core/test/core.test.ts, apps/server/test/server.test.ts and apps/host-gateway/test/gateway.test.ts.",
+  "suite": "tfo-office-formats-v0",
+  "version": "0.1.0",
+  "protocol": {
+    "name": "tfo-office-formats",
+    "major": 0
+  },
+  "cases": [
+    {
+      "id": "archive.store-utf8-roundtrip",
+      "expected": "createZip/readZip round-trips UTF-8 entries with CRC-32 verification",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "archive.reject-corrupt-crc",
+      "expected": "Tampered ZIP entry is rejected with E_INVALID_ARCHIVE",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "archive.reject-legacy-binary",
+      "expected": "Legacy .doc/.xls/.ppt import throws E_IMPORT_UNSUPPORTED",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "archive.reject-pdf-import",
+      "expected": "PDF import throws E_IMPORT_UNSUPPORTED while PDF export remains available",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "writer.docx-roundtrip",
+      "expected": "DOCX preserves title, blocks, formatting, tables and page setup",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "writer.odt-roundtrip",
+      "expected": "ODT preserves title, blocks, formatting, tables and page setup",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "calc.xlsx-roundtrip",
+      "expected": "XLSX preserves cells, formulas, styles and numeric formats",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "calc.ods-roundtrip",
+      "expected": "ODS preserves cells, formulas, styles and numeric formats",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "impress.pptx-roundtrip",
+      "expected": "PPTX preserves slides, notes, backgrounds and layouts",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "impress.odp-roundtrip",
+      "expected": "ODP preserves slides, notes, backgrounds and layouts",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "import.detect-magic-and-extension",
+      "expected": "detectStandardFormat recognizes OOXML/ODF/PDF magic bytes and text extensions",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "import.text-formats",
+      "expected": "TXT, Markdown, CSV and HTML import into the semantic document model",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "export.filename-mime-and-kind",
+      "expected": "exportOfficeFile returns the correct filename/MIME and rejects cross-kind export with E_FORMAT_MISMATCH",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "http.import-export-roundtrip",
+      "expected": "POST /api/docs/import and GET /api/docs/:id/export support standard formats with CSRF and audit",
+      "evidence": "apps/server/test/server.test.ts"
+    },
+    {
+      "id": "host.local-import",
+      "expected": "POST /host/files/import imports a standard file into the local workspace and opens it",
+      "evidence": "apps/host-gateway/test/gateway.test.ts"
+    }
+  ]
+}

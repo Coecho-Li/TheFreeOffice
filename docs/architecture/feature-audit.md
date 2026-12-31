@@ -27,7 +27,8 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | 剪切/复制/粘贴 | 可用（参考引擎） | Ribbon 剪贴板组、命令面板 | `packages/editor/src/EditorWorkspace.tsx` | 原生剪贴板 MIME 与富文本/单元格区域 |
 | 查找/替换（单个/全部） | 可用（参考引擎） | `Ctrl+F`、查找栏、替换输入与按钮；覆盖 Writer/表格/Calc/Impress/PDF | `conformance/view-api-v0.cases.json`；`EditorWorkspace.tsx` | LOK search/replace API 与正则/格式选项 |
 | 打印与打印预览 | 可适配 | `Ctrl+P`、文件菜单打印、导出 HTML | `packages/editor/src/editor.css` print 样式 | 原生打印管线与分页预览 |
-| 导出（TXT/Markdown/HTML/CSV） | 可用（参考引擎） | 文件菜单与命令面板 `exportAs` | `core:clean-room exports`；`packages/core/src/export.ts` | ODF/OOXML/PDF 原生导出由 LOK 提供 |
+| 导出（TXT/Markdown/HTML/CSV）与标准格式（DOCX/XLSX/PPTX/ODT/ODS/ODP） | 可用（参考引擎） | 文件菜单/命令面板按文档类型导出标准格式；主页卡片导出；`exportOfficeFile`/`exportDocument` | `core:clean-room office formats`、`core:clean-room exports`；`spec/office-formats-v0.md` | 更多版式/主题/图片保真与 LOK 原生转换 |
+| 导入（DOCX/XLSX/PPTX/ODT/ODS/ODP/TXT/MD/CSV/HTML） | 可用（参考引擎） | 服务器/Host 主页“导入文件”按钮；`POST /api/docs/import`、`POST /host/files/import`；`importDocumentFile` | `core:clean-room office formats`、`server:office formats import export`、`host:local import`；`spec/office-formats-v0.md` | 旧二进制 `.doc/.xls/.ppt` 与 PDF 导入明确返回 `E_IMPORT_UNSUPPORTED`；原生 LOK 转换待 CI |
 | 文档标题改名 | 可用（参考引擎） | 顶部标题输入；`doc.setTitle` | `core:document applyCommand` | LOK 文档属性保存 |
 | 界面语言与本地化（12 种，含 RTL） | 可用 | 顶部栏/登录页语言选择器；`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt-BR`、`ru`、`it`、`ar` | `core:i18n locales`；`packages/core/src/i18n.ts` | 扩大覆盖包并接入翻译平台 |
 | 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树与屏幕阅读器实测 |

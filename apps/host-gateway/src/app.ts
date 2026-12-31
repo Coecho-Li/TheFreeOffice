@@ -6,7 +6,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -14,6 +14,7 @@ import {
   can,
   encodeFrame,
   FRAME_TYPE_TILE_PNG,
+  importDocumentFile,
   makeTilePng,
   negotiateCapabilities,
   SERVER_CAPABILITIES,
@@ -28,6 +29,7 @@ import {
   originOf,
   parseCookies,
   randomToken,
+  readBody,
   readJson,
   sanitizeFilename,
   sendJson,
@@ -460,8 +462,41 @@ export function createHostGateway(input: HostConfig): HostGateway {
       if (exists(full)) throw Object.assign(new TfoError("E_FILE_EXISTS", "File already exists"), { status: 409 });
       const title = String(body.title ?? fileName.replace(/\.[^.]+$/, "")).slice(0, 200);
       const docId = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown }>("open", { docId, path: full, kind, title });
+      const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown; kind?: DocKind; title?: string }>("open", { docId, path: full, kind, title });
       await engine.request("save", { docId });
+      openDocs.set(docId, { docId, path: relFromRoot(full), title, kind });
+      const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
+      const ticket = issueTicket(docId, origin);
+      sendJson(res, 201, { docId, path: relFromRoot(full), title, kind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
+      return;
+    }
+    if (path === "/host/files/import" && req.method === "POST") {
+      requireHost(req, true);
+      const requestedName = sanitizeFilename(String(url.searchParams.get("filename") ?? req.headers["x-tfo-filename"] ?? "document.txt"));
+      const raw = await readBody(req, 64 * 1024 * 1024);
+      if (raw.length === 0) throw Object.assign(new TfoError("E_IMPORT_FAILED", "File is empty"), { status: 400 });
+      const imported = await importDocumentFile(requestedName, new Uint8Array(raw));
+      let fileName = requestedName;
+      let full = resolveLocalPath(fileName);
+      if (exists(full)) {
+        const dot = fileName.lastIndexOf(".");
+        const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+        const ext = dot > 0 ? fileName.slice(dot) : "";
+        let suffix = 1;
+        while (exists(resolveLocalPath(`${stem} (${suffix})${ext}`))) suffix++;
+        fileName = `${stem} (${suffix})${ext}`;
+        full = resolveLocalPath(fileName);
+      }
+      writeFileSync(full, raw);
+      const docId = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown; kind?: DocKind; title?: string }>("open", {
+        docId,
+        path: full,
+        kind: imported.kind,
+        title: imported.title
+      });
+      const kind = opened.kind ?? imported.kind;
+      const title = (typeof opened.title === "string" && opened.title.trim()) || imported.title;
       openDocs.set(docId, { docId, path: relFromRoot(full), title, kind });
       const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
       const ticket = issueTicket(docId, origin);
@@ -475,13 +510,15 @@ export function createHostGateway(input: HostConfig): HostGateway {
       const full = resolveLocalPath(rel);
       if (!exists(full) || statSync(full).isDirectory()) throw Object.assign(new TfoError("E_DOC_NOT_FOUND", "File not found"), { status: 404 });
       const kind = (body.kind as DocKind | undefined) ?? guessKind(full);
-      const title = rel.replace(/\.[^.]+$/, "").split("/").pop() ?? "Untitled";
+      const fallbackTitle = rel.replace(/\.[^.]+$/, "").split("/").pop() ?? "Untitled";
       const docId = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown }>("open", { docId, path: full, kind, title });
-      openDocs.set(docId, { docId, path: relFromRoot(full), title, kind });
+      const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown; kind?: DocKind; title?: string }>("open", { docId, path: full, kind, title: fallbackTitle });
+      const resolvedKind = opened.kind ?? kind;
+      const resolvedTitle = (typeof opened.title === "string" && opened.title.trim()) || fallbackTitle;
+      openDocs.set(docId, { docId, path: relFromRoot(full), title: resolvedTitle, kind: resolvedKind });
       const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
       const ticket = issueTicket(docId, origin);
-      sendJson(res, 200, { docId, path: relFromRoot(full), title, kind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
+      sendJson(res, 200, { docId, path: relFromRoot(full), title: resolvedTitle, kind: resolvedKind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
       return;
     }
     if (path === "/host/files/ticket" && req.method === "POST") {
@@ -561,7 +598,17 @@ export function createHostGateway(input: HostConfig): HostGateway {
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
       const e = err as { status?: number; code?: string; message?: string };
-      if (!res.headersSent) sendJson(res, e.status ?? 500, { error: { code: e.code ?? "E_INTERNAL", message: e.message ?? "Internal error" } });
+      const codeStatus: Record<string, number> = {
+        E_IMPORT_FAILED: 400,
+        E_INVALID_ARCHIVE: 400,
+        E_INVALID_XML: 400,
+        E_IMPORT_TOO_LARGE: 413,
+        E_IMPORT_UNSUPPORTED: 415,
+        E_UNSUPPORTED_COMPRESSION: 415,
+        E_FORMAT_MISMATCH: 400
+      };
+      const status = e.status ?? codeStatus[e.code ?? ""] ?? 500;
+      if (!res.headersSent) sendJson(res, status, { error: { code: e.code ?? "E_INTERNAL", message: e.message ?? "Internal error" } });
       else res.end();
     });
   });

@@ -204,6 +204,27 @@
       "notes": "Conversational whole-document agent and content attribution implemented in core/editor/server/local Host; provider streaming/extension adapter pending."
     },
     {
+      "id": "tfo-office-formats",
+      "version": "0",
+      "status": "draft",
+      "visibility": "public",
+      "boundary": "core facade <-> editor UI / embedded server HTTP API / Host local gateway / local engine file persistence",
+      "transport": "In-process typed facade; HTTP multipart/raw bytes for POST /api/docs/import and GET /api/docs/:id/export; Host loopback POST /host/files/import",
+      "standards": [
+        "ECMA-376 Office Open XML (ZIP/XML)",
+        "OASIS OpenDocument 1.2 (ZIP/XML)",
+        "ZIP (STORE/DEFLATE)",
+        "JSON Schema 2020-12"
+      ],
+      "auth": "Server endpoints require top-level Cookie session + CSRF header; Host endpoint requires Host cookie + CSRF; archive/XML parsers are clean-room, reject encrypted entries and enforce size/entry/CRC limits",
+      "spec": "spec/office-formats-v0.md",
+      "schemas": [
+        "spec/schema/office-formats/v0/format-descriptor.schema.json"
+      ],
+      "conformance": "conformance/office-formats-v0.cases.json",
+      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import implemented in core, UI, server and Host/local engine; legacy binary Office and PDF import remain unsupported (PDF export stays server-side)."
+    },
+    {
       "id": "wopi-nextcloud",
       "version": "0",
       "status": "draft",

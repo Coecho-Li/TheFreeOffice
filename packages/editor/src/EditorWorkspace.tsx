@@ -10,7 +10,9 @@ import {
   applyCommand,
   autoSumFormula,
   exportDocument,
+  exportOfficeFile,
   newId,
+  officeFormatsForKind,
   plainText,
   type AiAttribution,
   type AiDocumentCommand,
@@ -18,6 +20,7 @@ import {
   type DocData,
   type DocKind,
   type ExportFormat,
+  type OfficeFormat,
   type Permission,
   type Slide,
   type ViewApiClient,
@@ -708,6 +711,25 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   const exportTxt = () => exportAs("txt");
 
+  const exportOffice = (format: OfficeFormat) => {
+    if (!doc) return;
+    try {
+      const file = exportOfficeFile(doc, format);
+      const bytes = new Uint8Array(file.bytes);
+      const blob = new Blob([bytes.buffer], { type: file.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFileMenuOpen(false);
+      showToast(t("exportDone"));
+    } catch {
+      showToast(t("exportFailed"));
+    }
+  };
+
   /* ------------------------------- find ----------------------------------- */
 
   const findMatches = useMemo(() => {
@@ -1028,6 +1050,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     list.push({ id: "export-md", label: t("exportMarkdown"), icon: <IconDownload size={16} />, run: () => exportAs("md") });
     list.push({ id: "export-html", label: t("exportHtml"), icon: <IconDownload size={16} />, run: () => exportAs("html") });
     list.push({ id: "export-csv", label: t("exportCsv"), icon: <IconDownload size={16} />, run: () => exportAs("csv") });
+    for (const format of officeFormatsForKind(doc.kind)) {
+      list.push({
+        id: `export-${format}`,
+        label: t("exportOfficeFormat", { format: format.toUpperCase() }),
+        icon: <IconDownload size={16} />,
+        run: () => exportOffice(format)
+      });
+    }
     if (doc.kind === "writer") {
       list.push({ id: "add-para", label: t("addParagraph"), icon: <IconFile size={16} />, run: () => addBlockAfter(writerBlock?.id ?? selectedId, "paragraph") });
       list.push({ id: "add-heading", label: t("addHeading"), icon: <IconBold size={16} />, run: () => addBlockAfter(writerBlock?.id ?? selectedId, "heading") });
@@ -2059,6 +2089,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <span>{t("save")}</span>
                 <kbd>Ctrl+S</kbd>
               </button>
+              {officeFormatsForKind(doc.kind).map((format) => (
+                <button key={format} type="button" role="menuitem" onClick={() => exportOffice(format)}>
+                  <IconDownload size={17} />
+                  <span>{t("exportOfficeFormat", { format: format.toUpperCase() })}</span>
+                </button>
+              ))}
               <button type="button" role="menuitem" onClick={() => exportAs("txt")}>
                 <IconDownload size={17} />
                 <span>{t("exportTxt")}</span>

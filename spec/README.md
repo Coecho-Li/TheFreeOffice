@@ -12,6 +12,9 @@ machine-readable contracts.
 - `ai-agent-v0.md` — AI provider / whole-document agent v0 contract and AI
   content-attribution rules (`username_AI` pseudo identity; real usernames
   forbid `_`).
+- `office-formats-v0.md` — clean-room standard office format contract
+  (DOCX/XLSX/PPTX, ODT/ODS/ODP, text/Markdown/CSV/HTML import) and the server
+  import/export plus Host local import endpoints.
 - `../docs/architecture/feature-audit.md` — LibreOffice client feature audit
   mapped to the 33-command semantic catalog, UI, schemas and conformance cases.
 - `schema/`, `openapi/`, `asyncapi/`, `idl/` (planned) — normative JSON Schema
