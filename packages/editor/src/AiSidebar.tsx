@@ -17,6 +17,7 @@ import {
   type AiDocumentCommand,
   type DocData
 } from "@tfo/core";
+import { useFocusTrap } from "./focus.ts";
 import { IconCheck, IconClose, IconSettings, IconSparkles, IconStructure, IconSummarize, IconSwap, IconText } from "./icons.tsx";
 
 const STORAGE_KEY = "tfo-ai-config";
@@ -105,8 +106,21 @@ export function AiSidebar({
   const [error, setError] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+
+  useFocusTrap(open, asideRef, {
+    initialFocus: closeRef,
+    onEscape: onClose
+  });
 
   const fullText = useMemo(() => docPlain(doc), [doc]);
+  const lastAssistant = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i]!.role === "assistant") return turns[i]!.content;
+    }
+    return "";
+  }, [turns]);
   const words = useMemo(() => countWords(fullText, locale), [fullText, locale]);
   const hasSelection = Boolean(selectedText && selectedText.trim());
   const insights = useMemo(() => {
@@ -235,7 +249,10 @@ export function AiSidebar({
   ];
 
   return (
-    <aside className="tfo-ai-sidebar agent-panel" aria-label={t("aiAssistant")} data-testid="ai-sidebar">
+    <aside className="tfo-ai-sidebar agent-panel" aria-label={t("aiAssistant")} data-testid="ai-sidebar" ref={asideRef} tabIndex={-1}>
+      <div className="tfo-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        {busy ? t("aiWorking") : lastAssistant}
+      </div>
       <div className="agent-hero">
         <div className="agent-hero-top">
           <div className="agent-brand">
@@ -266,12 +283,20 @@ export function AiSidebar({
               className={`agent-icon-btn${showSettings ? " is-active" : ""}`}
               onClick={() => setShowSettings((v) => !v)}
               aria-expanded={showSettings}
+              aria-controls="tfo-ai-settings"
               aria-label={t("aiSettings")}
               title={t("aiSettings")}
             >
               <IconSettings size={17} />
             </button>
-            <button type="button" className="agent-icon-btn" onClick={onClose} aria-label={t("close")} title={t("close")}>
+            <button
+              type="button"
+              className="agent-icon-btn"
+              onClick={onClose}
+              aria-label={t("close")}
+              title={t("close")}
+              ref={closeRef}
+            >
               <IconClose size={17} />
             </button>
           </div>
@@ -301,7 +326,7 @@ export function AiSidebar({
       </div>
 
       {showSettings && (
-        <div className="agent-settings" role="region" aria-label={t("aiSettings")}>
+        <div className="agent-settings" id="tfo-ai-settings" role="region" aria-label={t("aiSettings")}>
           <section className="agent-setting-card">
             <h3 className="agent-card-title">{t("aiSettingsModel")}</h3>
             <label>
@@ -333,7 +358,7 @@ export function AiSidebar({
                 <input value={config.model} onChange={(e) => saveConfig({ ...config, model: e.target.value })} />
               </label>
               <label>
-                Provider
+                {t("aiProvider")}
                 <select
                   value={config.provider}
                   onChange={(e) => saveConfig({ ...config, provider: e.target.value as AiConfig["provider"] })}
@@ -350,10 +375,36 @@ export function AiSidebar({
           </section>
           <section className="agent-setting-card agent-identity-card">
             <h3 className="agent-card-title">{t("aiSettingsIdentity")}</h3>
-            <div className="agent-seg" role="radiogroup" aria-label={t("aiAttribution")} data-testid="ai-attribution-select" data-value={config.attribution}>
+            <div
+              className="agent-seg"
+              role="radiogroup"
+              aria-label={t("aiAttribution")}
+              data-testid="ai-attribution-select"
+              data-value={config.attribution}
+              onKeyDown={(e) => {
+                if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+                const radios = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+                if (radios.length === 0) return;
+                e.preventDefault();
+                const currentIndex = radios.indexOf(document.activeElement as HTMLButtonElement);
+                let next = 0;
+                if (e.key === "End") next = radios.length - 1;
+                else if (e.key === "Home") next = 0;
+                else {
+                  const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+                  const from = currentIndex >= 0 ? currentIndex : delta > 0 ? -1 : radios.length;
+                  next = (from + delta + radios.length) % radios.length;
+                }
+                const value = radios[next]?.dataset.value === "ai" ? "ai" : "user";
+                saveConfig({ ...config, attribution: value });
+                requestAnimationFrame(() => radios[next]?.focus());
+              }}
+            >
               <button
                 type="button"
                 role="radio"
+                data-value="user"
+                tabIndex={config.attribution === "user" ? 0 : -1}
                 aria-checked={config.attribution === "user"}
                 className={config.attribution === "user" ? "is-active" : ""}
                 onClick={() => saveConfig({ ...config, attribution: "user" })}
@@ -363,6 +414,8 @@ export function AiSidebar({
               <button
                 type="button"
                 role="radio"
+                data-value="ai"
+                tabIndex={config.attribution === "ai" ? 0 : -1}
                 aria-checked={config.attribution === "ai"}
                 className={config.attribution === "ai" ? "is-active" : ""}
                 onClick={() => saveConfig({ ...config, attribution: "ai" })}
@@ -378,7 +431,7 @@ export function AiSidebar({
         </div>
       )}
 
-      <div className="agent-thread" ref={threadRef} aria-live="polite">
+      <div className="agent-thread" ref={threadRef} role="region" aria-label={t("aiChatLabel")} aria-busy={busy}>
         {turns.length === 0 && (
           <div className="agent-welcome">
             <div className="agent-welcome-art" aria-hidden="true">
@@ -455,7 +508,7 @@ export function AiSidebar({
           </div>
         ))}
         {busy && (
-          <div className="agent-typing" role="status">
+          <div className="agent-typing">
             <span className="agent-msg-avatar" aria-hidden="true">
               <IconSparkles size={13} />
             </span>

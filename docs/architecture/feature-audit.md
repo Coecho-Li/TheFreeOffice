@@ -31,7 +31,7 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | 导入（DOCX/XLSX/PPTX/ODT/ODS/ODP/TXT/MD/CSV/HTML） | 可用（参考引擎） | 服务器/Host 主页“导入文件”按钮；`POST /api/docs/import`、`POST /host/files/import`；`importDocumentFile` | `core:clean-room office formats`、`server:office formats import export`、`host:local import`；`spec/office-formats-v0.md` | 旧二进制 `.doc/.xls/.ppt` 与 PDF 导入明确返回 `E_IMPORT_UNSUPPORTED`；原生 LOK 转换待 CI |
 | 文档标题改名 | 可用（参考引擎） | 顶部标题输入；`doc.setTitle` | `core:document applyCommand` | LOK 文档属性保存 |
 | 界面语言与本地化（12 种，含 RTL） | 可用 | 顶部栏/登录页语言选择器；`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt-BR`、`ru`、`it`、`ar` | `core:i18n locales`；`packages/core/src/i18n.ts` | 扩大覆盖包并接入翻译平台 |
-| 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树与屏幕阅读器实测 |
+| 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM、跳过导航、键盘快捷键帮助、模态焦点陷阱与 `aria-live` 状态；触控目标 ≥44px 与移动端 `visualViewport` 适配 | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树、axe 与屏幕阅读器实测 |
 | 协作、权限、多 view、冲突处理 | 可用（协议层） | 共享/权限/只读横幅、WebDAV 冲突对话框 | `server:view-api collaboration`、`core:sync conflict` | 真实多端 presence 与 LOK tile 渲染 |
 | 对话式 AI 整篇文档编辑与内容署名 | 可用 | 右侧 AI 侧栏（英雄头部、上下文/字数/署名状态、快捷操作、洞察、消息气泡、设置分段）；`attribution=user|ai` | `core:ai agent`、`core:ai full command catalog`、`server:ai attribution` | 流式响应与更多模型工具 |
 | 扩展、宏、脚本 | 后续版本 | 扩展 manifest/broker 原型 | `ext:broker permission denied`、`core:ext manifest` | Wasmtime/WasmEdge ABI 与 Basic/Python 宏兼容策略 |

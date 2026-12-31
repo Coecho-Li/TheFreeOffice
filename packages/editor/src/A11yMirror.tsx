@@ -33,6 +33,7 @@ function SemanticNode({ node, selectedId, onSelect }: { node: ReturnType<typeof 
   const common = {
     id: `a11y-${node.id}`,
     "aria-label": node.name,
+    "aria-current": node.id === selectedId ? "true" : undefined,
     "data-selected": node.id === selectedId ? "true" : undefined,
     onClick: () => onSelect?.(node.id)
   };
@@ -52,8 +53,9 @@ function SemanticNode({ node, selectedId, onSelect }: { node: ReturnType<typeof 
                 aria-label={cell.name}
                 aria-rowindex={(cell.rowIndex ?? 0) + 1}
                 aria-colindex={(cell.colIndex ?? 0) + 1}
+                aria-selected={cell.id === selectedId}
                 data-selected={cell.id === selectedId ? "true" : undefined}
-                onClick={() => onSelect?.(node.id)}
+                onClick={() => onSelect?.(cell.id)}
               >
                 {cell.text}
               </span>

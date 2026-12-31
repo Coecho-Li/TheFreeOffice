@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LOCALE_OPTIONS, officeFormatsForKind, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
+import { useFocusTrap } from "./focus.ts";
 import { useT, useTheme } from "./hooks.ts";
 import {
   IconCalc,
@@ -143,6 +144,49 @@ export function OfficeApp({ shell }: OfficeAppProps) {
   const [error, setError] = useState("");
   // Embedded ticket comes from the URL fragment and is exchanged once for a memory-only bearer.
   const embedTicketRef = useRef<string | null>(null);
+
+  // Keep the shell sized to the visual viewport (mobile soft keyboard / dynamic toolbars).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    const update = () => {
+      const height = vv ? vv.height : window.innerHeight;
+      const top = vv ? vv.offsetTop : 0;
+      root.style.setProperty("--tfo-vvh", `${Math.round(height)}px`);
+      root.style.setProperty("--tfo-keyboard-inset", `${Math.round(Math.max(0, window.innerHeight - height - top))}px`);
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      const tag = target.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return;
+      window.setTimeout(() => {
+        if (!target.isConnected) return;
+        const vvNow = window.visualViewport;
+        const visibleHeight = vvNow ? vvNow.height : window.innerHeight;
+        const rect = target.getBoundingClientRect();
+        if (rect.bottom > visibleHeight - 16 || rect.top < 0) {
+          target.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      }, 260);
+    };
+    update();
+    vv?.addEventListener("resize", update);
+    vv?.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      vv?.removeEventListener("resize", update);
+      vv?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
+      document.removeEventListener("focusin", onFocusIn);
+      root.style.removeProperty("--tfo-vvh");
+      root.style.removeProperty("--tfo-keyboard-inset");
+    };
+  }, []);
 
   const boot = useCallback(async () => {
     setError("");
@@ -325,7 +369,7 @@ export function OfficeApp({ shell }: OfficeAppProps) {
           </select>
         </label>
         {mode.kind !== "embed" && (
-          <button type="button" className="topbar-button" onClick={() => void logout()}>
+          <button type="button" className="topbar-button" onClick={() => void logout()} aria-label={t("logout")} title={t("logout")}>
             <IconUser size={16} />
             <span className="topbar-button-label">{t("logout")}</span>
           </button>
@@ -384,6 +428,9 @@ export function OfficeApp({ shell }: OfficeAppProps) {
 
   return (
     <div className={shellClass}>
+      <a className="tfo-skip-link" href="#tfo-hub-content">
+        {t("skipToContent")}
+      </a>
       {topbar}
       {mode.kind === "host" ? (
         <HostHub
@@ -449,7 +496,11 @@ function AuthPanel({
   const features = [t("featureFree"), t("featureOffline"), t("featureCollab"), t("featureAi")];
 
   return (
-    <main className="auth-page">
+    <>
+      <a className="tfo-skip-link" href="#tfo-auth-main">
+        {t("skipToContent")}
+      </a>
+      <main className="auth-page">
       <section className="auth-hero" aria-label={t("appName")}>
         <div className="auth-hero-top">
           <span className="auth-hero-logo" aria-hidden="true">
@@ -489,10 +540,10 @@ function AuthPanel({
       </section>
 
       <section className="auth-panel">
-        <div className="auth-card">
+        <div className="auth-card" id="tfo-auth-main" tabIndex={-1}>
           <div className="auth-card-head">
             <div>
-              <h2>{tab === "login" ? t("welcomeBack") : t("createAccount")}</h2>
+              <h2 id="tfo-auth-title">{tab === "login" ? t("welcomeBack") : t("createAccount")}</h2>
               <p className="tfo-muted">{tab === "login" ? t("signInSubtitle") : t("registerSubtitle")}</p>
             </div>
             <label className="locale-control topbar-button compact" title={t("language")}>
@@ -511,7 +562,7 @@ function AuthPanel({
               </select>
             </label>
           </div>
-          <div className="tfo-auth-tabs" role="group" aria-label="Authentication mode">
+          <div className="tfo-auth-tabs" role="group" aria-label={t("authMode")}>
             <button type="button" aria-pressed={tab === "login"} onClick={() => { setTab("login"); setLocalError(""); }}>
               {t("signIn")}
             </button>
@@ -519,7 +570,7 @@ function AuthPanel({
               {t("register")}
             </button>
           </div>
-          <form onSubmit={submit} className="auth-form">
+          <form onSubmit={submit} className="auth-form" aria-labelledby="tfo-auth-title">
             <label>
               {t("username")}
               <input autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("username")} />
@@ -548,7 +599,7 @@ function AuthPanel({
                 {localError || error}
               </p>
             )}
-            <button type="submit" className="primary auth-submit" disabled={busy}>
+            <button type="submit" className="primary auth-submit" disabled={busy} aria-busy={busy}>
               {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
               {busy ? "…" : tab === "login" ? t("signIn") : t("createAccount")}
             </button>
@@ -558,7 +609,8 @@ function AuthPanel({
           </form>
         </div>
       </section>
-    </main>
+      </main>
+    </>
   );
 }
 
@@ -692,6 +744,13 @@ function ServerHub({
   const [sharePerm, setSharePerm] = useState("viewer");
   const [shareMsg, setShareMsg] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const shareDialogRef = useRef<HTMLFormElement | null>(null);
+  const shareNameRef = useRef<HTMLInputElement | null>(null);
+
+  useFocusTrap(Boolean(shareDoc), shareDialogRef, {
+    initialFocus: shareNameRef,
+    onEscape: () => setShareDoc(null)
+  });
 
   const refresh = useCallback(async () => {
     try {
@@ -805,7 +864,7 @@ function ServerHub({
         headers: { "x-csrf-token": csrf },
         body: JSON.stringify({ username: shareName, permission: sharePerm })
       });
-      setShareMsg("Shared");
+      setShareMsg(t("sharedFiles"));
       setShareName("");
       await refresh();
     } catch (err) {
@@ -827,7 +886,7 @@ function ServerHub({
   return (
     <div className="hub-layout">
       <HubSidebar t={t} filter={filter} onFilter={setFilter} storageLabel={t("storageServer")} count={docs.length} />
-      <main className="hub-main">
+      <main className="hub-main" id="tfo-hub-content" tabIndex={-1} aria-label={t("files")}>
         <header className="hub-header">
           <div>
             <h1>{t("files")}</h1>
@@ -850,7 +909,7 @@ function ServerHub({
             <button type="button" className="small" onClick={() => fileInputRef.current?.click()} disabled={busy}>
               <IconUpload size={16} /> {t("importFile")}
             </button>
-            <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
+            <button type="button" className="icon" onClick={() => void refresh()} aria-label={t("refresh")} title={t("refresh")}>
               <IconRefresh size={17} />
             </button>
           </div>
@@ -865,8 +924,8 @@ function ServerHub({
           <span className="quick-create-icon" aria-hidden="true">
             <IconPlus size={17} />
           </span>
-          <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
-          <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
+          <input aria-label={t("titleLabel")} placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <select aria-label={t("kindLabel")} value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
             <option value="writer">{t("writer")}</option>
             <option value="calc">{t("calc")}</option>
             <option value="impress">{t("impress")}</option>
@@ -891,14 +950,13 @@ function ServerHub({
           ) : (
             <ul className="doc-list">
               {visibleDocs.map((d) => (
-                <li
-                  key={d.id}
-                  className="doc-card tfo-card is-clickable"
-                  onClick={(e) => {
-                    if ((e.target as HTMLElement).closest("button, a, input, select")) return;
-                    void openDoc(d);
-                  }}
-                >
+                <li key={d.id} className="doc-card tfo-card is-clickable">
+                  <button
+                    type="button"
+                    className="doc-card-open"
+                    onClick={() => void openDoc(d)}
+                    aria-label={`${t("open")} ${d.title}`}
+                  />
                   <span className={`doc-card-icon kind-${d.kind}`} aria-hidden="true">
                     <KindIcon kind={d.kind} size={24} />
                   </span>
@@ -923,12 +981,13 @@ function ServerHub({
                           type="button"
                           className="small"
                           title={t("exportOfficeFormat", { format: format.toUpperCase() })}
+                          aria-label={t("exportOfficeFormat", { format: format.toUpperCase() })}
                           onClick={() => void exportDoc(d, format)}
                         >
                           {format.toUpperCase()}
                         </button>
                       ))}
-                      <button type="button" className="small" title={t("exportTxt")} onClick={() => void exportDoc(d, "txt")}>
+                      <button type="button" className="small" title={t("exportTxt")} aria-label={t("exportTxt")} onClick={() => void exportDoc(d, "txt")}>
                         TXT
                       </button>
                       <button type="button" className="small danger" onClick={() => void remove(d)}>
@@ -945,22 +1004,30 @@ function ServerHub({
 
         {shareDoc && (
           <div className="tfo-dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShareDoc(null); }}>
-            <form className="tfo-dialog tfo-card" onSubmit={share} role="dialog" aria-modal="true" aria-label={t("share")}>
+            <form
+              className="tfo-dialog tfo-card"
+              onSubmit={share}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tfo-share-title"
+              ref={shareDialogRef}
+              tabIndex={-1}
+            >
               <div className="dialog-head">
-                <h2>{t("share")}</h2>
+                <h2 id="tfo-share-title">{t("share")}</h2>
                 <button type="button" className="icon subtle" onClick={() => setShareDoc(null)} aria-label={t("close")}>
                   <IconClose size={17} />
                 </button>
               </div>
               <label>
-                Username
-                <input value={shareName} onChange={(e) => setShareName(e.target.value)} required autoFocus />
+                {t("username")}
+                <input ref={shareNameRef} value={shareName} onChange={(e) => setShareName(e.target.value)} required />
               </label>
               <label>
-                Permission
+                {t("permission")}
                 <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value)}>
-                  <option value="viewer">Viewer</option>
-                  <option value="editor">Editor</option>
+                  <option value="viewer">{t("roleViewer")}</option>
+                  <option value="editor">{t("roleEditor")}</option>
                 </select>
               </label>
               {shareMsg && <p role="status">{shareMsg}</p>}
@@ -1122,7 +1189,7 @@ function HostHub({
   return (
     <div className="hub-layout">
       <HubSidebar t={t} filter={filter} onFilter={setFilter} storageLabel={t("storageLocal")} count={files.length} />
-      <main className="hub-main">
+      <main className="hub-main" id="tfo-hub-content" tabIndex={-1} aria-label={t("localFiles")}>
         <header className="hub-header">
           <div>
             <h1>{t("localFiles")}</h1>
@@ -1147,7 +1214,7 @@ function HostHub({
             <button type="button" className="small" onClick={() => fileInputRef.current?.click()} disabled={busy}>
               <IconUpload size={16} /> {t("importFile")}
             </button>
-            <button type="button" className="icon" onClick={() => void refresh()} aria-label="Refresh" title="Refresh">
+            <button type="button" className="icon" onClick={() => void refresh()} aria-label={t("refresh")} title={t("refresh")}>
               <IconRefresh size={17} />
             </button>
           </div>
@@ -1162,8 +1229,8 @@ function HostHub({
           <span className="quick-create-icon" aria-hidden="true">
             <IconPlus size={17} />
           </span>
-          <input aria-label="Title" placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
-          <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
+          <input aria-label={t("titleLabel")} placeholder={t("newDocument")} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <select aria-label={t("kindLabel")} value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
             <option value="writer">{t("writer")}</option>
             <option value="calc">{t("calc")}</option>
             <option value="impress">{t("impress")}</option>
@@ -1188,14 +1255,13 @@ function HostHub({
           ) : (
             <ul className="doc-list">
               {visibleFiles.map((f) => (
-                <li
-                  key={f.path}
-                  className="doc-card tfo-card is-clickable"
-                  onClick={(e) => {
-                    if ((e.target as HTMLElement).closest("button, a, input, select")) return;
-                    void openFile(f);
-                  }}
-                >
+                <li key={f.path} className="doc-card tfo-card is-clickable">
+                  <button
+                    type="button"
+                    className="doc-card-open"
+                    onClick={() => void openFile(f)}
+                    aria-label={`${t("open")} ${f.name}`}
+                  />
                   <span className={`doc-card-icon kind-${f.kind}`} aria-hidden="true">
                     <KindIcon kind={f.kind} size={24} />
                   </span>

@@ -139,7 +139,6 @@ function WriterBlockView({
   t,
   onSelect,
   replaceText,
-  updateBlock,
   setTableCell,
   addBlockAfter,
   deleteBlock,
@@ -243,12 +242,6 @@ function WriterBlockView({
             } else if (e.key === "Backspace" && !e.nativeEvent.isComposing && block.text.length === 0) {
               e.preventDefault();
               onEnterEmpty ? onEnterEmpty() : deleteBlock(block.id);
-            } else if (e.key === "Tab" && block.type === "list") {
-              e.preventDefault();
-              updateBlock(block.id, { indent: Math.min(8, (block.indent ?? 0) + 1) });
-            } else if (e.key === "Tab" && block.type !== "list") {
-              e.preventDefault();
-              updateBlock(block.id, { blockType: "list", listStyle: "bullet" });
             }
           }}
         />
@@ -449,9 +442,10 @@ function CalcSurface(props: SurfaceProps) {
                   const textStyle = calcTextStyle(style);
                   const tdStyle: CSSProperties = { backgroundColor: style?.background && !isSelected ? style.background : undefined };
                   return (
-                    <td key={c} className={isSelected ? "is-selected" : ""} style={tdStyle}>
+                    <td key={c} className={isSelected ? "is-selected" : ""} style={tdStyle} role="gridcell" aria-selected={isSelected}>
                       <input
                         data-cell={key}
+                        tabIndex={isSelected ? 0 : -1}
                         aria-label={`${colName(c)}${r + 1}: ${display}`}
                         readOnly={readonly}
                         value={isSelected ? (isEditing ? value : display) : display}
@@ -470,9 +464,6 @@ function CalcSurface(props: SurfaceProps) {
                           if (e.key === "Enter") {
                             e.preventDefault();
                             move(r + 1, c);
-                          } else if (e.key === "Tab") {
-                            e.preventDefault();
-                            move(r, c + (e.shiftKey ? -1 : 1));
                           } else if (e.key === "ArrowDown" && e.altKey) {
                             e.preventDefault();
                             move(r + 1, c);

@@ -12,7 +12,7 @@
 .tfo-shell {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  height: var(--tfo-vvh, 100%);
   min-height: 0;
   background: var(--tfo-color-bg);
   color: var(--tfo-color-text);
@@ -2110,6 +2110,7 @@
   background: transparent;
 }
 .ribbon-color:hover { background: var(--tfo-color-hover); border-color: var(--tfo-color-line); }
+.ribbon-color:focus-within { outline: 2px solid var(--tfo-color-focus); outline-offset: 2px; }
 .ribbon-color input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .ribbon-color-swatch {
   width: 15px;
@@ -2601,3 +2602,201 @@
 }
 .locale-select option { color: var(--tfo-color-text); background: var(--tfo-color-surface); }
 [dir="rtl"] .locale-control { flex-direction: row-reverse; }
+
+/* ==========================================================================
+   17. Accessibility, focus visibility, touch targets & mobile viewport
+   ========================================================================== */
+.tfo-skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: var(--tfo-z-dialog);
+  padding: 8px 13px;
+  border: 1px solid var(--tfo-color-accent);
+  border-radius: 8px;
+  background: var(--tfo-color-surface);
+  color: var(--tfo-color-text);
+  box-shadow: 0 8px 22px var(--tfo-color-shadow-soft);
+  font-size: 12px;
+  font-weight: 650;
+  text-decoration: none;
+  transform: translateY(-180%);
+  transition: transform var(--tfo-motion-fast) var(--tfo-motion-easing);
+}
+.tfo-skip-link:focus, .tfo-skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--tfo-color-focus);
+  outline-offset: 2px;
+}
+[dir="rtl"] .tfo-skip-link { left: auto; right: 8px; }
+
+/* Local focus indicators that previously overrode the unified focus ring. */
+.doc-textarea:focus-visible {
+  outline: 2px solid var(--tfo-color-focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.calc-grid td input:focus-visible {
+  outline: 2px solid var(--tfo-color-focus);
+  outline-offset: -2px;
+}
+.locale-select:focus-visible {
+  outline: 2px solid var(--tfo-color-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.hub-main:focus, .office-surface:focus, .auth-card:focus { outline: none; }
+
+.shortcut-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+.shortcut-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.shortcut-list li span { min-width: 0; }
+.shortcut-list kbd { flex: none; }
+.tfo-dialog { max-height: calc(var(--tfo-vvh, 100dvh) - 32px); overflow: auto; }
+
+/* Whole-row document card button overlays the card without nesting controls. */
+.doc-card { position: relative; }
+.doc-card-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+  color: transparent;
+  font-size: 0;
+  cursor: pointer;
+}
+.doc-card-open:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+.doc-card-open:active:not(:disabled) { transform: none; }
+.doc-card-open:focus-visible {
+  outline: 2px solid var(--tfo-color-focus);
+  outline-offset: -2px;
+}
+.doc-card-actions { position: relative; z-index: 2; pointer-events: auto; }
+
+@media (hover: none) {
+  .doc-card.tfo-card:hover { border-color: var(--tfo-color-line); }
+  .doc-card.is-clickable:hover { background: transparent; }
+}
+
+@media (max-width: 760px) {
+  html, body, #root { height: 100dvh; }
+  .tfo-shell { height: var(--tfo-vvh, 100dvh); }
+  .tfo-topbar {
+    height: auto;
+    min-height: 48px;
+    padding-top: env(safe-area-inset-top);
+    padding-left: max(9px, env(safe-area-inset-left));
+    padding-right: max(9px, env(safe-area-inset-right));
+  }
+  .auth-page { padding-top: env(safe-area-inset-top); }
+  .hub-main { padding-bottom: max(40px, env(safe-area-inset-bottom)); }
+  .auth-panel { padding-bottom: max(32px, env(safe-area-inset-bottom)); }
+  .tfo-editor-mobile .tfo-ai-sidebar {
+    bottom: var(--tfo-keyboard-inset, 0px);
+    max-height: min(78vh, calc(var(--tfo-vvh, 100vh) * 0.78));
+  }
+  .agent-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .tfo-dialog-backdrop { padding: 12px; }
+  .tfo-dialog { max-height: calc(var(--tfo-vvh, 100dvh) - 24px); overflow: auto; padding: var(--tfo-space-4); }
+}
+
+@media (pointer: coarse), (max-width: 760px) {
+  .tfo-topbar { height: auto; min-height: 48px; }
+  .topbar-button, .topbar-button.compact,
+  .tfo-editor-mobile .topbar-button, .tfo-editor-mobile .topbar-button.compact {
+    min-width: var(--tfo-size-touch);
+    min-height: var(--tfo-size-touch);
+  }
+  .locale-select { min-height: var(--tfo-size-touch); }
+
+  .office-titlebar { height: auto; min-height: 50px; }
+  .office-title-actions .title-icon,
+  .office-titlebar .back-btn,
+  .apply-palette-btn,
+  .save-btn {
+    width: auto;
+    min-width: var(--tfo-size-touch);
+    height: var(--tfo-size-touch);
+    min-height: var(--tfo-size-touch);
+  }
+  .office-title-actions .title-icon,
+  .office-titlebar .back-btn { width: var(--tfo-size-touch); min-width: var(--tfo-size-touch); padding: 0; }
+  .office-tabs { height: var(--tfo-size-touch); }
+  .office-tab,
+  .tfo-editor-mobile .office-tab {
+    height: var(--tfo-size-touch);
+    min-height: var(--tfo-size-touch);
+  }
+  .tabs-hint { min-height: var(--tfo-size-touch); }
+  .file-menu { top: 43px; }
+  .file-menu button[role="menuitem"] { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .ribbon-tool,
+  .tfo-editor-mobile .ribbon-tool {
+    width: var(--tfo-size-touch);
+    height: var(--tfo-size-touch);
+    min-width: var(--tfo-size-touch);
+    min-height: var(--tfo-size-touch);
+  }
+  .ribbon-select, .ribbon-number, .ribbon-text { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .ribbon-color { width: var(--tfo-size-touch); height: var(--tfo-size-touch); }
+  .ribbon-color-clear { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+
+  .hub-nav-item { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .hub-header-actions > button.icon { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-width: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .hub-header-actions > button.small { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .nav-head button.icon { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-width: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .hub-search input { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .quick-create input, .quick-create select, .quick-create button { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .doc-card-actions button { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+
+  .auth-form input { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .auth-submit { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .tfo-auth-tabs button { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .auth-oidc-link { min-height: var(--tfo-size-touch); }
+
+  .find-input, .replace-input { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .find-bar button.icon { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-width: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .find-replace-row button { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .statusbar, .tfo-editor-mobile .statusbar {
+    height: auto;
+    min-height: var(--tfo-size-touch);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .zoom-controls button.icon { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-width: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .rail-btn { width: var(--tfo-size-touch); height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+
+  .agent-icon-btn, .agent-ghost-btn { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .agent-icon-btn { width: var(--tfo-size-touch); min-width: var(--tfo-size-touch); }
+  .agent-send { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); padding: 0 14px; }
+  .agent-seg button { min-height: var(--tfo-size-touch); }
+  .agent-link-btn { min-height: var(--tfo-size-touch); display: inline-flex; align-items: center; }
+  .palette-input-row input { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+  .palette-item { height: var(--tfo-size-touch); min-height: var(--tfo-size-touch); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tfo-skip-link { transition: none; }
+  .agent-quick-card { transition: none; }
+}

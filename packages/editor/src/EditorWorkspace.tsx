@@ -29,6 +29,7 @@ import {
 import { A11yMirror } from "./A11yMirror.tsx";
 import { AiSidebar } from "./AiSidebar.tsx";
 import { DocumentSurface, colName, paginateWriter } from "./DocumentSurface.tsx";
+import { prefersReducedMotion, useFocusTrap } from "./focus.ts";
 import { useViewConnection } from "./hooks.ts";
 import {
   IconA11y,
@@ -276,10 +277,17 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [findIndex, setFindIndex] = useState(0);
   const [presenting, setPresenting] = useState(false);
   const [presentIndex, setPresentIndex] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
   const pendingSync = useRef<Set<string>>(new Set());
   const surfaceRef = useRef<HTMLElement | null>(null);
+  const findReturnRef = useRef<HTMLElement | null>(null);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
+  const shortcutsRef = useRef<HTMLDivElement | null>(null);
+  const presentationRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -779,17 +787,26 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               ? `[data-slide-id="${id}"]`
               : `[data-page-id="${id}"]`;
       const el = surfaceRef.current?.querySelector<HTMLElement>(selector);
-      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      el?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
       if (doc?.kind === "calc") el?.focus();
     });
   };
 
   const openFind = () => {
+    if (!findOpen && document.activeElement instanceof HTMLElement) findReturnRef.current = document.activeElement;
     setFindOpen(true);
     setFileMenuOpen(false);
     requestAnimationFrame(() => {
       document.querySelector<HTMLInputElement>(".find-input")?.focus();
     });
+  };
+
+  const closeFind = () => {
+    setFindOpen(false);
+    setReplaceOpen(false);
+    const target = findReturnRef.current;
+    findReturnRef.current = null;
+    if (target && target.isConnected) requestAnimationFrame(() => target.focus());
   };
 
   const replaceOccurrences = (text: string, needle: string, replacement: string): { text: string; count: number } => {
@@ -1049,7 +1066,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       { id: "zoomout", label: t("zoomOut"), icon: <IconMinus size={16} />, run: zoomOut },
       { id: "zoomfit", label: t("fitWidth"), icon: <IconFit size={16} />, run: fitWidth },
       { id: "export", label: t("exportTxt"), icon: <IconDownload size={16} />, run: exportTxt },
-      { id: "print", label: t("print"), icon: <IconPrint size={16} />, run: () => window.print() }
+      { id: "print", label: t("print"), icon: <IconPrint size={16} />, run: () => window.print() },
+      { id: "shortcuts", label: t("shortcutsHelp"), icon: <IconInfo size={16} />, run: () => setShortcutsOpen(true), shortcut: "?" }
     ];
     list.push({ id: "export-md", label: t("exportMarkdown"), icon: <IconDownload size={16} />, run: () => exportAs("md") });
     list.push({ id: "export-html", label: t("exportHtml"), icon: <IconDownload size={16} />, run: () => exportAs("html") });
@@ -1117,6 +1135,27 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     cmd.run();
   };
 
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const active = filteredCommands[paletteIndex];
+    if (!active) return;
+    document.getElementById(`tfo-palette-opt-${active.id}`)?.scrollIntoView({ block: "nearest" });
+  }, [filteredCommands, paletteIndex, paletteOpen]);
+
+  useFocusTrap(paletteOpen, paletteRef, {
+    initialFocus: paletteInputRef,
+    onEscape: () => setPaletteOpen(false)
+  });
+  useFocusTrap(fileMenuOpen, fileMenuRef, {
+    onEscape: () => setFileMenuOpen(false)
+  });
+  useFocusTrap(shortcutsOpen, shortcutsRef, {
+    onEscape: () => setShortcutsOpen(false)
+  });
+  useFocusTrap(presenting && doc?.kind === "impress", presentationRef, {
+    onEscape: () => setPresenting(false)
+  });
+
   /* -------------------------- keyboard shortcuts -------------------------- */
 
   useEffect(() => {
@@ -1128,7 +1167,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         if (e.key === "Escape") {
           e.preventDefault();
           setPresenting(false);
-        } else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+        } else if (e.key === " ") {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest("button, a, input, select, textarea") || target?.isContentEditable) return;
+          e.preventDefault();
+          setPresentIndex((i) => (total > 0 ? Math.min(total - 1, i + 1) : 0));
+        } else if (e.key === "ArrowRight" || e.key === "PageDown") {
           e.preventDefault();
           setPresentIndex((i) => (total > 0 ? Math.min(total - 1, i + 1) : 0));
         } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
@@ -1144,6 +1188,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       }
       if (mod && key === "k") {
         e.preventDefault();
+        setFileMenuOpen(false);
+        setShortcutsOpen(false);
         setPaletteOpen(true);
         setPaletteQuery("");
         setPaletteIndex(0);
@@ -1180,8 +1226,24 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       if (e.key === "Escape") {
         setFileMenuOpen(false);
         setPaletteOpen(false);
-        setFindOpen(false);
-        setReplaceOpen(false);
+        setShortcutsOpen(false);
+        setNavOpen(false);
+        setA11yVisible(false);
+        if (findOpen) closeFind();
+        else {
+          setFindOpen(false);
+          setReplaceOpen(false);
+        }
+        return;
+      }
+      if (e.key === "?" && !mod && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        e.preventDefault();
+        setFileMenuOpen(false);
+        setPaletteOpen(false);
+        setShortcutsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1222,7 +1284,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const selectBlock = (id: string) => {
     setSelectedId(id);
     requestAnimationFrame(() => {
-      surfaceRef.current?.querySelector<HTMLElement>(`[data-block-id="${id}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      surfaceRef.current?.querySelector<HTMLElement>(`[data-block-id="${id}"]`)?.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
     });
   };
 
@@ -1991,6 +2053,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   return (
     <div className={`tfo-editor tfo-editor-${mode}`} data-testid="editor-workspace">
+      <a className="tfo-skip-link" href="#tfo-main-content">
+        {t("skipToContent")}
+      </a>
+      <div className="tfo-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        {stateLabel}
+      </div>
       <header className="office-titlebar">
         {onClose && (
           <button type="button" className="icon subtle back-btn" aria-label={t("goHome")} title={t("goHome")} onClick={onClose}>
@@ -2003,7 +2071,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         <div className="office-doc-title">
           <input
             className="doc-title-input"
-            aria-label={t("untitled")}
+            aria-label={t("titleLabel")}
             value={titleDraft}
             readOnly={readonly}
             onChange={(e) => setTitleDraft(e.target.value)}
@@ -2023,21 +2091,63 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           </div>
         </div>
         <div className="office-title-actions">
-          <button type="button" className="apply-palette-btn" onClick={() => { setPaletteOpen(true); setPaletteQuery(""); }} title={t("commandPalette")}>
+          <button
+            type="button"
+            className="apply-palette-btn"
+            onClick={() => {
+              setFileMenuOpen(false);
+              setShortcutsOpen(false);
+              setPaletteOpen(true);
+              setPaletteQuery("");
+            }}
+            title={t("commandPalette")}
+            aria-label={t("commandPalette")}
+            aria-keyshortcuts="Control+K Meta+K"
+          >
             <IconSearch size={15} />
             <span>{t("searchCommands")}</span>
             <kbd>⌘K</kbd>
           </button>
-          <button type="button" className="icon subtle title-icon" onClick={openFind} aria-label={t("searchDoc")} title={`${t("searchDoc")} (Ctrl+F)`}>
+          <button
+            type="button"
+            className="icon subtle title-icon"
+            onClick={openFind}
+            aria-label={t("searchDoc")}
+            aria-keyshortcuts="Control+F Meta+F"
+            title={`${t("searchDoc")} (Ctrl+F)`}
+          >
             <IconSearch size={17} />
           </button>
-          <button type="button" className="icon subtle title-icon" onClick={doUndo} disabled={readonly} aria-label={t("undo")} title={`${t("undo")} (Ctrl+Z)`}>
+          <button
+            type="button"
+            className="icon subtle title-icon"
+            onClick={doUndo}
+            disabled={readonly}
+            aria-label={t("undo")}
+            aria-keyshortcuts="Control+Z Meta+Z"
+            title={`${t("undo")} (Ctrl+Z)`}
+          >
             <IconUndo size={17} />
           </button>
-          <button type="button" className="icon subtle title-icon" onClick={doRedo} disabled={readonly} aria-label={t("redo")} title={`${t("redo")} (Ctrl+Y)`}>
+          <button
+            type="button"
+            className="icon subtle title-icon"
+            onClick={doRedo}
+            disabled={readonly}
+            aria-label={t("redo")}
+            aria-keyshortcuts="Control+Y Meta+Y"
+            title={`${t("redo")} (Ctrl+Y)`}
+          >
             <IconRedo size={17} />
           </button>
-          <button type="button" className="save-btn primary" onClick={() => void doSave()} disabled={readonly || saveState === "saving"}>
+          <button
+            type="button"
+            className="save-btn primary"
+            onClick={() => void doSave()}
+            disabled={readonly || saveState === "saving"}
+            aria-label={saveState === "saving" ? t("saving") : saveState === "saved" ? t("saved") : t("saveNow")}
+            aria-keyshortcuts="Control+S Meta+S"
+          >
             {saveState === "saved" ? <IconCheck size={15} /> : <IconSave size={15} />}
             <span>{saveState === "saving" ? t("saving") : saveState === "saved" ? t("saved") : t("saveNow")}</span>
           </button>
@@ -2065,18 +2175,39 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               className={`office-tab${tab === "file" ? " file-tab" : ""}${(tab === "file" ? fileMenuOpen : activeTab === tab && !fileMenuOpen) ? " is-active" : ""}`}
               onClick={() => {
                 if (tab === "file") {
+                  setPaletteOpen(false);
+                  setShortcutsOpen(false);
                   setFileMenuOpen((v) => !v);
                 } else {
                   setActiveTab(tab);
                   setFileMenuOpen(false);
                 }
               }}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return;
+                const list = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
+                const index = list.indexOf(e.currentTarget);
+                if (index < 0 || list.length === 0) return;
+                e.preventDefault();
+                const next =
+                  e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : e.key === "ArrowRight" ? (index + 1) % list.length : (index - 1 + list.length) % list.length;
+                list[next]?.focus();
+              }}
             >
               {t(TAB_LABEL[tab])}
             </button>
           ))}
           <div className="office-tabs-spacer" />
-          <button type="button" className="tabs-hint" onClick={() => setPaletteOpen(true)} aria-label={t("commandPalette")}>
+          <button
+            type="button"
+            className="tabs-hint"
+            onClick={() => {
+              setFileMenuOpen(false);
+              setPaletteOpen(true);
+              setPaletteQuery("");
+            }}
+            aria-label={t("commandPalette")}
+          >
             <IconSparkles size={14} />
             <span>{t("commandPalette")}</span>
           </button>
@@ -2087,7 +2218,22 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         {fileMenuOpen && (
           <>
             <div className="menu-scrim" onClick={() => setFileMenuOpen(false)} aria-hidden="true" />
-            <div className="file-menu" role="menu" aria-label={t("fileMenu")}>
+            <div
+              className="file-menu"
+              role="menu"
+              aria-label={t("fileMenu")}
+              ref={fileMenuRef}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+                const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+                if (items.length === 0) return;
+                e.preventDefault();
+                const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                const next =
+                  e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (index + 1 + items.length) % items.length : (index - 1 + items.length) % items.length;
+                items[next]?.focus();
+              }}
+            >
               <button type="button" role="menuitem" onClick={() => { setFileMenuOpen(false); void doSave(); }} disabled={readonly}>
                 <IconSave size={17} />
                 <span>{t("save")}</span>
@@ -2118,6 +2264,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               <button type="button" role="menuitem" onClick={() => { setFileMenuOpen(false); window.print(); }}>
                 <IconPrint size={17} />
                 <span>{t("print")}</span>
+              </button>
+              <div className="file-menu-divider" role="separator" />
+              <button type="button" role="menuitem" onClick={() => { setFileMenuOpen(false); setShortcutsOpen(true); }}>
+                <IconInfo size={17} />
+                <span>{t("shortcutsHelp")}</span>
+                <kbd>?</kbd>
               </button>
               <div className="file-menu-divider" role="separator" />
               <div className="file-menu-info">
@@ -2158,7 +2310,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             {renderNavigation()}
           </aside>
         )}
-        <main className="office-surface" ref={surfaceRef} aria-label={t("editor")}>
+        <main className="office-surface" id="tfo-main-content" tabIndex={-1} ref={surfaceRef} aria-label={t("editor")}>
           {findOpen && (
             <div className="find-bar" role="search">
               <div className="find-row">
@@ -2166,6 +2318,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <input
                   className="find-input"
                   aria-label={t("searchDoc")}
+                  aria-describedby="tfo-find-status"
                   placeholder={t("findPlaceholder")}
                   value={findQuery}
                   onChange={(e) => setFindQuery(e.target.value)}
@@ -2174,12 +2327,17 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                       e.preventDefault();
                       jumpToFind(e.shiftKey ? -1 : 1);
                     } else if (e.key === "Escape") {
-                      setFindOpen(false);
+                      e.preventDefault();
+                      e.stopPropagation();
+                      closeFind();
                     }
                   }}
                 />
-                <span className="find-count" aria-live="polite">
+                <span className="find-count" aria-hidden="true">
                   {findQuery ? `${findMatches.length === 0 ? 0 : findIndex + 1}/${findMatches.length}` : ""}
+                </span>
+                <span className="tfo-visually-hidden" id="tfo-find-status" role="status" aria-live="polite" aria-atomic="true">
+                  {findQuery ? (findMatches.length === 0 ? t("noFindResults") : t("findResults", { current: findIndex + 1, total: findMatches.length })) : ""}
                 </span>
                 <button type="button" className="icon subtle" onClick={() => jumpToFind(-1)} disabled={!findMatches.length} aria-label={t("findPrev")}>
                   <IconChevronLeft size={15} />
@@ -2197,7 +2355,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 >
                   <IconEdit size={15} />
                 </button>
-                <button type="button" className="icon subtle" onClick={() => { setFindOpen(false); setReplaceOpen(false); }} aria-label={t("closeFind")}>
+                <button type="button" className="icon subtle" onClick={closeFind} aria-label={t("closeFind")}>
                   <IconClose size={15} />
                 </button>
               </div>
@@ -2288,6 +2446,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             type="button"
             className={`rail-btn${aiOpen ? " is-active" : ""}`}
             onClick={() => setAiOpen((v) => !v)}
+            aria-label={t("aiAssistant")}
             aria-pressed={aiOpen}
             title={t("aiAssistant")}
           >
@@ -2298,6 +2457,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             type="button"
             className={`rail-btn${a11yVisible ? " is-active" : ""}`}
             onClick={() => setA11yVisible((v) => !v)}
+            aria-label={t("toggleA11y")}
             aria-pressed={a11yVisible}
             title={t("toggleA11y")}
           >
@@ -2308,6 +2468,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             type="button"
             className={`rail-btn${navOpen ? " is-active" : ""}`}
             onClick={() => setNavOpen((v) => !v)}
+            aria-label={t("navigation")}
             aria-pressed={navOpen}
             title={t("navigation")}
           >
@@ -2319,6 +2480,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             type="button"
             className={`rail-btn${findOpen ? " is-active" : ""}`}
             onClick={openFind}
+            aria-label={t("searchDoc")}
+            aria-pressed={findOpen}
             title={t("searchDoc")}
           >
             <IconSearch size={19} />
@@ -2328,6 +2491,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             type="button"
             className="rail-btn"
             onClick={() => { setFileMenuOpen(true); setActiveTab("home"); }}
+            aria-label={t("documentInfo")}
             title={t("documentInfo")}
           >
             <IconInfo size={19} />
@@ -2356,11 +2520,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           {doc.kind !== "calc" && (
             <>
               <span className="status-sep" aria-hidden="true" />
-              <div className="zoom-controls" role="group" aria-label="Zoom">
+              <div className="zoom-controls" role="group" aria-label={t("zoomLabel")}>
                 <button type="button" className="icon subtle" onClick={zoomOut} aria-label={t("zoomOut")} title={t("zoomOut")}>
                   <IconMinus size={14} />
                 </button>
-                <span className="zoom-value" data-testid="zoom-value">
+                <span className="zoom-value" data-testid="zoom-value" aria-live="polite" aria-atomic="true">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button type="button" className="icon subtle" onClick={zoomIn} aria-label={t("zoomIn")} title={t("zoomIn")}>
@@ -2377,11 +2541,16 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
       {paletteOpen && (
         <div className="palette-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setPaletteOpen(false); }}>
-          <div className="palette-card tfo-card" role="dialog" aria-modal="true" aria-label={t("commandPalette")}>
+          <div className="palette-card tfo-card" role="dialog" aria-modal="true" aria-label={t("commandPalette")} ref={paletteRef} tabIndex={-1}>
             <div className="palette-input-row">
               <IconSearch size={18} />
               <input
-                autoFocus
+                ref={paletteInputRef}
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="tfo-palette-list"
+                aria-autocomplete="list"
+                aria-activedescendant={filteredCommands[paletteIndex] ? `tfo-palette-opt-${filteredCommands[paletteIndex]!.id}` : undefined}
                 value={paletteQuery}
                 onChange={(e) => {
                   setPaletteQuery(e.target.value);
@@ -2394,10 +2563,17 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
                     setPaletteIndex((i) => Math.max(0, i - 1));
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setPaletteIndex(0);
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    setPaletteIndex(Math.max(0, filteredCommands.length - 1));
                   } else if (e.key === "Enter" && filteredCommands[paletteIndex]) {
                     e.preventDefault();
                     runCommand(filteredCommands[paletteIndex]!);
                   } else if (e.key === "Escape") {
+                    e.preventDefault();
                     setPaletteOpen(false);
                   }
                 }}
@@ -2406,13 +2582,19 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               />
               <kbd>Esc</kbd>
             </div>
-            <div className="palette-list" role="listbox" aria-label={t("commandPalette")}>
-              {filteredCommands.length === 0 && <p className="palette-empty">{t("noCommands")}</p>}
+            <div className="palette-list" id="tfo-palette-list" role="listbox" aria-label={t("commandPalette")}>
+              {filteredCommands.length === 0 && (
+                <p className="palette-empty" role="status" aria-live="polite">
+                  {t("noCommands")}
+                </p>
+              )}
               {filteredCommands.map((cmd, i) => (
                 <button
                   key={cmd.id}
+                  id={`tfo-palette-opt-${cmd.id}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={i === paletteIndex}
                   className={`palette-item${i === paletteIndex ? " is-active" : ""}`}
                   onMouseEnter={() => setPaletteIndex(i)}
@@ -2428,12 +2610,44 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         </div>
       )}
 
+      {shortcutsOpen && (
+        <div className="tfo-dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShortcutsOpen(false); }}>
+          <div className="tfo-dialog tfo-card" role="dialog" aria-modal="true" aria-labelledby="tfo-shortcuts-title" ref={shortcutsRef} tabIndex={-1}>
+            <div className="dialog-head">
+              <h2 id="tfo-shortcuts-title">{t("shortcutsHelp")}</h2>
+              <button type="button" className="icon subtle" onClick={() => setShortcutsOpen(false)} aria-label={t("close")}>
+                <IconClose size={17} />
+              </button>
+            </div>
+            <ul className="shortcut-list">
+              <li><span>{t("commandPalette")}</span><kbd>Ctrl+K</kbd></li>
+              <li><span>{t("searchDoc")}</span><kbd>Ctrl+F</kbd></li>
+              <li><span>{t("save")}</span><kbd>Ctrl+S</kbd></li>
+              <li><span>{t("undo")}</span><kbd>Ctrl+Z</kbd></li>
+              <li><span>{t("redo")}</span><kbd>Ctrl+Y</kbd></li>
+              <li><span>{t("print")}</span><kbd>Ctrl+P</kbd></li>
+              <li><span>{t("bold")}</span><kbd>Ctrl+B</kbd></li>
+              <li><span>{t("italic")}</span><kbd>Ctrl+I</kbd></li>
+              <li><span>{t("underline")}</span><kbd>Ctrl+U</kbd></li>
+              <li><span>{t("shortcutNavigate")}</span><kbd>↑ ↓</kbd></li>
+              <li><span>{t("close")}</span><kbd>Esc</kbd></li>
+              <li><span>{t("shortcutsHelp")}</span><kbd>?</kbd></li>
+            </ul>
+            <div className="tfo-dialog-actions">
+              <button type="button" onClick={() => setShortcutsOpen(false)}>
+                {t("close")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {presenting && doc.kind === "impress" && (() => {
         const slides = doc.impress?.slides ?? [];
         const slide = slides[Math.max(0, Math.min(slides.length - 1, presentIndex))] ?? slides[0];
         if (!slide) return null;
         return (
-          <div className="presentation-overlay" role="dialog" aria-modal="true" aria-label={t("present")}>
+          <div className="presentation-overlay" role="dialog" aria-modal="true" aria-label={t("present")} ref={presentationRef} tabIndex={-1}>
             <div
               className="presentation-slide"
               data-layout={slide.layout ?? "title-content"}
@@ -2481,7 +2695,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       })()}
 
       {toast && (
-        <div className="toast" role="status">
+        <div className="toast" role="status" aria-live="polite" aria-atomic="true">
           <IconCheck size={16} /> {toast}
         </div>
       )}
