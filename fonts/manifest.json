@@ -1,0 +1,28 @@
+{
+  "$description": "Baseline free-licensed font manifest (0050/F5). Font binaries are not vendored in this MVP; CI/package jobs fetch pinned upstream releases and fill sha256 before packaging. Never bundle proprietary fonts.",
+  "schema": 1,
+  "substitutionSource": "packages/core/src/fonts.ts",
+  "fonts": [
+    { "family": "Liberation Sans", "roles": ["ui", "sans"], "license": "OFL-1.1", "upstream": "https://github.com/liberationfonts/liberation-fonts", "version": "2.1.5", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Liberation Serif", "roles": ["serif"], "license": "OFL-1.1", "upstream": "https://github.com/liberationfonts/liberation-fonts", "version": "2.1.5", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Liberation Mono", "roles": ["mono"], "license": "OFL-1.1", "upstream": "https://github.com/liberationfonts/liberation-fonts", "version": "2.1.5", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Carlito", "roles": ["sans", "default"], "license": "OFL-1.1", "upstream": "https://github.com/googlefonts/carlito", "version": "1.0", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Caladea", "roles": ["serif", "default"], "license": "OFL-1.1", "upstream": "https://github.com/huertatipografica/Caladea", "version": "1.0", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "DejaVu Sans", "roles": ["fallback"], "license": "Bitstream-Vera", "upstream": "https://dejavu-fonts.github.io/", "version": "2.37", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "OpenSymbol", "roles": ["symbols"], "license": "Apache-2.0 OR LGPL-3.0-or-later", "upstream": "https://git.libreoffice.org/core", "version": "LO 26.x", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Sans CJK SC", "roles": ["cjk-sc", "default-apk"], "license": "OFL-1.1", "upstream": "https://github.com/notofonts/noto-cjk", "version": "2.004", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Serif CJK SC", "roles": ["cjk-sc"], "license": "OFL-1.1", "upstream": "https://github.com/notofonts/noto-cjk", "version": "2.003", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Sans Arabic", "roles": ["arabic"], "license": "OFL-1.1", "upstream": "https://github.com/notofonts/arabic", "version": "2.013", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Sans Hebrew", "roles": ["hebrew"], "license": "OFL-1.1", "upstream": "https://github.com/notofonts/hebrew", "version": "2.003", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Sans Devanagari", "roles": ["devanagari"], "license": "OFL-1.1", "upstream": "https://github.com/notofonts/devanagari", "version": "2.005", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "STIX Two Math", "roles": ["math"], "license": "OFL-1.1", "upstream": "https://github.com/stipub/stixfonts", "version": "2.13", "fsType": 0, "sha256": null, "bundled": false },
+    { "family": "Noto Emoji", "roles": ["emoji-monochrome"], "license": "OFL-1.1", "upstream": "https://github.com/googlefonts/noto-emoji", "version": "2.047", "fsType": 0, "sha256": null, "bundled": false }
+  ],
+  "optionalLanguagePacks": [
+    { "family": "Noto Sans CJK TC", "license": "OFL-1.1", "install": "user-initiated", "bundled": false },
+    { "family": "Noto Sans CJK JP", "license": "OFL-1.1", "install": "user-initiated", "bundled": false },
+    { "family": "Noto Sans CJK KR", "license": "OFL-1.1", "install": "user-initiated", "bundled": false }
+  ],
+  "excludedProprietary": ["Arial", "Times New Roman", "Calibri", "Cambria", "宋体", "黑体", "微软雅黑", "Wingdings", "Webdings", "Symbol"],
+  "pdfEmbedding": "Embed only when the font's fsType permits embedding; otherwise substitute or outline."
+}

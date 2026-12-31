@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: ["start", "dev", "main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node build, typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+      - name: Generate design tokens
+        run: npm run build:tokens
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests (core, extensions, server, host gateway)
+        run: npm test
+      - name: Build desktop and mobile UIs
+        run: npm run build:ui
+      - name: Capability registry validation
+        run: npm run capabilities:report
+      - name: License and NOTICE check
+        run: |
+          test -f LICENSE
+          test -f NOTICE
+          test -f package-lock.json || echo "warning: package-lock.json not committed yet"

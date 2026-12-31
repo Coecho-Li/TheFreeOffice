@@ -1,0 +1,12 @@
+{
+  "name": "@tfo/extensions",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "LGPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tfo/core": "0.1.0"
+  }
+}

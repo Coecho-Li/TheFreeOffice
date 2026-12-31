@@ -1,0 +1,14 @@
+{
+  "name": "@tfo/server",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "LGPL-3.0-or-later",
+  "scripts": {
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.0.2",
+    "@tfo/core": "0.1.0",
+    "ws": "^8.18.0"
+  }
+}

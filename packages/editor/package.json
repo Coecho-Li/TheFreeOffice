@@ -1,0 +1,17 @@
+{
+  "name": "@tfo/editor",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "LGPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./styles.css": "./src/editor.css"
+  },
+  "dependencies": {
+    "@tfo/core": "0.1.0",
+    "@tfo/design": "0.1.0",
+    "react": "18.3.1",
+    "react-aria": "3.36.0",
+    "xstate": "^5.19.1"
+  }
+}

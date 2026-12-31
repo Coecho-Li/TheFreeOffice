@@ -1,0 +1,12 @@
+{
+  "name": "@tfo/local-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "LGPL-3.0-or-later",
+  "scripts": {
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@tfo/core": "0.1.0"
+  }
+}

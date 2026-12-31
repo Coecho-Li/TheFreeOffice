@@ -1,0 +1,35 @@
+{
+  "name": "thefreeoffice",
+  "version": "0.1.0",
+  "private": true,
+  "license": "LGPL-3.0-or-later",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build:tokens && npm run build:ui",
+    "build:tokens": "node packages/design/scripts/build-tokens.mjs",
+    "build:ui": "npm run build -w @tfo/ui-desktop && npm run build -w @tfo/ui-mobile",
+    "dev:server": "tsx apps/server/src/index.ts",
+    "dev:host": "tsx apps/host-gateway/src/index.ts",
+    "test": "node --import tsx --test packages/core/test/*.test.ts packages/extensions/test/*.test.ts apps/server/test/*.test.ts apps/host-gateway/test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "capabilities:report": "tsx packages/core/src/capability-cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "overrides": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}

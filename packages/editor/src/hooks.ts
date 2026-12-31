@@ -1,0 +1,88 @@
+/**
+ * Shared editor utilities and React hooks.
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+import { useEffect, useMemo, useState } from "react";
+import { createI18n, detectLocale, type Locale, type ViewApiClient } from "@tfo/core";
+
+export function useT(initial?: Locale) {
+  const [locale, setLocale] = useState<Locale>(initial ?? detectLocale());
+  const intl = useMemo(() => createI18n(locale), [locale]);
+  const t = (key: string, values?: Record<string, string | number>) => {
+    try {
+      return intl.formatMessage({ id: key, defaultMessage: key }, values);
+    } catch {
+      return key;
+    }
+  };
+  return { t, locale, setLocale };
+}
+
+export type ThemeMode = "system" | "light" | "dark";
+
+export function useTheme(): { theme: ThemeMode; setTheme: (t: ThemeMode) => void } {
+  const [theme, setThemeState] = useState<ThemeMode>(() => {
+    if (typeof localStorage === "undefined") return "system";
+    return (localStorage.getItem("tfo-theme") as ThemeMode | null) ?? "system";
+  });
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("tfo-theme", theme);
+    } catch {
+      /* ignore */
+    }
+  }, [theme]);
+  return { theme, setTheme: setThemeState };
+}
+
+export function useViewConnection(
+  client: ViewApiClient,
+  connect: () => Promise<void>,
+  onSnapshot: (data: import("@tfo/core").DocData, rev: number) => void
+) {
+  const [state, setState] = useState<string>("connecting");
+  const [permission, setPermission] = useState<string>("viewer");
+  const [rev, setRev] = useState(0);
+  useEffect(() => {
+    const offState = client.on("state", (s) => setState(s));
+    const offAttached = client.on("attached", (info) => {
+      setPermission(info.permission);
+      setRev(info.rev);
+      onSnapshot(info.snapshot.data, info.rev);
+    });
+    const offCommitted = client.on("committed", (ev) => {
+      setRev(ev.rev);
+      if (ev.author !== "__self__") {
+        // refresh authoritative snapshot on any foreign commit
+        client
+          .sync()
+          .then((snap) => onSnapshot(snap.data, snap.rev))
+          .catch(() => undefined);
+      }
+    });
+    const offSync = client.on("message", (msg) => {
+      if (msg.type === "resync_required") {
+        client
+          .sync()
+          .then((snap) => onSnapshot(snap.data, snap.rev))
+          .catch(() => undefined);
+      }
+    });
+    connect().catch((err) => {
+      console.error("connect failed", err);
+      setState("disconnected");
+    });
+    return () => {
+      offState();
+      offAttached();
+      offCommitted();
+      offSync();
+      client.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+  return { state, permission, setPermission, rev };
+}

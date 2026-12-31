@@ -1,0 +1,26 @@
+TheFreeOffice
+Copyright (C) 2026 TheFreeOffice contributors
+
+This project is licensed under the GNU Lesser General Public License
+version 3.0 or later (LGPL-3.0-or-later); see LICENSE.
+
+TheFreeOffice is based on LibreOffice / LibreOfficeKit (LOK).
+LibreOffice is Copyright (C) The Document Foundation and contributors and is
+distributed under the Mozilla Public License 2.0 (MPL-2.0) and GNU Lesser
+General Public License version 3 or later (LGPL-3.0+). This repository does
+not vendor LibreOffice binaries or source; LibreOffice is run as a separate
+process boundary (headless LOK service) in production builds. License texts,
+modification notices and source offers for LibreOffice must accompany any
+distributed binary that embeds LOK.
+
+Self-developed code in this repository: LGPL-3.0-or-later.
+Protocol specifications and design documents: CC BY-SA 4.0.
+The Nextcloud plugin (separate repository) is AGPL-3.0-or-later.
+Fonts are not vendored here; only free-licensed fonts per `fonts/manifest.json`
+may be bundled in packages.
+
+Third-party dependencies (see package manifests / SBOM):
+- Node/TypeScript runtime: `ws` (MIT), `@node-rs/argon2` (MIT),
+  `@formatjs/intl` (BSD-3-Clause), React (MIT), React Aria (Apache-2.0),
+  XState (MIT), Vite/Rollup/esbuild (MIT), TypeScript (Apache-2.0).
+All dependencies must remain compatible with LGPL-3.0-or-later.

@@ -1,0 +1,11 @@
+{
+  "name": "@tfo/design",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "LGPL-3.0-or-later",
+  "exports": {
+    "./tokens.json": "./tokens/tokens.json",
+    "./tokens.css": "./src/tokens.css",
+    "./primitives.css": "./src/primitives.css"
+  }
+}
