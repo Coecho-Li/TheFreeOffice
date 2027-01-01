@@ -24,11 +24,20 @@ export interface FileEntry {
   etag: string;
 }
 
+export type QuotaResolver = (userId: string) => number;
+
 export class FileStore {
   readonly root: string;
-  constructor(private dataDir: string, private quotaBytes: number) {
+  private quotaResolver: QuotaResolver;
+
+  constructor(private dataDir: string, quota: number | QuotaResolver) {
     this.root = join(dataDir, "webdav");
+    this.quotaResolver = typeof quota === "number" ? () => quota : quota;
     mkdirSync(this.root, { recursive: true });
+  }
+
+  setQuotaResolver(resolver: QuotaResolver): void {
+    this.quotaResolver = resolver;
   }
 
   userRoot(userId: string): string {
@@ -84,19 +93,17 @@ export class FileStore {
     return readFileSync(file);
   }
 
-  usedBytes(userId: string): number {
-    const dir = this.userRoot(userId);
+  private pathBytes(target: string): number {
+    if (!existsSync(target)) return 0;
+    const st = statSync(target);
+    if (!st.isDirectory()) return st.size;
     let total = 0;
-    const walk = (d: string) => {
-      for (const name of readdirSync(d)) {
-        const p = join(d, name);
-        const st = statSync(p);
-        if (st.isDirectory()) walk(p);
-        else total += st.size;
-      }
-    };
-    walk(dir);
+    for (const name of readdirSync(target)) total += this.pathBytes(join(target, name));
     return total;
+  }
+
+  usedBytes(userId: string): number {
+    return this.pathBytes(this.userRoot(userId));
   }
 
   write(userId: string, rel: string, data: Buffer): { etag: string; created: boolean; mtimeMs: number } {
@@ -106,8 +113,8 @@ export class FileStore {
     if (existsSync(file) && statSync(file).isDirectory()) throw Object.assign(new Error("Target is a collection"), { status: 405 });
     mkdirSync(dirname(file), { recursive: true });
     const oldSize = created ? 0 : statSync(file).size;
-    if (this.usedBytes(userId) - oldSize + data.length > this.quotaBytes) {
-      throw Object.assign(new Error("Quota exceeded"), { status: 507, code: "E_QUOTA" });
+    if (this.usedBytes(userId) - oldSize + data.length > this.quotaResolver(userId)) {
+      throw Object.assign(new Error("Quota exceeded"), { status: 413, code: "E_QUOTA_EXCEEDED" });
     }
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, data);
@@ -135,6 +142,13 @@ export class FileStore {
     const to = this.pathOf(userId, toRel);
     if (!existsSync(from)) throw Object.assign(new Error("Source not found"), { status: 404 });
     if (!overwrite && existsSync(to)) throw Object.assign(new Error("Destination exists"), { status: 412 });
+    if (to === from || to.startsWith(`${from}/`) || from.startsWith(`${to}/`)) {
+      throw Object.assign(new Error("Invalid copy destination"), { status: 400 });
+    }
+    const projected = this.usedBytes(userId) - this.pathBytes(to) + this.pathBytes(from);
+    if (projected > this.quotaResolver(userId)) {
+      throw Object.assign(new Error("Quota exceeded"), { status: 413, code: "E_QUOTA_EXCEEDED" });
+    }
     mkdirSync(dirname(to), { recursive: true });
     if (existsSync(to)) rmSync(to, { recursive: true, force: true });
     cpSync(from, to, { recursive: true });
@@ -146,6 +160,9 @@ export class FileStore {
     const to = this.pathOf(userId, toRel);
     if (!existsSync(from)) throw Object.assign(new Error("Source not found"), { status: 404 });
     if (!overwrite && existsSync(to)) throw Object.assign(new Error("Destination exists"), { status: 412 });
+    if (to === from || to.startsWith(`${from}/`) || from.startsWith(`${to}/`)) {
+      throw Object.assign(new Error("Invalid move destination"), { status: 400 });
+    }
     mkdirSync(dirname(to), { recursive: true });
     if (existsSync(to)) rmSync(to, { recursive: true, force: true });
     renameSync(from, to);

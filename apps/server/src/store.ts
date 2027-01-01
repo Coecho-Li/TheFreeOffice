@@ -5,7 +5,7 @@
  * A binary/lo data directory can later be swapped for a remote DB provider behind this interface.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   createDocData,
@@ -129,10 +129,24 @@ export class DocumentStore {
   private readyPromise?: Promise<void>;
   private loaded = false;
   private tmpCounter = 0;
+  private quotaResolver?: (ownerId: string) => number;
 
   constructor(private dataDir: string) {
     this.docsDir = join(dataDir, "docs");
     mkdirSync(this.docsDir, { recursive: true });
+  }
+
+  /** App wires per-user effective quotas (settings/user overrides) here. */
+  setQuotaResolver(resolver: (ownerId: string) => number): void {
+    this.quotaResolver = resolver;
+  }
+
+  private assertWithinQuota(ownerId: string, projectedBytes: number): void {
+    if (!this.quotaResolver) return;
+    const quota = this.quotaResolver(ownerId);
+    if (Number.isFinite(quota) && projectedBytes > quota) {
+      throw new TfoError("E_QUOTA_EXCEEDED", "Storage quota exceeded");
+    }
   }
 
   /**
@@ -182,13 +196,13 @@ export class DocumentStore {
     return { format, file: revFileName(rev, format) };
   }
 
-  private writeSnapshotFile(rec: DocumentRecord, snapshot: StoredSnapshot): void {
+  private writeSnapshotFile(rec: DocumentRecord, snapshot: StoredSnapshot, precomputed?: Uint8Array): void {
     const id = rec.meta.id;
     const dir = this.docDir(id);
     mkdirSync(dir, { recursive: true });
     const format = defaultStandardFormatForKind(snapshot.data.kind);
     const file = revFileName(snapshot.rev, format);
-    const bytes = exportStandardDocument(snapshot.data, format);
+    const bytes = precomputed ?? exportStandardDocument(snapshot.data, format);
     const previous = this.fileInfo.get(id)?.get(snapshot.rev);
     this.atomicWrite(join(dir, file), bytes);
     if (previous && previous.file !== file) {
@@ -403,8 +417,11 @@ export class DocumentStore {
       snapshots: [{ rev: 0, parentRev: null, hash, ts: now, author: ownerId, data }],
       historyLimit: 20
     };
+    const firstSnapshot = rec.snapshots[0]!;
+    const bytes = this.snapshotBytes(firstSnapshot);
+    this.assertWithinQuota(ownerId, this.usageForUser(ownerId) + bytes.length);
     try {
-      this.writeSnapshotFile(rec, rec.snapshots[0]!);
+      this.writeSnapshotFile(rec, firstSnapshot, bytes);
       this.persistMeta(rec);
     } catch (err) {
       this.fileInfo.delete(id);
@@ -453,6 +470,65 @@ export class DocumentStore {
       .sort((a, b) => b.meta.updatedAt - a.meta.updatedAt);
   }
 
+  /**
+   * Total bytes of standard-format revision files owned by a user. Deleted
+   * documents and documents owned by other users are excluded.
+   */
+  usageForUser(ownerId: string): number {
+    this.assertReady();
+    let total = 0;
+    for (const [id, rec] of this.records) {
+      if (rec.meta.deleted || rec.meta.ownerId !== ownerId) continue;
+      const dir = this.docDir(id);
+      const infos = this.fileInfo.get(id);
+      if (infos && infos.size > 0) {
+        for (const info of infos.values()) {
+          try {
+            total += statSync(join(dir, info.file)).size;
+          } catch {
+            /* file missing or pruned */
+          }
+        }
+      } else {
+        try {
+          for (const name of readdirSync(dir)) {
+            if (!SAFE_REV_FILE_RE.test(name)) continue;
+            try {
+              total += statSync(join(dir, name)).size;
+            } catch {
+              /* noop */
+            }
+          }
+        } catch {
+          /* noop */
+        }
+      }
+    }
+    return total;
+  }
+
+  countForUser(ownerId: string): number {
+    this.assertReady();
+    let count = 0;
+    for (const rec of this.records.values()) {
+      if (!rec.meta.deleted && rec.meta.ownerId === ownerId) count++;
+    }
+    return count;
+  }
+
+  private snapshotBytes(snapshot: StoredSnapshot): Uint8Array {
+    return exportStandardDocument(snapshot.data, defaultStandardFormatForKind(snapshot.data.kind));
+  }
+
+  private existingSnapshotFileSize(docId: string, snapshot: StoredSnapshot): number {
+    const info = this.fileInfo.get(docId)?.get(snapshot.rev) ?? this.defaultFileInfo(snapshot.rev, snapshot.data.kind);
+    try {
+      return statSync(join(this.docDir(docId), info.file)).size;
+    } catch {
+      return 0;
+    }
+  }
+
   share(docId: string, actorId: string, targetUserId: string, permission: Permission): void {
     const rec = this.require(docId);
     if (rec.meta.ownerId !== actorId) throw Object.assign(new TfoError("E_FORBIDDEN", "Only owner may share"), { status: 403 });
@@ -474,9 +550,24 @@ export class DocumentStore {
     if (expectedEtag && expectedEtag !== rec.meta.etag) {
       throw Object.assign(new TfoError("E_CONFLICT", "Document changed since it was opened"), { status: 409 });
     }
-    this.writeSnapshotFile(rec, snapshot);
-    const existing = rec.snapshots.findIndex((s) => s.rev === snapshot.rev);
-    if (existing >= 0) rec.snapshots[existing] = snapshot;
+    const bytes = this.snapshotBytes(snapshot);
+    const existingIndex = rec.snapshots.findIndex((s) => s.rev === snapshot.rev);
+    if (this.quotaResolver) {
+      let projected = this.usageForUser(rec.meta.ownerId) + bytes.length;
+      if (existingIndex >= 0) {
+        const existingSnapshot = rec.snapshots[existingIndex];
+        if (existingSnapshot) projected -= this.existingSnapshotFileSize(docId, existingSnapshot);
+      } else if (rec.snapshots.length + 1 > rec.historyLimit) {
+        const evictCount = rec.snapshots.length + 1 - rec.historyLimit;
+        for (let i = 0; i < evictCount; i++) {
+          const candidate = rec.snapshots[i];
+          if (candidate && candidate.rev !== snapshot.rev) projected -= this.existingSnapshotFileSize(docId, candidate);
+        }
+      }
+      this.assertWithinQuota(rec.meta.ownerId, projected);
+    }
+    this.writeSnapshotFile(rec, snapshot, bytes);
+    if (existingIndex >= 0) rec.snapshots[existingIndex] = snapshot;
     else rec.snapshots.push(snapshot);
     rec.snapshots.sort((a, b) => a.rev - b.rev);
     const evicted: SnapshotFileInfo[] = [];

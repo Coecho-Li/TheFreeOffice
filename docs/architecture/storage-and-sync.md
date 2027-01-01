@@ -4,7 +4,9 @@ Status: proposed abstractions + gap analysis. Related: 0036, P14, F4, F6, 0049.
 
 ## Server-side ports
 
-The MVP stores users in a single `auth.json` (`apps/server/src/auth.ts`) and
+The embedded server stores accounts, sessions, tokens, security credentials and
+settings in SQLite (`${TFO_DATA_DIR}/tfo.db` by default, see
+`apps/server/src/db.ts` and `docs/architecture/security-accounts.md`) and
 documents under `TFO_DATA_DIR` (`apps/server/src/store.ts`) as standard-format
 revision files plus metadata-only JSON, with tickets/locks/WS runtimes in process
 memory. That is fine for a single-node demo but violates multi-instance
@@ -37,7 +39,7 @@ Define ports (interfaces in `packages/core` or a server contract package):
 | Port | Responsibilities | Embedded adapter (dev/test) | Shared adapter (prod, recommended ADR-A102) |
 | --- | --- | --- | --- |
 | `DocumentStore` | document metadata, snapshots, CAS etag, history resolve | local files + atomic temp/rename + per-process lock | PostgreSQL metadata/revs + object store blobs; transactional CAS |
-| `AuthStore` | users, password hashes, sessions, PATs, OIDC links | JSON with **atomic** rename/fsync (fix current copy-over-file) | PostgreSQL (sessions/PATs hashed, revocable) |
+| `AuthStore` | users, password hashes, sessions, PATs, OIDC links | SQLite via `AuthRepository` (sessions/PATs hashed, transactional) | PostgreSQL/MySQL adapter behind the same repository contract (sessions/PATs hashed, revocable) |
 | `TicketStore` | embed/view/WS/OIDC one-time tickets/state with TTL | in-memory is acceptable only in dev/test; file/redis for single-node persistence | Redis or PostgreSQL with atomic consume (`GETDEL`/unique update returning row) |
 | `LockManager` | WebDAV locks + document edit locks with fencing tokens | in-process/file with expiry | Redis/DB with expiry + fencing token; never rely on wall clock alone |
 | `RevisionStore` | snapshots/rev chain + `rev N-1` retention (default 20 / ≥24h) | files | object store + metadata index; configurable retention/cleanup |
@@ -54,7 +56,7 @@ Rules:
   indistinguishable enough to prevent replay enumeration.
 - Secrets/keys (`kid` rotation) live outside repo, mounted 0600; support old+new
   verification during rotation.
-- Large binary document blobs do not go in the auth JSON or git; per-user quota
+- Large binary document blobs do not go in the auth database or git; per-user quota
   and upload limits enforced before/while streaming.
 - Storage adapters chosen at startup via config; production refuses to start
   with embedded/in-memory adapters when `TFO_MULTI_INSTANCE=1` (or equivalent).
@@ -101,9 +103,11 @@ Rules:
 
 ## Current gaps
 
-- `apps/server/src/auth.ts` `save()` does tmp + `writeFileSync(file, readFileSync(tmp))`
-  (not atomic rename/fsync); session/ticket state partly in memory; no OIDC
-  persistence/real IdP tests.
+- `apps/server/src/db.ts` / `auth.ts` now persist accounts, sessions, PATs,
+  connectors, passkeys and settings in a single-node SQLite database
+  (`AuthRepository` seam, WAL); session/ticket/OIDC state such as embed tickets,
+  WS tickets and OIDC challenge state remains partly in memory; no OIDC
+  persistence/real IdP tests and no PostgreSQL/MySQL adapter yet.
 - `apps/server/src/store.ts` uses per-document directories with standard-format
   revision files and metadata-only `meta.json` (legacy JSON migrated/archived),
   but still has no cross-process CAS/locking; PDF-kind restore parses the simple

@@ -69,17 +69,30 @@ export async function readBody(req: IncomingMessage, maxBytes = MAX_JSON_BYTES):
   return await new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    req.on("data", (chunk: Buffer) => {
+    let settled = false;
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
       total += chunk.length;
       if (total > maxBytes) {
+        settled = true;
+        req.off("data", onData);
+        req.resume();
         reject(Object.assign(new Error("Payload too large"), { status: 413, code: "E_PAYLOAD_TOO_LARGE" }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
+    };
+    req.on("data", onData);
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 

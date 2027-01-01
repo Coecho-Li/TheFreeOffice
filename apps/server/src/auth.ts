@@ -1,60 +1,63 @@
 /**
- * Independent user system: local password (Argon2id), session Cookie+CSRF,
- * hashed PAT, OIDC state, Nextcloud connector linking, one-time embed tickets
- * and tab-memory bearer tokens. Token layers stay strictly separate.
+ * Independent user/account system backed by an AuthRepository (SQLite in v0):
+ * local password (Argon2id), session Cookie+CSRF, hashed PAT, OIDC state,
+ * Nextcloud connector linking, one-time tickets, email verification codes,
+ * TOTP/recovery codes and Passkey credentials. Token layers stay separate.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { Algorithm, hash, verify } from "@node-rs/argon2";
-import { createHmac, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHmac, randomInt, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { isValidUsername, type Permission } from "@tfo/core";
+import type { AuthRepository } from "./db.ts";
+import type {
+  AvatarInfo,
+  ConnectorRecord,
+  EmailCodePurpose,
+  EmailCodeRecord,
+  LinkedAccount,
+  LoginChallengeRecord,
+  PasskeyChallengeRecord,
+  PasskeyCredential,
+  PatRecord,
+  PendingRegistration,
+  RecoveryCodeRecord,
+  Session,
+  User
+} from "./models.ts";
+import { decryptSecret, decryptTotpSecret, deriveAppKey, encryptSecret, encryptTotpSecret, verifyTotp } from "./totp.ts";
 import { constantTimeEqual, randomToken, sha256Hex } from "./utils.ts";
 
-export interface User {
-  id: string;
-  username: string;
-  displayName: string;
-  role: "user" | "admin";
-  passwordHash?: string;
-  oidcSub?: string;
-  createdAt: number;
+export type {
+  AvatarInfo,
+  ConnectorRecord,
+  EmailCodePurpose,
+  EmailCodeRecord,
+  LinkedAccount,
+  LoginChallengeRecord,
+  PasskeyChallengeRecord,
+  PasskeyCredential,
+  PatRecord,
+  PendingRegistration,
+  RecoveryCodeRecord,
+  Session,
+  User
+} from "./models.ts";
+
+export interface AuthStoreOptions {
+  sessionTtlMs: number;
+  bearerTtlMs: number;
+  ticketTtlMs: number;
+  wsTtlMs: number;
+  secretMaterial?: string;
 }
 
-export interface Session {
-  id: string;
-  userId: string;
-  csrf: string;
-  createdAt: number;
-  expiresAt: number;
-  ip?: string;
-  userAgent?: string;
-}
-
-export interface PatRecord {
-  id: string;
-  userId: string;
-  label: string;
-  hash: string;
-  scopes: string[];
-  createdAt: number;
-  expiresAt?: number;
-  lastUsedAt?: number;
-  revokedAt?: number;
-}
-
-export interface ConnectorRecord {
-  instanceUuid: string;
-  secret: string;
-  origins: string[];
-  createdAt: number;
-}
-
-export interface LinkedAccount {
-  connectorUuid: string;
-  nextcloudUid: string;
-  userId: string;
-  createdAt: number;
+export interface AuthContext {
+  kind: "cookie" | "pat" | "embed-bearer";
+  user: User;
+  session?: Session;
+  pat?: PatRecord;
+  bearer?: { docId: string; permission: Permission; connectorId: string; expiresAt: number };
 }
 
 interface EmbedTicket {
@@ -87,85 +90,131 @@ interface WsTicket {
   consumedAt?: number;
 }
 
-interface AuthState {
-  users: User[];
-  sessions: Session[];
-  pats: PatRecord[];
-  connectors: ConnectorRecord[];
-  links: LinkedAccount[];
+const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
+const PENDING_REGISTRATION_TTL_MS = 30 * 60 * 1000;
+const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const TOTP_PENDING_TTL_MS = 10 * 60 * 1000;
+const MAX_CODE_ATTEMPTS = 5;
+const MAX_CHALLENGE_ATTEMPTS = 5;
+
+function httpError(status: number, code: string, message: string): Error & { status: number; code: string } {
+  return Object.assign(new Error(message), { status, code });
 }
 
-export interface AuthContext {
-  kind: "cookie" | "pat" | "embed-bearer";
-  user: User;
-  session?: Session;
-  pat?: PatRecord;
-  bearer?: { docId: string; permission: Permission; connectorId: string; expiresAt: number };
+export function normalizeEmail(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || normalized.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    throw httpError(400, "E_EMAIL_INVALID", "Invalid email address");
+  }
+  return normalized;
+}
+
+export function isValidEmail(email: string): boolean {
+  try {
+    normalizeEmail(email);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeRecoveryCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
 export class AuthStore {
-  private users: User[];
-  private sessions: Session[];
-  private pats: PatRecord[];
-  private connectors: ConnectorRecord[];
-  private links: LinkedAccount[];
+  private users: User[] = [];
+  private sessions: Session[] = [];
+  private pats: PatRecord[] = [];
+  private connectors: ConnectorRecord[] = [];
+  private links: LinkedAccount[] = [];
   private embedTickets: EmbedTicket[] = [];
   private embedBearers: EmbedBearer[] = [];
   private wsTickets: WsTicket[] = [];
   private oidcStates = new Map<string, { verifier: string; nonce: string; expiresAt: number }>();
-  private file: string;
+  private readonly secretMaterial: string;
 
-  constructor(private dataDir: string, private opts: { sessionTtlMs: number; bearerTtlMs: number; ticketTtlMs: number; wsTtlMs: number }) {
+  constructor(
+    dataDir: string,
+    private opts: AuthStoreOptions,
+    private repo: AuthRepository
+  ) {
     mkdirSync(dataDir, { recursive: true });
-    this.file = join(dataDir, "auth.json");
-    if (existsSync(this.file)) {
-      const s = JSON.parse(readFileSync(this.file, "utf8")) as Partial<AuthState>;
-      this.users = s.users ?? [];
-      this.sessions = s.sessions ?? [];
-      this.pats = s.pats ?? [];
-      this.connectors = s.connectors ?? [];
-      this.links = s.links ?? [];
-    } else {
-      this.users = [];
-      this.sessions = [];
-      this.pats = [];
-      this.connectors = [];
-      this.links = [];
+    this.secretMaterial = opts.secretMaterial ?? "dev-secret-material-change-me";
+    this.users = repo.listUsers();
+    this.sessions = repo.listSessions();
+    this.pats = repo.listPats();
+    this.connectors = repo.listConnectors().map((connector) => {
+      try {
+        return { ...connector, secret: decryptSecret(connector.secret, this.secretMaterial, "tfo-connector-v1") };
+      } catch {
+        return connector;
+      }
+    });
+    this.links = repo.listLinks();
+  }
+
+  private persistUser(user: User): void {
+    this.repo.saveUser(user);
+  }
+
+  private requireUser(userId: string): User {
+    const user = this.findUserById(userId);
+    if (!user) throw httpError(404, "E_NOT_FOUND", "User not found");
+    return user;
+  }
+
+  private assertUsernameAvailable(username: string): void {
+    if (!isValidUsername(username)) throw httpError(400, "E_INVALID_USERNAME", "Invalid username");
+    if (this.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw httpError(409, "E_USER_EXISTS", "Username already exists");
     }
   }
 
-  private save(): void {
-    mkdirSync(dirname(this.file), { recursive: true });
-    const state: AuthState = {
-      users: this.users,
-      sessions: this.sessions,
-      pats: this.pats,
-      connectors: this.connectors,
-      links: this.links
-    };
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2));
-    writeFileSync(this.file, readFileSync(tmp));
+  private assertEmailAvailable(email: string, exceptUserId?: string): void {
+    const existing = this.findUserByEmail(email);
+    if (existing && existing.id !== exceptUserId) {
+      throw httpError(409, "E_EMAIL_EXISTS", "Email address already registered");
+    }
   }
 
-  async createUser(username: string, password: string, displayName?: string, role: "user" | "admin" = "user"): Promise<User> {
+  private async hashPassword(password: string): Promise<string> {
+    return await hash(password, { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1, outputLen: 32 });
+  }
+
+  async createUser(username: string, password: string, displayName?: string, role: "user" | "admin" = "user", email?: string): Promise<User> {
     const uname = username.trim();
-    if (!isValidUsername(uname)) throw Object.assign(new Error("Invalid username"), { status: 400, code: "E_INVALID_USERNAME" });
-    if (password.length < 8) throw Object.assign(new Error("Password must be at least 8 characters"), { status: 400, code: "E_WEAK_PASSWORD" });
-    if (this.users.some((u) => u.username.toLowerCase() === uname.toLowerCase())) {
-      throw Object.assign(new Error("Username already exists"), { status: 409, code: "E_USER_EXISTS" });
+    this.assertUsernameAvailable(uname);
+    if (password.length < 8) throw httpError(400, "E_WEAK_PASSWORD", "Password must be at least 8 characters");
+    let normalizedEmail: string | undefined;
+    if (email !== undefined && email.trim() !== "") {
+      normalizedEmail = normalizeEmail(email);
+      this.assertEmailAvailable(normalizedEmail);
     }
-    const passwordHash = await hash(password, { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1, outputLen: 32 });
+    const passwordHash = await this.hashPassword(password);
+    return this.createUserWithHash(uname, passwordHash, displayName, role, normalizedEmail);
+  }
+
+  createUserWithHash(username: string, passwordHash: string, displayName: string | undefined, role: "user" | "admin", email?: string): User {
+    const uname = username.trim();
+    this.assertUsernameAvailable(uname);
+    let normalizedEmail: string | undefined;
+    if (email !== undefined && email.trim() !== "") {
+      normalizedEmail = normalizeEmail(email);
+      this.assertEmailAvailable(normalizedEmail);
+    }
     const user: User = {
       id: randomUUID(),
       username: uname,
-      displayName: displayName ?? uname,
+      displayName: displayName?.trim() || uname,
       role,
       passwordHash,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      ...(normalizedEmail ? { email: normalizedEmail, emailVerified: false } : {})
     };
+    this.persistUser(user);
     this.users.push(user);
-    this.save();
     return user;
   }
 
@@ -175,6 +224,11 @@ export class AuthStore {
   findUserById(id: string): User | undefined {
     return this.users.find((u) => u.id === id);
   }
+  findUserByEmail(email: string): User | undefined {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return undefined;
+    return this.users.find((u) => u.email?.toLowerCase() === normalized);
+  }
   listUsers(): User[] {
     return this.users;
   }
@@ -182,12 +236,92 @@ export class AuthStore {
     return this.users.length;
   }
 
+  updateDisplayName(userId: string, displayName: string): User {
+    const user = this.requireUser(userId);
+    user.displayName = displayName;
+    this.persistUser(user);
+    return user;
+  }
+
+  setEmail(userId: string, email: string): User {
+    const user = this.requireUser(userId);
+    const normalized = normalizeEmail(email);
+    this.assertEmailAvailable(normalized, userId);
+    user.email = normalized;
+    user.emailVerified = false;
+    this.persistUser(user);
+    return user;
+  }
+
+  clearEmail(userId: string): User {
+    const user = this.requireUser(userId);
+    delete user.email;
+    delete user.emailVerified;
+    this.persistUser(user);
+    return user;
+  }
+
+  markEmailVerified(userId: string): User {
+    const user = this.requireUser(userId);
+    if (!user.email) throw httpError(400, "E_EMAIL_INVALID", "No email address to verify");
+    user.emailVerified = true;
+    this.persistUser(user);
+    return user;
+  }
+
+  setAvatar(userId: string, avatar: AvatarInfo): User {
+    const user = this.requireUser(userId);
+    user.avatar = avatar;
+    this.persistUser(user);
+    return user;
+  }
+
+  clearAvatar(userId: string): User {
+    const user = this.requireUser(userId);
+    delete user.avatar;
+    this.persistUser(user);
+    return user;
+  }
+
+  setQuotaBytes(userId: string, quotaBytes: number | null): User {
+    const user = this.requireUser(userId);
+    if (quotaBytes === null) delete user.quotaBytes;
+    else user.quotaBytes = quotaBytes;
+    this.persistUser(user);
+    return user;
+  }
+
+  setDisabled(userId: string, disabled: boolean): User {
+    const user = this.requireUser(userId);
+    if (disabled) user.disabled = true;
+    else delete user.disabled;
+    this.persistUser(user);
+    return user;
+  }
+
+  setRole(userId: string, role: "user" | "admin"): User {
+    const user = this.requireUser(userId);
+    user.role = role;
+    this.persistUser(user);
+    return user;
+  }
+
   async changePassword(userId: string, newPassword: string): Promise<void> {
-    if (newPassword.length < 8) throw Object.assign(new Error("Password must be at least 8 characters"), { status: 400, code: "E_WEAK_PASSWORD" });
-    const user = this.findUserById(userId);
-    if (!user) throw Object.assign(new Error("User not found"), { status: 404, code: "E_NOT_FOUND" });
-    user.passwordHash = await hash(newPassword, { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1, outputLen: 32 });
-    this.save();
+    if (newPassword.length < 8) throw httpError(400, "E_WEAK_PASSWORD", "Password must be at least 8 characters");
+    const user = this.requireUser(userId);
+    user.passwordHash = await this.hashPassword(newPassword);
+    this.persistUser(user);
+  }
+
+  deleteUser(userId: string): boolean {
+    const index = this.users.findIndex((u) => u.id === userId);
+    if (index < 0) return false;
+    this.users.splice(index, 1);
+    this.sessions = this.sessions.filter((s) => s.userId !== userId);
+    this.pats = this.pats.filter((p) => p.userId !== userId);
+    this.links = this.links.filter((l) => l.userId !== userId);
+    this.repo.deleteUser(userId);
+    return true;
   }
 
   /** OIDC authorization code + PKCE maps into the same independent account namespace. */
@@ -200,17 +334,19 @@ export class AuthStore {
     let username = base;
     let i = 1;
     while (this.findUserByName(username)) username = `${base}-${++i}`;
+    let normalizedEmail: string | undefined;
+    if (email && isValidEmail(email) && !this.findUserByEmail(email)) normalizedEmail = normalizeEmail(email);
     const user: User = {
       id: randomUUID(),
       username,
       displayName: usernameHint ?? username,
       role: "user",
       oidcSub: sub,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      ...(normalizedEmail ? { email: normalizedEmail, emailVerified: false } : {})
     };
-    void email;
+    this.persistUser(user);
     this.users.push(user);
-    this.save();
     return user;
   }
 
@@ -225,31 +361,50 @@ export class AuthStore {
     }
   }
 
+  async verifyPassword(userId: string, password: string): Promise<boolean> {
+    const user = this.findUserById(userId);
+    if (!user?.passwordHash) return false;
+    try {
+      return await verify(user.passwordHash, password, { algorithm: Algorithm.Argon2id });
+    } catch {
+      return false;
+    }
+  }
+
+  private deriveCsrf(cookieToken: string): string {
+    const key = deriveAppKey(this.secretMaterial, "tfo-csrf-v1");
+    return createHmac("sha256", key).update(cookieToken).digest("base64url");
+  }
+
   createSession(userId: string, ip?: string, userAgent?: string): Session {
     const now = Date.now();
+    const token = randomToken(32);
     const session: Session = {
-      id: randomToken(32),
+      id: sha256Hex(token),
       userId,
-      csrf: randomToken(24),
+      csrf: this.deriveCsrf(token),
       createdAt: now,
       expiresAt: now + this.opts.sessionTtlMs,
       ip,
-      userAgent
+      userAgent,
+      cookieToken: token
     };
     this.sessions.push(session);
+    this.repo.insertSession(session);
     this.prune();
-    this.save();
     return session;
   }
 
-  getSession(id: string): Session | undefined {
-    const s = this.sessions.find((x) => x.id === id);
+  getSession(cookieToken: string): Session | undefined {
+    const tokenHash = sha256Hex(cookieToken);
+    const s = this.sessions.find((x) => x.id === tokenHash);
     if (!s) return undefined;
     if (s.expiresAt <= Date.now()) {
-      this.sessions = this.sessions.filter((x) => x.id !== id);
-      this.save();
+      this.sessions = this.sessions.filter((x) => x.id !== s.id);
+      this.repo.deleteSession(s.id);
       return undefined;
     }
+    s.csrf = this.deriveCsrf(cookieToken);
     return s;
   }
 
@@ -260,25 +415,29 @@ export class AuthStore {
   revokeSession(userId: string, sessionId: string): boolean {
     const before = this.sessions.length;
     this.sessions = this.sessions.filter((s) => !(s.id === sessionId && s.userId === userId));
-    this.save();
+    if (this.sessions.length < before) this.repo.deleteSession(sessionId);
     return this.sessions.length < before;
   }
 
   revokeAllSessions(userId: string, exceptSessionId?: string): void {
     this.sessions = this.sessions.filter((s) => s.userId !== userId || s.id === exceptSessionId);
-    this.save();
+    this.repo.deleteSessionsForUser(userId, exceptSessionId);
   }
 
   /** Password/permission change: rotate session IDs so old cookies are invalid immediately. */
   rotateUserSessions(userId: string): void {
     const now = Date.now();
+    const affected: Session[] = [];
     for (const s of this.sessions) {
       if (s.userId !== userId) continue;
-      s.id = randomToken(32);
-      s.csrf = randomToken(24);
+      const token = randomToken(32);
+      s.id = sha256Hex(token);
+      s.csrf = this.deriveCsrf(token);
+      s.cookieToken = token;
       s.createdAt = now;
+      affected.push(s);
     }
-    this.save();
+    if (affected.length > 0) this.repo.replaceSessionsForUser(userId, affected);
   }
 
   createPat(userId: string, label: string, scopes: string[] = ["webdav", "api"], expiresAt?: number): { token: string; record: PatRecord } {
@@ -290,10 +449,10 @@ export class AuthStore {
       hash: sha256Hex(token),
       scopes,
       createdAt: Date.now(),
-      expiresAt
+      ...(expiresAt !== undefined ? { expiresAt } : {})
     };
     this.pats.push(record);
-    this.save();
+    this.repo.insertPat(record);
     return { token, record };
   }
 
@@ -305,7 +464,7 @@ export class AuthStore {
     const p = this.pats.find((x) => x.userId === userId && x.id === id);
     if (!p) return false;
     p.revokedAt = Date.now();
-    this.save();
+    this.repo.updatePat(p);
     return true;
   }
 
@@ -315,29 +474,31 @@ export class AuthStore {
     if (!pat || pat.revokedAt) return undefined;
     if (pat.expiresAt && pat.expiresAt <= Date.now()) return undefined;
     const user = this.findUserById(pat.userId);
-    if (!user) return undefined;
+    if (!user || user.disabled) return undefined;
     pat.lastUsedAt = Date.now();
+    this.repo.updatePat(pat);
     return { user, pat };
   }
 
   registerConnector(instanceUuid: string, secret: string, origins: string[]): ConnectorRecord {
-    if (!/^[a-zA-Z0-9_.-]{3,128}$/.test(instanceUuid)) throw Object.assign(new Error("Invalid connector instance UUID"), { status: 400, code: "E_INVALID_CONNECTOR" });
+    if (!/^[a-zA-Z0-9_.-]{3,128}$/.test(instanceUuid)) throw httpError(400, "E_INVALID_CONNECTOR", "Invalid connector instance UUID");
     const cleanOrigins = origins.map((o) => new URL(o).origin);
     for (const o of cleanOrigins) {
       const u = new URL(o);
       if (u.protocol !== "https:" && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") {
-        throw Object.assign(new Error("Connector origins must be HTTPS (except loopback)"), { status: 400, code: "E_INVALID_ORIGIN" });
+        throw httpError(400, "E_INVALID_ORIGIN", "Connector origins must be HTTPS (except loopback)");
       }
     }
-    const existing = this.connectors.find((c) => c.instanceUuid === instanceUuid);
-    if (existing) {
-      existing.secret = secret;
-      existing.origins = cleanOrigins;
+    let rec = this.connectors.find((c) => c.instanceUuid === instanceUuid);
+    if (rec) {
+      rec.secret = secret;
+      rec.origins = cleanOrigins;
     } else {
-      this.connectors.push({ instanceUuid, secret, origins: cleanOrigins, createdAt: Date.now() });
+      rec = { instanceUuid, secret, origins: cleanOrigins, createdAt: Date.now() };
+      this.connectors.push(rec);
     }
-    this.save();
-    return this.connectors.find((c) => c.instanceUuid === instanceUuid)!;
+    this.repo.saveConnector({ ...rec, secret: encryptSecret(rec.secret, this.secretMaterial, "tfo-connector-v1") });
+    return rec;
   }
 
   listConnectorOrigins(): string[] {
@@ -370,19 +531,308 @@ export class AuthStore {
     let username = base;
     let i = 1;
     while (this.findUserByName(username)) username = `${base}-${++i}`;
+    let normalizedEmail: string | undefined;
+    if (email && isValidEmail(email) && !this.findUserByEmail(email)) normalizedEmail = normalizeEmail(email);
     const user: User = {
       id: randomUUID(),
       username,
       displayName: displayName || nextcloudUid,
       role: "user",
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      ...(normalizedEmail ? { email: normalizedEmail, emailVerified: false } : {})
     };
-    void email;
+    const link: LinkedAccount = { connectorUuid, nextcloudUid, userId: user.id, createdAt: Date.now() };
+    this.persistUser(user);
     this.users.push(user);
-    this.links.push({ connectorUuid, nextcloudUid, userId: user.id, createdAt: Date.now() });
-    this.save();
+    this.links.push(link);
+    this.repo.insertLink(link);
     return { user, created: true };
   }
+
+  // ---- Email verification / pending registrations ----
+
+  async createPendingRegistration(input: { username: string; password: string; displayName?: string; email: string }): Promise<PendingRegistration> {
+    const uname = input.username.trim();
+    this.assertUsernameAvailable(uname);
+    if (input.password.length < 8) throw httpError(400, "E_WEAK_PASSWORD", "Password must be at least 8 characters");
+    const email = normalizeEmail(input.email);
+    this.assertEmailAvailable(email);
+    const passwordHash = await this.hashPassword(input.password);
+    const now = Date.now();
+    const pending: PendingRegistration = {
+      email,
+      username: uname,
+      passwordHash,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      createdAt: now,
+      expiresAt: now + PENDING_REGISTRATION_TTL_MS
+    };
+    this.repo.savePendingRegistration(pending);
+    return pending;
+  }
+
+  getPendingRegistration(email: string): PendingRegistration | undefined {
+    const normalized = email.trim().toLowerCase();
+    const pending = this.repo.getPendingRegistration(normalized);
+    if (!pending) return undefined;
+    if (pending.expiresAt <= Date.now()) {
+      this.repo.deletePendingRegistration(normalized);
+      return undefined;
+    }
+    return pending;
+  }
+
+  deletePendingRegistration(email: string): void {
+    this.repo.deletePendingRegistration(email.trim().toLowerCase());
+  }
+
+  completePendingRegistration(pending: PendingRegistration, role: "user" | "admin"): User {
+    const user = this.createUserWithHash(pending.username, pending.passwordHash, pending.displayName, role, pending.email);
+    this.repo.deletePendingRegistration(pending.email);
+    return user;
+  }
+
+  private emailCodeHash(purpose: EmailCodePurpose, email: string, code: string): string {
+    const key = deriveAppKey(this.secretMaterial, "tfo-email-code-v1");
+    return createHmac("sha256", key).update(`${purpose}:${email.toLowerCase()}:${code.trim()}`).digest("hex");
+  }
+
+  issueEmailCode(purpose: EmailCodePurpose, email: string, ttlMs = EMAIL_CODE_TTL_MS): string {
+    const normalized = normalizeEmail(email);
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const now = Date.now();
+    const record: EmailCodeRecord = {
+      purpose,
+      email: normalized,
+      codeHash: this.emailCodeHash(purpose, normalized, code),
+      expiresAt: now + ttlMs,
+      attempts: 0,
+      createdAt: now,
+      lastSentAt: now
+    };
+    this.repo.saveEmailCode(record);
+    return code;
+  }
+
+  consumeEmailCode(purpose: EmailCodePurpose, email: string, code: string): boolean {
+    const normalized = email.trim().toLowerCase();
+    const record = this.repo.getEmailCode(purpose, normalized);
+    if (!record) return false;
+    if (record.expiresAt <= Date.now() || record.attempts >= MAX_CODE_ATTEMPTS) {
+      this.repo.deleteEmailCode(purpose, normalized);
+      return false;
+    }
+    const submittedHash = this.emailCodeHash(purpose, record.email, code);
+    if (!constantTimeEqual(submittedHash, record.codeHash)) {
+      const attempts = record.attempts + 1;
+      if (attempts >= MAX_CODE_ATTEMPTS) this.repo.deleteEmailCode(purpose, normalized);
+      else this.repo.updateEmailCodeAttempts(purpose, normalized, attempts);
+      return false;
+    }
+    this.repo.deleteEmailCode(purpose, normalized);
+    return true;
+  }
+
+  deleteEmailCode(purpose: EmailCodePurpose, email: string): void {
+    this.repo.deleteEmailCode(purpose, email.trim().toLowerCase());
+  }
+
+  // ---- TOTP + recovery codes ----
+
+  setTotpPending(userId: string, secret: string): void {
+    const user = this.requireUser(userId);
+    const current = user.totp;
+    user.totp = {
+      enabled: Boolean(current?.enabled),
+      ...(current?.secretEnc ? { secretEnc: current.secretEnc } : {}),
+      ...(current?.enabledAt ? { enabledAt: current.enabledAt } : {}),
+      pendingSecretEnc: encryptTotpSecret(secret, this.secretMaterial),
+      pendingCreatedAt: Date.now()
+    };
+    this.persistUser(user);
+  }
+
+  getTotpPending(userId: string): { secret: string; createdAt: number } | undefined {
+    const user = this.requireUser(userId);
+    const totp = user.totp;
+    if (!totp?.pendingSecretEnc || totp.pendingCreatedAt === undefined) return undefined;
+    if (Date.now() - totp.pendingCreatedAt > TOTP_PENDING_TTL_MS) {
+      const next = { ...totp };
+      delete next.pendingSecretEnc;
+      delete next.pendingCreatedAt;
+      if (!next.enabled && !next.secretEnc) delete user.totp;
+      else user.totp = next;
+      this.persistUser(user);
+      return undefined;
+    }
+    try {
+      return { secret: decryptTotpSecret(totp.pendingSecretEnc, this.secretMaterial), createdAt: totp.pendingCreatedAt };
+    } catch {
+      return undefined;
+    }
+  }
+
+  enableTotp(userId: string): string[] {
+    const user = this.requireUser(userId);
+    const pendingEnc = user.totp?.pendingSecretEnc;
+    if (!pendingEnc) throw httpError(400, "E_TOTP_CODE_INVALID", "No pending TOTP setup");
+    const now = Date.now();
+    user.totp = { enabled: true, secretEnc: pendingEnc, enabledAt: now };
+    this.persistUser(user);
+    return this.regenerateRecoveryCodes(userId);
+  }
+
+  disableTotp(userId: string): void {
+    const user = this.requireUser(userId);
+    delete user.totp;
+    this.persistUser(user);
+    this.repo.deleteRecoveryCodes(userId);
+  }
+
+  private recoveryCodeHash(userId: string, code: string): string {
+    const key = deriveAppKey(this.secretMaterial, "tfo-recovery-v1");
+    return createHmac("sha256", key).update(`${userId}:${normalizeRecoveryCode(code)}`).digest("hex");
+  }
+
+  regenerateRecoveryCodes(userId: string): string[] {
+    const user = this.requireUser(userId);
+    if (!user.totp?.enabled) throw httpError(400, "E_TOTP_REQUIRED", "TOTP is not enabled");
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const codes: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      let raw = "";
+      for (let j = 0; j < 10; j++) raw += alphabet[randomInt(0, alphabet.length)] ?? "A";
+      codes.push(`${raw.slice(0, 5)}-${raw.slice(5, 10)}`);
+    }
+    const now = Date.now();
+    const records: RecoveryCodeRecord[] = codes.map((code) => ({ hash: this.recoveryCodeHash(userId, code), createdAt: now }));
+    this.repo.replaceRecoveryCodes(userId, records);
+    return codes;
+  }
+
+  recoveryCodesRemaining(userId: string): number {
+    return this.repo.listRecoveryCodes(userId).filter((record) => !record.usedAt).length;
+  }
+
+  consumeRecoveryCode(userId: string, code: string): boolean {
+    if (!normalizeRecoveryCode(code)) return false;
+    const hash = this.recoveryCodeHash(userId, code);
+    const match = this.repo.listRecoveryCodes(userId).find((record) => !record.usedAt && constantTimeEqual(record.hash, hash));
+    if (!match) return false;
+    return this.repo.markRecoveryCodeUsed(userId, match.hash, Date.now());
+  }
+
+  verifyTotpForUser(userId: string, code: string): boolean {
+    const user = this.findUserById(userId);
+    if (!user?.totp?.enabled || !user.totp.secretEnc) return false;
+    try {
+      const secret = decryptTotpSecret(user.totp.secretEnc, this.secretMaterial);
+      return verifyTotp(secret, code);
+    } catch {
+      return false;
+    }
+  }
+
+  // ---- Login challenges ----
+
+  createLoginChallenge(userId: string): { challengeId: string; expiresAt: number } {
+    const challengeId = randomToken(24);
+    const now = Date.now();
+    const expiresAt = now + LOGIN_CHALLENGE_TTL_MS;
+    this.repo.saveLoginChallenge({
+      challengeHash: sha256Hex(challengeId),
+      userId,
+      expiresAt,
+      attempts: 0,
+      createdAt: now
+    });
+    return { challengeId, expiresAt };
+  }
+
+  getLoginChallenge(challengeId: string): LoginChallengeRecord | undefined {
+    const hash = sha256Hex(challengeId);
+    const record = this.repo.getLoginChallenge(hash);
+    if (!record) return undefined;
+    if (record.expiresAt <= Date.now()) {
+      this.repo.deleteLoginChallenge(hash);
+      return undefined;
+    }
+    return record;
+  }
+
+  recordLoginChallengeFailure(challengeId: string): number {
+    const hash = sha256Hex(challengeId);
+    const record = this.repo.getLoginChallenge(hash);
+    if (!record) return MAX_CHALLENGE_ATTEMPTS;
+    const attempts = record.attempts + 1;
+    if (attempts >= MAX_CHALLENGE_ATTEMPTS) this.repo.deleteLoginChallenge(hash);
+    else this.repo.updateLoginChallengeAttempts(hash, attempts);
+    return attempts;
+  }
+
+  consumeLoginChallenge(challengeId: string): void {
+    this.repo.deleteLoginChallenge(sha256Hex(challengeId));
+  }
+
+  // ---- Passkeys ----
+
+  createPasskeyChallenge(purpose: "register" | "login", userId?: string): string {
+    const challenge = randomToken(32);
+    const now = Date.now();
+    this.repo.savePasskeyChallenge({
+      challengeHash: sha256Hex(challenge),
+      purpose,
+      ...(userId ? { userId } : {}),
+      expiresAt: now + PASSKEY_CHALLENGE_TTL_MS,
+      createdAt: now
+    });
+    return challenge;
+  }
+
+  takePasskeyChallenge(challenge: string): PasskeyChallengeRecord | undefined {
+    const hash = sha256Hex(challenge);
+    const record = this.repo.getPasskeyChallenge(hash);
+    this.repo.deletePasskeyChallenge(hash);
+    if (!record || record.expiresAt <= Date.now()) return undefined;
+    return record;
+  }
+
+  listPasskeys(userId: string): PasskeyCredential[] {
+    return this.repo.listPasskeys(userId);
+  }
+
+  findPasskeyByCredentialIdHash(hash: string): PasskeyCredential | undefined {
+    return this.repo.findPasskeyByCredentialIdHash(hash);
+  }
+
+  addPasskey(input: { userId: string; credentialId: string; credentialIdHash: string; publicKeyCose: string; alg: number; signCount: number; name: string; transports?: string[] }): PasskeyCredential {
+    const passkey: PasskeyCredential = {
+      id: randomUUID(),
+      userId: input.userId,
+      credentialId: input.credentialId,
+      credentialIdHash: input.credentialIdHash,
+      publicKeyCose: input.publicKeyCose,
+      alg: input.alg,
+      signCount: input.signCount,
+      name: input.name.slice(0, 100) || "Passkey",
+      ...(input.transports ? { transports: input.transports } : {}),
+      createdAt: Date.now()
+    };
+    this.repo.insertPasskey(passkey);
+    return passkey;
+  }
+
+  updatePasskeyCounter(passkey: PasskeyCredential, signCount: number, lastUsedAt: number): void {
+    passkey.signCount = signCount;
+    passkey.lastUsedAt = lastUsedAt;
+    this.repo.updatePasskey(passkey);
+  }
+
+  deletePasskey(userId: string, id: string): boolean {
+    return this.repo.deletePasskey(userId, id);
+  }
+
+  // ---- Embed/WS tickets (ephemeral in-memory) ----
 
   issueEmbedTicket(input: { userId: string; docId: string; permission: Permission; connectorId: string; ttlMs?: number }): { ticket: string; expiresAt: number } {
     const ticket = randomToken(32);
@@ -396,6 +846,8 @@ export class AuthStore {
     const h = sha256Hex(ticket);
     const rec = this.embedTickets.find((t) => t.hash === h);
     if (!rec || rec.consumedAt || rec.expiresAt <= Date.now()) return undefined;
+    const user = this.findUserById(rec.userId);
+    if (!user || user.disabled) return undefined;
     rec.consumedAt = Date.now();
     const token = randomToken(32);
     const expiresAt = Date.now() + this.opts.bearerTtlMs;
@@ -409,7 +861,7 @@ export class AuthStore {
     const b = this.embedBearers.find((x) => x.hash === h);
     if (!b || b.revokedAt || b.expiresAt <= Date.now()) return undefined;
     const user = this.findUserById(b.userId);
-    if (!user) return undefined;
+    if (!user || user.disabled) return undefined;
     return { user, docId: b.docId, permission: b.permission, connectorId: b.connectorId, expiresAt: b.expiresAt, hash: h };
   }
 
@@ -440,7 +892,7 @@ export class AuthStore {
     if (rec.origin !== origin) return undefined;
     if (docId && rec.docId !== docId) return undefined;
     const user = this.findUserById(rec.userId);
-    if (!user) return undefined;
+    if (!user || user.disabled) return undefined;
     rec.consumedAt = Date.now();
     return { userId: rec.userId, docId: rec.docId, permission: rec.permission };
   }

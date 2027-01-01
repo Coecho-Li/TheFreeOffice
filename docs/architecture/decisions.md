@@ -49,7 +49,7 @@ answer before the corresponding implementation is committed to.
   document sticky routing as a limited alternative. Ticket consumption must be
   an atomic compare-and-set/delete with TTL.
 - **Consequences:** No in-memory ticket/lock/WS state may be required for
-  correctness across instances; `auth.json`/per-document JSON files become
+  correctness across instances; local SQLite and per-document files become
   development adapters only; all writes use atomic replace/CAS.
 
 ### ADR-A103: Per-user undo on a shared Kit

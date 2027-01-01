@@ -5,9 +5,9 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHmac, randomBytes, randomUUID, timingSafeEqual, createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import {
   can,
   exportDocument,
@@ -21,15 +21,29 @@ import {
   type ExportFormat,
   type Permission
 } from "@tfo/core";
-import { AuthStore, type AuthContext, type Session } from "./auth.ts";
+import { AuthStore, normalizeEmail, type AuthContext, type Session, type User as AccountUser } from "./auth.ts";
 import { AuditLog } from "./audit.ts";
 import { loadConfig, type ServerConfig } from "./config.ts";
+import { AuthDatabase, SqliteAuthRepository } from "./db.ts";
 import { LockManager } from "./locks.ts";
+import { MailService } from "./mail.ts";
+import type { PasskeyCredential } from "./models.ts";
+import { SettingsStore, applySettingsPatch } from "./settings.ts";
 import { DocumentStore } from "./store.ts";
+import { buildOtpauthUrl, generateTotpSecret, verifyTotp } from "./totp.ts";
+import {
+  b64urlDecode,
+  b64urlEncode,
+  parseAttestationObject,
+  parseAuthenticatorData,
+  parseClientDataJSON,
+  parseCosePublicKey,
+  sha256,
+  verifyAssertionSignature
+} from "./webauthn.ts";
 import {
   clearCookie,
   constantTimeEqual,
-  escapeXml,
   LoginBackoff,
   normalizeIp,
   originOf,
@@ -40,7 +54,6 @@ import {
   readJson,
   sanitizeFilename,
   sendJson,
-  sendText,
   setCookie,
   sha256Hex
 } from "./utils.ts";
@@ -54,6 +67,9 @@ export interface TfoApp {
   files: FileStore;
   locks: LockManager;
   audit: AuditLog;
+  db: AuthDatabase;
+  settings: SettingsStore;
+  mail: MailService;
   manager: ViewSessionManager;
   viewHub: ViewHub;
   server: Server;
@@ -74,8 +90,44 @@ const MIME: Record<string, string> = {
   ".map": "application/json"
 };
 
-function publicUser(u: { id: string; username: string; displayName: string; role: string; createdAt: number }) {
-  return { id: u.id, username: u.username, displayName: u.displayName, role: u.role, createdAt: u.createdAt };
+function avatarUrlOf(u: AccountUser): string | null {
+  return u.avatar ? `/api/users/${encodeURIComponent(u.id)}/avatar?v=${u.avatar.updatedAt}` : null;
+}
+
+/**
+ * Public projection of an account. Email/verification/quota metadata is only
+ * included for the account owner and admins (includePrivate=true).
+ */
+function publicUser(u: AccountUser, opts: { includePrivate?: boolean } = {}) {
+  const base: Record<string, unknown> = {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    createdAt: u.createdAt,
+    avatarUrl: avatarUrlOf(u)
+  };
+  if (opts.includePrivate) {
+    base.email = u.email ?? null;
+    base.emailVerified = Boolean(u.emailVerified);
+    base.disabled = Boolean(u.disabled);
+    base.quotaBytes = u.quotaBytes ?? null;
+    base.totpEnabled = Boolean(u.totp?.enabled);
+  }
+  return base;
+}
+
+function safePasskey(p: PasskeyCredential) {
+  return {
+    id: p.id,
+    credentialId: p.credentialId,
+    name: p.name,
+    alg: p.alg,
+    signCount: p.signCount,
+    createdAt: p.createdAt,
+    ...(p.lastUsedAt !== undefined ? { lastUsedAt: p.lastUsedAt } : {}),
+    ...(p.transports ? { transports: p.transports } : {})
+  };
 }
 
 function statusForError(err: unknown): number {
@@ -91,9 +143,11 @@ function statusForError(err: unknown): number {
     E_INVALID_USERNAME: 400,
     E_WEAK_PASSWORD: 400,
     E_USER_EXISTS: 409,
+    E_EMAIL_EXISTS: 409,
     E_CONFLICT: 409,
     E_LOCKED: 423,
     E_QUOTA: 507,
+    E_QUOTA_EXCEEDED: 413,
     E_PAYLOAD_TOO_LARGE: 413,
     E_RATE_LIMITED: 429,
     E_ORIGIN: 403,
@@ -104,7 +158,22 @@ function statusForError(err: unknown): number {
     E_IMPORT_UNSUPPORTED: 415,
     E_IMPORT_TOO_LARGE: 413,
     E_UNSUPPORTED_COMPRESSION: 415,
-    E_FORMAT_MISMATCH: 400
+    E_FORMAT_MISMATCH: 400,
+    E_REGISTRATION_DISABLED: 403,
+    E_REGISTRATION_EXPIRED: 400,
+    E_METHOD_DISABLED: 403,
+    E_USER_DISABLED: 403,
+    E_EMAIL_NOT_CONFIGURED: 400,
+    E_EMAIL_SEND_FAILED: 502,
+    E_EMAIL_INVALID: 400,
+    E_EMAIL_CODE_INVALID: 400,
+    E_TOTP_REQUIRED: 401,
+    E_TOTP_CODE_INVALID: 400,
+    E_RECOVERY_CODE_INVALID: 400,
+    E_PASSKEY_FAILED: 400,
+    E_PASSKEY_EXISTS: 409,
+    E_AVATAR_INVALID: 400,
+    E_LAST_ADMIN: 409
   };
   return map[e.code ?? ""] ?? 500;
 }
@@ -120,25 +189,50 @@ function tfo(status: number, code: string, message: string): TfoError & { status
 
 export function createApp(config: ServerConfig = loadConfig()): TfoApp {
   mkdirSync(config.dataDir, { recursive: true });
-  const auth = new AuthStore(config.dataDir, {
-    sessionTtlMs: config.sessionTtlMs,
-    bearerTtlMs: config.embedBearerTtlMs,
-    ticketTtlMs: config.ticketTtlMs,
-    wsTtlMs: config.wsTicketTtlMs
-  });
+  const database = new AuthDatabase(config.databasePath);
+  const repo = new SqliteAuthRepository(database);
+  const auth = new AuthStore(
+    config.dataDir,
+    {
+      sessionTtlMs: config.sessionTtlMs,
+      bearerTtlMs: config.embedBearerTtlMs,
+      ticketTtlMs: config.ticketTtlMs,
+      wsTtlMs: config.wsTicketTtlMs,
+      secretMaterial: config.secretKey ?? config.connectorSecret
+    },
+    repo
+  );
+  const settingsStore = new SettingsStore(repo, { quotaBytes: config.quotaBytes, oidcConfigured: Boolean(config.oidc) });
+  const mail = new MailService(config.mail);
   const store = new DocumentStore(config.dataDir);
   const files = new FileStore(config.dataDir, config.quotaBytes);
   const locks = new LockManager();
   const audit = new AuditLog(config.dataDir);
   const manager = new ViewSessionManager(store, auth, audit);
+  const avatarsDir = join(config.dataDir, "avatars");
+  mkdirSync(avatarsDir, { recursive: true });
   const loginBackoff = new LoginBackoff();
   const limiters = {
     login: new RateLimiter(20, 60_000),
     ticket: new RateLimiter(120, 60_000),
     upload: new RateLimiter(60, 60_000),
     export: new RateLimiter(60, 60_000),
-    register: new RateLimiter(10, 60_000)
+    register: new RateLimiter(10, 60_000),
+    emailCode: new RateLimiter(10, 60_000),
+    totp: new RateLimiter(20, 60_000),
+    passkey: new RateLimiter(30, 60_000),
+    avatar: new RateLimiter(20, 60_000)
   };
+
+  function effectiveQuota(userId: string): number {
+    const user = auth.findUserById(userId);
+    if (user && typeof user.quotaBytes === "number") return Math.max(0, user.quotaBytes);
+    return Math.max(0, settingsStore.get().defaultQuotaBytes);
+  }
+
+  // Total storage (standard-format document revisions + WebDAV files) is capped by one per-user quota.
+  store.setQuotaResolver((ownerId) => Math.max(0, effectiveQuota(ownerId) - files.usedBytes(ownerId)));
+  files.setQuotaResolver((userId) => Math.max(0, effectiveQuota(userId) - store.usageForUser(userId)));
 
   function isOriginAllowed(origin: string, req?: IncomingMessage): boolean {
     if (!origin) return false;
@@ -155,6 +249,120 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     }
     for (const c of auth.listConnectorOrigins()) allowed.add(c);
     return allowed.has(o);
+  }
+
+  function relyingPartyId(): string {
+    try {
+      return new URL(config.publicUrl).hostname || "localhost";
+    } catch {
+      return "localhost";
+    }
+  }
+
+  /** WebAuthn origins must match this deployment itself, never registered connector origins. */
+  function isRelyingOrigin(origin: string, req?: IncomingMessage): boolean {
+    const o = originOf(origin);
+    if (!o) return false;
+    const pub = originOf(config.publicUrl);
+    if (pub && o === pub) return true;
+    if (req?.headers.host) {
+      const p = originOf(`http://${String(req.headers.host)}`);
+      const s = originOf(`https://${String(req.headers.host)}`);
+      if ((p && o === p) || (s && o === s)) return true;
+    }
+    return false;
+  }
+
+  function publicAuthConfig() {
+    const settings = settingsStore.get();
+    return {
+      registration: settings.registration,
+      methods: settings.methods,
+      emailConfigured: mail.configured,
+      passkey: { rpId: relyingPartyId(), rpName: "TheFreeOffice" }
+    };
+  }
+
+  function authResponseUser(user: AccountUser) {
+    return publicUser(user, { includePrivate: true });
+  }
+
+  function avatarPath(fileName: string): string {
+    const safe = fileName.replace(/[^a-zA-Z0-9._-]/g, "");
+    if (!safe) throw tfo(400, "E_AVATAR_INVALID", "Invalid avatar reference");
+    const full = resolve(join(avatarsDir, safe));
+    if (!full.startsWith(resolve(avatarsDir) + sep)) throw tfo(400, "E_AVATAR_INVALID", "Invalid avatar path");
+    return full;
+  }
+
+  function detectAvatarMime(data: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
+    if (data.length >= 8 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47 && data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a) {
+      return "image/png";
+    }
+    if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+    if (data.length >= 12 && data.subarray(0, 4).toString("latin1") === "RIFF" && data.subarray(8, 12).toString("latin1") === "WEBP") {
+      return "image/webp";
+    }
+    return null;
+  }
+
+  function storeAvatar(user: AccountUser, data: Buffer): AccountUser {
+    if (data.length === 0) throw tfo(400, "E_AVATAR_INVALID", "Avatar image is empty");
+    if (data.length > 2 * 1024 * 1024) throw tfo(413, "E_PAYLOAD_TOO_LARGE", "Avatar image exceeds 2 MiB");
+    const mime = detectAvatarMime(data);
+    if (!mime) throw tfo(400, "E_AVATAR_INVALID", "Avatar must be PNG, JPEG or WebP");
+    const ext = mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : "webp";
+    const old = user.avatar;
+    const file = `${user.id}.${ext}`;
+    const target = avatarPath(file);
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, data);
+    renameSync(tmp, target);
+    if (old && old.file !== file) {
+      try {
+        unlinkSync(avatarPath(old.file));
+      } catch {
+        /* previous file already gone */
+      }
+    }
+    return auth.setAvatar(user.id, { mime, file, updatedAt: Date.now() });
+  }
+
+  function removeAvatar(user: AccountUser): AccountUser {
+    const old = user.avatar;
+    const updated = auth.clearAvatar(user.id);
+    if (old) {
+      try {
+        unlinkSync(avatarPath(old.file));
+      } catch {
+        /* ignore missing file */
+      }
+    }
+    return updated;
+  }
+
+  async function issueAndSendEmailCode(purpose: "register" | "login" | "verify-email", email: string): Promise<{ expiresAt: number }> {
+    if (!mail.configured) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+    const code = auth.issueEmailCode(purpose, email);
+    const subject =
+      purpose === "register"
+        ? "Verify your TheFreeOffice account"
+        : purpose === "login"
+          ? "Your TheFreeOffice sign-in code"
+          : "Verify your email address";
+    const text = `Your TheFreeOffice verification code is ${code}.\nIt expires in 10 minutes. If you did not request this, you can ignore this email.`;
+    try {
+      await mail.send(email, subject, text);
+    } catch (err) {
+      auth.deleteEmailCode(purpose, email);
+      if ((err as { code?: string }).code === "E_EMAIL_NOT_CONFIGURED") throw err;
+      throw tfo(502, "E_EMAIL_SEND_FAILED", "Failed to send verification email");
+    }
+    return { expiresAt: Date.now() + 10 * 60 * 1000 };
+  }
+
+  function safePasskeyRecord(p: PasskeyCredential) {
+    return safePasskey(p);
   }
 
   const viewHub = new ViewHub(manager, auth, store, { isOriginAllowed });
@@ -188,6 +396,10 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     if (!session) return null;
     const user = auth.findUserById(session.userId);
     if (!user) return null;
+    if (user.disabled) {
+      auth.revokeSession(user.id, session.id);
+      throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
+    }
     const mutating = !["GET", "HEAD", "OPTIONS"].includes((req.method ?? "GET").toUpperCase());
     if (requireCsrf && mutating) {
       const csrf = String(req.headers["x-csrf-token"] ?? "");
@@ -216,11 +428,15 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     return ctx;
   }
 
+  function requireCookie(req: IncomingMessage, opts: { csrf?: boolean } = {}): { ctx: AuthContext; session: Session } {
+    const ctx = requireTop(req, opts);
+    if (ctx.kind !== "cookie" || !ctx.session) throw tfo(403, "E_COOKIE_REQUIRED", "This endpoint requires a signed-in browser session");
+    return { ctx, session: ctx.session };
+  }
+
   function requireEmbedBearer(req: IncomingMessage) {
     const ah = String(req.headers.authorization ?? "");
-    if (!ah.startsWith("Bearer ") || parseCookies(req)["tfo_session"]) {
-      // Embedded endpoints only accept Bearer; a top-level cookie is never mixed in.
-    }
+    // Embedded endpoints only accept Bearer; any top-level cookie is ignored.
     if (!ah.startsWith("Bearer ")) throw tfo(401, "E_BEARER_REQUIRED", "Embedded endpoint requires in-memory bearer token");
     const token = ah.slice(7).trim();
     const b = auth.verifyEmbedBearer(token);
@@ -252,14 +468,15 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
         return { userId: pat.user.id, username: pat.user.username, isAdmin: pat.user.role === "admin" };
       }
       const user = await auth.verifyLogin(username, password);
-      if (!user) return null;
+      if (!user || user.disabled) return null;
       return { userId: user.id, username: user.username, isAdmin: user.role === "admin" };
     }
     return null;
   }
 
   function applySessionCookie(res: ServerResponse, session: Session): void {
-    setCookie(res, "tfo_session", session.id, {
+    if (!session.cookieToken) throw tfo(500, "E_INTERNAL", "Session cookie token unavailable");
+    setCookie(res, "tfo_session", session.cookieToken, {
       maxAge: session.expiresAt - Date.now(),
       httpOnly: true,
       sameSite: "Lax",
@@ -268,25 +485,176 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     });
   }
 
+  async function requestLoginEmailCode(emailInput: string, ip: string): Promise<{ expiresAt: number }> {
+    if (!settingsStore.get().methods.emailCode) throw tfo(403, "E_METHOD_DISABLED", "Email code sign-in is disabled");
+    const email = normalizeEmail(emailInput);
+    if (!mail.configured) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+    const user = auth.findUserByEmail(email);
+    if (!user || user.disabled) {
+      // Uniform response avoids account enumeration; no message is sent for unknown/disabled accounts.
+      return { expiresAt: Date.now() + 10 * 60 * 1000 };
+    }
+    const result = await issueAndSendEmailCode("login", email);
+    audit.append({ action: "auth.login.email_code.request", actor: user.id, outcome: "info", ip });
+    return result;
+  }
+
+  async function completeEmailCodeLogin(
+    emailInput: string,
+    code: string,
+    ip: string,
+    ua: string
+  ): Promise<{ totpRequired: true; challengeId: string; expiresAt: number } | { totpRequired: false; user: AccountUser; session: Session }> {
+    if (!settingsStore.get().methods.emailCode) throw tfo(403, "E_METHOD_DISABLED", "Email code sign-in is disabled");
+    const email = normalizeEmail(emailInput);
+    if (!auth.consumeEmailCode("login", email, code)) {
+      audit.append({ action: "auth.login.email_code", actor: email, outcome: "deny", reason: "invalid_code", ip });
+      throw tfo(400, "E_EMAIL_CODE_INVALID", "Invalid or expired email code");
+    }
+    const user = auth.findUserByEmail(email);
+    if (!user) {
+      audit.append({ action: "auth.login.email_code", actor: email, outcome: "deny", reason: "no_account", ip });
+      throw tfo(400, "E_EMAIL_CODE_INVALID", "Invalid or expired email code");
+    }
+    if (user.disabled) {
+      audit.append({ action: "auth.login.email_code", actor: user.id, outcome: "deny", reason: "disabled", ip });
+      throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
+    }
+    if (user.totp?.enabled) {
+      const challenge = auth.createLoginChallenge(user.id);
+      audit.append({ action: "auth.login.email_code", actor: user.id, outcome: "info", reason: "totp_required", ip });
+      return { totpRequired: true, challengeId: challenge.challengeId, expiresAt: challenge.expiresAt };
+    }
+    const session = auth.createSession(user.id, ip, ua);
+    audit.append({ action: "auth.login.email_code", actor: user.id, outcome: "allow", ip });
+    return { totpRequired: false, user, session };
+  }
+
   async function handleAuth(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
     if (!path.startsWith("/api/auth/")) return false;
     const ip = normalizeIp(req, config.trustedProxies);
     const ua = String(req.headers["user-agent"] ?? "").slice(0, 200);
-    if (path === "/api/auth/register" && req.method === "POST") {
-      if (!limiters.register.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many registrations, try later");
-      const body = await readJson<{ username?: string; password?: string; displayName?: string }>(req);
-      const role = auth.countUsers() === 0 ? "admin" : "user";
-      const user = await auth.createUser(String(body.username ?? ""), String(body.password ?? ""), body.displayName ? String(body.displayName) : undefined, role);
+    const method = req.method ?? "GET";
+
+    const signIn = (user: AccountUser, action: string): Session => {
       const session = auth.createSession(user.id, ip, ua);
       applySessionCookie(res, session);
-      audit.append({ action: "auth.register", actor: user.id, outcome: "allow", ip });
-      sendJson(res, 201, { user: publicUser(user), csrfToken: session.csrf });
+      audit.append({ action, actor: user.id, outcome: "allow", ip });
+      return session;
+    };
+
+    if (path === "/api/auth/config" && method === "GET") {
+      sendJson(res, 200, publicAuthConfig());
       return true;
     }
-    if (path === "/api/auth/login" && req.method === "POST") {
+
+    if (path === "/api/auth/register" && method === "POST") {
+      if (!limiters.register.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many registrations, try later");
+      const settings = settingsStore.get();
+      if (!settings.registration.enabled) throw tfo(403, "E_REGISTRATION_DISABLED", "Registration is disabled");
+      const body = await readJson<{ username?: string; password?: string; displayName?: string; email?: string }>(req);
+      const username = String(body.username ?? "");
+      const password = String(body.password ?? "");
+      const displayName = body.displayName ? String(body.displayName) : undefined;
+      const emailRaw = body.email !== undefined ? String(body.email).trim() : "";
+      if (settings.registration.requireEmailVerification) {
+        if (!mail.configured) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+        if (!emailRaw) throw tfo(400, "E_EMAIL_INVALID", "Email address is required");
+        const pending = await auth.createPendingRegistration({ username, password, displayName, email: emailRaw });
+        try {
+          const { expiresAt } = await issueAndSendEmailCode("register", pending.email);
+          audit.append({ action: "auth.register.pending", actor: pending.email, outcome: "info", ip });
+          sendJson(res, 202, { pending: true, verificationRequired: true, email: pending.email, expiresAt });
+        } catch (err) {
+          auth.deletePendingRegistration(pending.email);
+          throw err;
+        }
+        return true;
+      }
+      const role = auth.countUsers() === 0 ? "admin" : "user";
+      const user = await auth.createUser(username, password, displayName, role, emailRaw || undefined);
+      const session = signIn(user, "auth.register");
+      sendJson(res, 201, { user: authResponseUser(user), csrfToken: session.csrf });
+      return true;
+    }
+
+    if ((path === "/api/auth/register/verify" || path === "/api/auth/register/verify-email") && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many verification attempts");
+      const body = await readJson<{ email?: string; code?: string }>(req);
+      const email = normalizeEmail(String(body.email ?? ""));
+      const pending = auth.getPendingRegistration(email);
+      if (!pending) throw tfo(400, "E_REGISTRATION_EXPIRED", "Registration expired or not found");
+      if (!auth.consumeEmailCode("register", email, String(body.code ?? ""))) {
+        audit.append({ action: "auth.register.verify", actor: email, outcome: "deny", reason: "invalid_code", ip });
+        throw tfo(400, "E_EMAIL_CODE_INVALID", "Invalid or expired email verification code");
+      }
+      const role = auth.countUsers() === 0 ? "admin" : "user";
+      const user = auth.completePendingRegistration(pending, role);
+      const verified = auth.markEmailVerified(user.id);
+      const session = signIn(verified, "auth.register.verify");
+      sendJson(res, 201, { user: authResponseUser(verified), csrfToken: session.csrf });
+      return true;
+    }
+
+    if ((path === "/api/auth/register/resend" || path === "/api/auth/register/resend-email") && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many verification attempts");
+      if (!settingsStore.get().registration.enabled) throw tfo(403, "E_REGISTRATION_DISABLED", "Registration is disabled");
+      if (!mail.configured) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+      const body = await readJson<{ email?: string }>(req);
+      const email = normalizeEmail(String(body.email ?? ""));
+      const pending = auth.getPendingRegistration(email);
+      if (!pending) throw tfo(400, "E_REGISTRATION_EXPIRED", "Registration expired or not found");
+      const { expiresAt } = await issueAndSendEmailCode("register", email);
+      audit.append({ action: "auth.register.resend", actor: email, outcome: "info", ip });
+      sendJson(res, 200, { ok: true, sent: true, email, expiresAt });
+      return true;
+    }
+
+    if ((path === "/api/auth/email-code/request" || path === "/api/auth/login/email-code/request") && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many email code requests");
+      const body = await readJson<{ email?: string }>(req);
+      const result = await requestLoginEmailCode(String(body.email ?? ""), ip);
+      sendJson(res, 200, { ok: true, sent: true, expiresAt: result.expiresAt });
+      return true;
+    }
+
+    if (
+      (path === "/api/auth/email-code/login" || path === "/api/auth/login/email-code" || path === "/api/auth/login/email-code/verify") &&
+      method === "POST"
+    ) {
       if (!limiters.login.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many login attempts");
-      const body = await readJson<{ username?: string; password?: string }>(req);
+      const body = await readJson<{ email?: string; code?: string; emailCode?: string }>(req);
+      const codeValue = body.code ?? body.emailCode;
+      if (path === "/api/auth/login/email-code" && codeValue === undefined) {
+        const result = await requestLoginEmailCode(String(body.email ?? ""), ip);
+        sendJson(res, 200, { ok: true, sent: true, expiresAt: result.expiresAt });
+        return true;
+      }
+      const result = await completeEmailCodeLogin(String(body.email ?? ""), String(codeValue ?? ""), ip, ua);
+      if (result.totpRequired) {
+        sendJson(res, 200, { totpRequired: true, requiresTotp: true, challengeId: result.challengeId, expiresAt: result.expiresAt });
+      } else {
+        applySessionCookie(res, result.session);
+        sendJson(res, 200, { user: authResponseUser(result.user), csrfToken: result.session.csrf });
+      }
+      return true;
+    }
+
+    if (path === "/api/auth/login" && method === "POST") {
+      if (!limiters.login.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many login attempts");
+      const body = await readJson<{ username?: string; password?: string; email?: string; code?: string; emailCode?: string }>(req);
+      if (!body.username && !body.password && body.email && (body.code !== undefined || body.emailCode !== undefined)) {
+        const result = await completeEmailCodeLogin(String(body.email), String(body.code ?? body.emailCode ?? ""), ip, ua);
+        if (result.totpRequired) {
+          sendJson(res, 200, { totpRequired: true, requiresTotp: true, challengeId: result.challengeId, expiresAt: result.expiresAt });
+        } else {
+          applySessionCookie(res, result.session);
+          sendJson(res, 200, { user: authResponseUser(result.user), csrfToken: result.session.csrf });
+        }
+        return true;
+      }
+      if (!settingsStore.get().methods.password) throw tfo(403, "E_METHOD_DISABLED", "Password sign-in is disabled");
       const username = String(body.username ?? "").trim();
       const password = String(body.password ?? "");
       const key = `${ip}:${username.toLowerCase()}`;
@@ -298,14 +666,153 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
         audit.append({ action: "auth.login", actor: username, outcome: "deny", reason: "invalid_credentials", ip });
         throw tfo(401, "E_INVALID_CREDENTIALS", "Invalid username or password");
       }
+      if (user.disabled) {
+        loginBackoff.fail(key);
+        audit.append({ action: "auth.login", actor: user.id, outcome: "deny", reason: "disabled", ip });
+        throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
+      }
       loginBackoff.ok(key);
-      const session = auth.createSession(user.id, ip, ua);
-      applySessionCookie(res, session);
-      audit.append({ action: "auth.login", actor: user.id, outcome: "allow", ip });
-      sendJson(res, 200, { user: publicUser(user), csrfToken: session.csrf });
+      if (user.totp?.enabled) {
+        const challenge = auth.createLoginChallenge(user.id);
+        audit.append({ action: "auth.login", actor: user.id, outcome: "info", reason: "totp_required", ip });
+        sendJson(res, 200, { totpRequired: true, requiresTotp: true, challengeId: challenge.challengeId, expiresAt: challenge.expiresAt });
+        return true;
+      }
+      const session = signIn(user, "auth.login");
+      sendJson(res, 200, { user: authResponseUser(user), csrfToken: session.csrf });
       return true;
     }
-    if (path === "/api/auth/logout" && req.method === "POST") {
+
+    if ((path === "/api/auth/login/totp" || path === "/api/auth/totp/verify") && method === "POST") {
+      if (!settingsStore.get().methods.totp) throw tfo(403, "E_METHOD_DISABLED", "TOTP sign-in is disabled");
+      if (!limiters.login.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many login attempts");
+      const body = await readJson<{ challengeId?: string; code?: string; recoveryCode?: string }>(req);
+      const challengeId = String(body.challengeId ?? "");
+      if (!challengeId) throw tfo(401, "E_TOTP_REQUIRED", "TOTP login challenge required");
+      const challenge = auth.getLoginChallenge(challengeId);
+      if (!challenge) throw tfo(401, "E_TOTP_REQUIRED", "TOTP login challenge missing or expired");
+      const user = auth.findUserById(challenge.userId);
+      if (!user) {
+        auth.consumeLoginChallenge(challengeId);
+        throw tfo(401, "E_TOTP_REQUIRED", "TOTP login challenge invalid");
+      }
+      if (user.disabled) {
+        auth.consumeLoginChallenge(challengeId);
+        throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
+      }
+      const recoveryCode = body.recoveryCode !== undefined ? String(body.recoveryCode) : "";
+      const code = body.code !== undefined ? String(body.code) : "";
+      let ok = false;
+      let failureCode = "E_TOTP_CODE_INVALID";
+      if (recoveryCode) {
+        failureCode = "E_RECOVERY_CODE_INVALID";
+        ok = auth.consumeRecoveryCode(user.id, recoveryCode);
+      } else {
+        ok = auth.verifyTotpForUser(user.id, code);
+      }
+      if (!ok) {
+        auth.recordLoginChallengeFailure(challengeId);
+        audit.append({ action: "auth.login.totp", actor: user.id, outcome: "deny", reason: failureCode, ip });
+        throw tfo(400, failureCode, failureCode === "E_RECOVERY_CODE_INVALID" ? "Invalid recovery code" : "Invalid TOTP code");
+      }
+      auth.consumeLoginChallenge(challengeId);
+      const session = signIn(user, "auth.login.totp");
+      sendJson(res, 200, { user: authResponseUser(user), csrfToken: session.csrf });
+      return true;
+    }
+
+    if ((path === "/api/auth/passkey/options" || path === "/api/auth/passkey/login/options") && method === "POST") {
+      if (!settingsStore.get().methods.passkey) throw tfo(403, "E_METHOD_DISABLED", "Passkey sign-in is disabled");
+      if (!limiters.passkey.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many passkey requests");
+      const body = await readJson<{ username?: string; email?: string }>(req);
+      let user: AccountUser | undefined;
+      if (body.username) user = auth.findUserByName(String(body.username));
+      else if (body.email) user = auth.findUserByEmail(String(body.email));
+      const allowCredentials = user
+        ? auth.listPasskeys(user.id).map((p) => ({
+            type: "public-key",
+            id: p.credentialId,
+            ...(p.transports ? { transports: p.transports } : {})
+          }))
+        : [];
+      const challenge = auth.createPasskeyChallenge("login", user && allowCredentials.length > 0 ? user.id : undefined);
+      sendJson(res, 200, {
+        challenge,
+        rpId: relyingPartyId(),
+        timeout: 300000,
+        userVerification: "preferred",
+        allowCredentials
+      });
+      return true;
+    }
+
+    if ((path === "/api/auth/passkey/login" || path === "/api/auth/passkey/login/verify") && method === "POST") {
+      if (!settingsStore.get().methods.passkey) throw tfo(403, "E_METHOD_DISABLED", "Passkey sign-in is disabled");
+      if (!limiters.passkey.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many passkey requests");
+      const body = await readJson<Record<string, unknown>>(req);
+      const challenge = String(body.challenge ?? "");
+      if (!challenge) throw tfo(400, "E_PASSKEY_FAILED", "Passkey verification failed");
+      const record = auth.takePasskeyChallenge(challenge);
+      if (!record || record.purpose !== "login") throw tfo(400, "E_PASSKEY_FAILED", "Passkey verification failed");
+      const cred = (body.credential && typeof body.credential === "object" ? body.credential : undefined) as Record<string, unknown> | undefined;
+      const responseRaw = cred?.response ?? body.response;
+      const response = (responseRaw && typeof responseRaw === "object" ? responseRaw : body) as Record<string, unknown>;
+      const credentialId = String(body.credentialId ?? cred?.id ?? cred?.rawId ?? body.id ?? "");
+      const clientDataRaw = response.clientDataJSON ?? body.clientDataJSON;
+      const authDataRaw = response.authenticatorData ?? body.authenticatorData;
+      const signatureRaw = response.signature ?? body.signature;
+      const userHandleRaw = response.userHandle ?? body.userHandle;
+      try {
+        if (!credentialId || typeof clientDataRaw !== "string" || typeof authDataRaw !== "string" || typeof signatureRaw !== "string") {
+          throw new Error("missing assertion fields");
+        }
+        const credentialIdHash = sha256Hex(b64urlDecode(credentialId));
+        const passkey = auth.findPasskeyByCredentialIdHash(credentialIdHash);
+        if (!passkey) throw new Error("unknown passkey");
+        if (record.userId && passkey.userId !== record.userId) throw new Error("user mismatch");
+        const user = auth.findUserById(passkey.userId);
+        if (!user) throw new Error("user missing");
+        if (user.disabled) throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
+        const clientData = parseClientDataJSON(clientDataRaw);
+        if (
+          clientData.type !== "webauthn.get" ||
+          clientData.challenge !== challenge ||
+          clientData.crossOrigin === true ||
+          !isRelyingOrigin(clientData.origin, req)
+        ) {
+          throw new Error("invalid clientDataJSON");
+        }
+        const authDataBytes = b64urlDecode(authDataRaw);
+        const authData = parseAuthenticatorData(authDataBytes);
+        if (!authData.rpIdHash.equals(sha256(relyingPartyId())) || !authData.flags.up) throw new Error("invalid authenticator data");
+        const cose = parseCosePublicKey(b64urlDecode(passkey.publicKeyCose));
+        if (cose.alg !== passkey.alg) throw new Error("algorithm mismatch");
+        const signed = Buffer.concat([authDataBytes, sha256(clientData.raw)]);
+        if (!verifyAssertionSignature(passkey.alg, cose.key, signed, b64urlDecode(signatureRaw))) {
+          throw new Error("invalid signature");
+        }
+        if (passkey.signCount > 0 && authData.signCount <= passkey.signCount) throw new Error("sign counter rollback");
+        if (typeof userHandleRaw === "string" && userHandleRaw.length > 0) {
+          let handle = "";
+          try {
+            handle = b64urlDecode(userHandleRaw).toString("utf8");
+          } catch {
+            throw new Error("invalid userHandle");
+          }
+          if (handle && handle !== passkey.userId) throw new Error("userHandle mismatch");
+        }
+        auth.updatePasskeyCounter(passkey, authData.signCount, Date.now());
+        const session = signIn(user, "auth.passkey.login");
+        sendJson(res, 200, { user: authResponseUser(user), csrfToken: session.csrf });
+        return true;
+      } catch (err) {
+        if ((err as { code?: string }).code === "E_USER_DISABLED") throw err;
+        audit.append({ action: "auth.passkey.login", actor: "unknown", outcome: "deny", reason: "passkey_failed", ip });
+        throw tfo(400, "E_PASSKEY_FAILED", "Passkey verification failed");
+      }
+    }
+
+    if (path === "/api/auth/logout" && method === "POST") {
       const ctx = requireTop(req, { csrf: true });
       if (ctx.session) auth.revokeSession(ctx.user.id, ctx.session.id);
       manager.closeUserConnections(ctx.user.id);
@@ -314,16 +821,16 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       sendJson(res, 200, { ok: true });
       return true;
     }
-    if (path === "/api/auth/me" && req.method === "GET") {
+    if (path === "/api/auth/me" && method === "GET") {
       const ctx = requireTop(req, { csrf: false });
       sendJson(res, 200, {
-        user: publicUser(ctx.user),
+        user: authResponseUser(ctx.user),
         csrfToken: ctx.session?.csrf ?? null,
         auth_kind: ctx.kind
       });
       return true;
     }
-    if (path === "/api/auth/sessions" && req.method === "GET") {
+    if (path === "/api/auth/sessions" && method === "GET") {
       const ctx = requireTop(req, { csrf: false });
       const sessions = auth.listSessions(ctx.user.id).map((s) => ({
         id: s.id === ctx.session?.id ? "current" : s.id,
@@ -337,7 +844,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       return true;
     }
     const sessMatch = /^\/api\/auth\/sessions\/([^/]+)$/.exec(path);
-    if (sessMatch && req.method === "DELETE") {
+    if (sessMatch && method === "DELETE") {
       const ctx = requireTop(req, { csrf: true });
       const targetId = decodeURIComponent(sessMatch[1]!);
       const sid = targetId === "current" ? ctx.session?.id ?? "" : targetId;
@@ -347,7 +854,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       sendJson(res, 200, { ok });
       return true;
     }
-    if (path === "/api/auth/password" && req.method === "POST") {
+    if (path === "/api/auth/password" && method === "POST") {
       const ctx = requireTop(req, { csrf: true });
       const body = await readJson<{ currentPassword?: string; newPassword?: string }>(req);
       const user = await auth.verifyLogin(ctx.user.username, String(body.currentPassword ?? ""));
@@ -360,13 +867,13 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       sendJson(res, 200, { ok: true, relogin: true });
       return true;
     }
-    if (path === "/api/auth/tokens" && req.method === "GET") {
+    if (path === "/api/auth/tokens" && method === "GET") {
       const ctx = requireTop(req, { csrf: false });
       if (ctx.kind !== "cookie") throw tfo(403, "E_COOKIE_REQUIRED", "Manage tokens from a signed-in browser session");
       sendJson(res, 200, { tokens: auth.listPats(ctx.user.id) });
       return true;
     }
-    if (path === "/api/auth/tokens" && req.method === "POST") {
+    if (path === "/api/auth/tokens" && method === "POST") {
       const ctx = requireTop(req, { csrf: true });
       if (ctx.kind !== "cookie") throw tfo(403, "E_COOKIE_REQUIRED", "Manage tokens from a signed-in browser session");
       const body = await readJson<{ label?: string; scopes?: string[]; expiresAt?: number }>(req);
@@ -377,7 +884,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       return true;
     }
     const tokMatch = /^\/api\/auth\/tokens\/([^/]+)$/.exec(path);
-    if (tokMatch && req.method === "DELETE") {
+    if (tokMatch && method === "DELETE") {
       const ctx = requireTop(req, { csrf: true });
       if (ctx.kind !== "cookie") throw tfo(403, "E_COOKIE_REQUIRED", "Manage tokens from a signed-in browser session");
       const ok = auth.revokePat(ctx.user.id, decodeURIComponent(tokMatch[1]!));
@@ -385,8 +892,9 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       sendJson(res, 200, { ok });
       return true;
     }
-    if (path === "/api/auth/oidc/start" && req.method === "GET") {
+    if (path === "/api/auth/oidc/start" && method === "GET") {
       if (!config.oidc) throw tfo(404, "E_OIDC_DISABLED", "OIDC is not configured");
+      if (!settingsStore.get().methods.oidc) throw tfo(403, "E_METHOD_DISABLED", "OIDC sign-in is disabled");
       const discoveryUrl = `${config.oidc.issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
       const disc = (await fetch(discoveryUrl).then((r) => r.json())) as { authorization_endpoint?: string };
       if (!disc.authorization_endpoint) throw tfo(502, "E_OIDC_DISCOVERY", "OIDC discovery failed");
@@ -408,8 +916,9 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       res.end();
       return true;
     }
-    if (path === "/api/auth/oidc/callback" && req.method === "GET") {
+    if (path === "/api/auth/oidc/callback" && method === "GET") {
       if (!config.oidc) throw tfo(404, "E_OIDC_DISABLED", "OIDC is not configured");
+      if (!settingsStore.get().methods.oidc) throw tfo(403, "E_METHOD_DISABLED", "OIDC sign-in is disabled");
       const state = url.searchParams.get("state") ?? "";
       const code = url.searchParams.get("code") ?? "";
       const st = auth.getOidcState(state);
@@ -431,6 +940,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       if (!tokens.id_token) throw tfo(401, "E_OIDC_TOKEN", "No id_token returned");
       const claims = await verifyOidcIdToken(tokens.id_token, disc.jwks_uri, issuer, config.oidc.clientId, st.nonce);
       const user = await auth.findOrCreateOidcUser(claims.sub, claims.preferred_username ?? claims.email ?? claims.sub, claims.email);
+      if (user.disabled) throw tfo(403, "E_USER_DISABLED", "This account has been disabled");
       const session = auth.createSession(user.id, ip, ua);
       applySessionCookie(res, session);
       audit.append({ action: "auth.oidc.login", actor: user.id, outcome: "allow", ip });
@@ -441,9 +951,650 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     return false;
   }
 
+  function accountUsage(userId: string) {
+    const docsBytes = store.usageForUser(userId);
+    const webdavBytes = files.usedBytes(userId);
+    const quotaBytes = effectiveQuota(userId);
+    const usedBytes = docsBytes + webdavBytes;
+    return {
+      usedBytes,
+      docsBytes,
+      webdavBytes,
+      quotaBytes,
+      remainingBytes: Math.max(0, quotaBytes - usedBytes),
+      docCount: store.countForUser(userId)
+    };
+  }
+
+  function accountPayload(user: AccountUser) {
+    return {
+      user: authResponseUser(user),
+      usage: accountUsage(user.id),
+      security: {
+        hasPassword: Boolean(user.passwordHash),
+        emailVerified: Boolean(user.emailVerified),
+        totpEnabled: Boolean(user.totp?.enabled),
+        recoveryCodesRemaining: user.totp?.enabled ? auth.recoveryCodesRemaining(user.id) : 0,
+        passkeyCount: auth.listPasskeys(user.id).length
+      }
+    };
+  }
+
+  function adminUserPayload(user: AccountUser) {
+    const usage = accountUsage(user.id);
+    return {
+      ...authResponseUser(user),
+      quotaBytesOverride: user.quotaBytes ?? null,
+      effectiveQuotaBytes: usage.quotaBytes,
+      usedBytes: usage.usedBytes,
+      docsBytes: usage.docsBytes,
+      webdavBytes: usage.webdavBytes,
+      docCount: usage.docCount,
+      passkeyCount: auth.listPasskeys(user.id).length,
+      recoveryCodesRemaining: user.totp?.enabled ? auth.recoveryCodesRemaining(user.id) : 0
+    };
+  }
+
+  function ensureNotLastAdmin(target: AccountUser, next: { role?: "admin" | "user"; disabled?: boolean }): void {
+    if (target.role !== "admin" || target.disabled) return;
+    const demoting = next.role !== undefined && next.role !== "admin";
+    const disabling = next.disabled === true;
+    if (!demoting && !disabling) return;
+    const activeAdmins = auth.listUsers().filter((u) => u.role === "admin" && !u.disabled);
+    if (activeAdmins.length <= 1) throw tfo(409, "E_LAST_ADMIN", "Cannot remove or disable the last active admin");
+  }
+
+  function parseQuotaInput(value: unknown): number | null {
+    if (value === null) return null;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
+      throw tfo(400, "E_INVALID_PAYLOAD", "quotaBytes must be a non-negative integer or null");
+    }
+    return value;
+  }
+
+  async function changeOwnEmail(user: AccountUser, emailInput: string): Promise<{ user: AccountUser; expiresAt: number }> {
+    const email = normalizeEmail(emailInput);
+    if (!mail.configured) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+    const oldEmail = user.email;
+    const oldVerified = Boolean(user.emailVerified);
+    if (email === oldEmail) {
+      const result = await issueAndSendEmailCode("verify-email", email);
+      return { user, expiresAt: result.expiresAt };
+    }
+    const changed = auth.setEmail(user.id, email);
+    try {
+      const result = await issueAndSendEmailCode("verify-email", email);
+      return { user: changed, expiresAt: result.expiresAt };
+    } catch (err) {
+      if (oldEmail) {
+        const reverted = auth.setEmail(user.id, oldEmail);
+        if (oldVerified) auth.markEmailVerified(reverted.id);
+      } else {
+        auth.clearEmail(user.id);
+      }
+      throw err;
+    }
+  }
+
+  async function confirmTotpAction(
+    user: AccountUser,
+    body: { code?: string; recoveryCode?: string; password?: string },
+    allowRecovery: boolean
+  ): Promise<void> {
+    const hasCode = body.code !== undefined && body.code !== "";
+    const hasRecovery = allowRecovery && body.recoveryCode !== undefined && body.recoveryCode !== "";
+    const hasPassword = body.password !== undefined && body.password !== "";
+    if (!hasCode && !hasRecovery && !hasPassword) throw tfo(400, "E_TOTP_REQUIRED", "TOTP code, recovery code or password required");
+    if (hasCode) {
+      if (!auth.verifyTotpForUser(user.id, String(body.code))) throw tfo(400, "E_TOTP_CODE_INVALID", "Invalid TOTP code");
+      return;
+    }
+    if (hasRecovery) {
+      if (!auth.consumeRecoveryCode(user.id, String(body.recoveryCode))) throw tfo(400, "E_RECOVERY_CODE_INVALID", "Invalid recovery code");
+      return;
+    }
+    if (!(await auth.verifyPassword(user.id, String(body.password)))) throw tfo(403, "E_INVALID_CREDENTIALS", "Invalid password");
+  }
+
+  async function handleAccount(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const path = url.pathname;
+    if (path !== "/api/account" && !path.startsWith("/api/account/")) return false;
+    const ip = normalizeIp(req, config.trustedProxies);
+    const method = req.method ?? "GET";
+    const { ctx, session } = requireCookie(req, { csrf: true });
+    const user = ctx.user;
+
+    if (path === "/api/account" && method === "GET") {
+      sendJson(res, 200, { ...accountPayload(user), csrfToken: session.csrf });
+      return true;
+    }
+    if (path === "/api/account/usage" && method === "GET") {
+      sendJson(res, 200, { usage: accountUsage(user.id) });
+      return true;
+    }
+    if (path === "/api/account" && method === "PATCH") {
+      const body = await readJson<{ displayName?: string; email?: string | null }>(req);
+      let updated = user;
+      let emailVerificationSent = false;
+      let expiresAt: number | undefined;
+      const changed: string[] = [];
+      let nextDisplayName: string | undefined;
+      if (body.displayName !== undefined) {
+        nextDisplayName = String(body.displayName).trim();
+        if (!nextDisplayName || nextDisplayName.length > 100) throw tfo(400, "E_INVALID_PAYLOAD", "displayName must be 1-100 characters");
+      }
+      let nextEmail: string | null | undefined;
+      if (body.email !== undefined) {
+        if (body.email === null) {
+          nextEmail = null;
+        } else {
+          nextEmail = normalizeEmail(String(body.email));
+          const existing = auth.findUserByEmail(nextEmail);
+          if (existing && existing.id !== user.id) throw tfo(409, "E_EMAIL_EXISTS", "Email address already registered");
+        }
+      }
+      if (nextDisplayName !== undefined) {
+        updated = auth.updateDisplayName(user.id, nextDisplayName);
+        changed.push("displayName");
+      }
+      if (nextEmail !== undefined) {
+        if (nextEmail === null) {
+          updated = auth.clearEmail(user.id);
+          changed.push("email");
+        } else {
+          const result = await changeOwnEmail(updated, nextEmail);
+          updated = result.user;
+          emailVerificationSent = true;
+          expiresAt = result.expiresAt;
+          changed.push("email");
+        }
+      }
+      audit.append({ action: "account.update", actor: user.id, outcome: "allow", ip, metadata: { fields: changed.join(",") || "none" } });
+      sendJson(res, 200, {
+        user: authResponseUser(updated),
+        ...(emailVerificationSent ? { emailVerificationSent: true, emailVerified: Boolean(updated.emailVerified), expiresAt } : {})
+      });
+      return true;
+    }
+    if (path === "/api/account/email" && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many email requests");
+      const body = await readJson<{ email?: string }>(req);
+      const result = await changeOwnEmail(user, String(body.email ?? ""));
+      audit.append({ action: "account.email.update", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, {
+        ok: true,
+        user: authResponseUser(result.user),
+        emailVerificationSent: true,
+        emailVerified: Boolean(result.user.emailVerified),
+        expiresAt: result.expiresAt
+      });
+      return true;
+    }
+    if (path === "/api/account/email/verify" && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many verification attempts");
+      if (!user.email) throw tfo(400, "E_EMAIL_INVALID", "No email address on this account");
+      const body = await readJson<{ code?: string }>(req);
+      if (!auth.consumeEmailCode("verify-email", user.email, String(body.code ?? ""))) {
+        audit.append({ action: "account.email.verify", actor: user.id, outcome: "deny", reason: "invalid_code", ip });
+        throw tfo(400, "E_EMAIL_CODE_INVALID", "Invalid or expired email verification code");
+      }
+      const updated = auth.markEmailVerified(user.id);
+      audit.append({ action: "account.email.verify", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { user: authResponseUser(updated), emailVerified: true });
+      return true;
+    }
+    if ((path === "/api/account/email/verify/resend" || path === "/api/account/email/resend") && method === "POST") {
+      if (!limiters.emailCode.check(ip).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many email requests");
+      if (!user.email) throw tfo(400, "E_EMAIL_INVALID", "No email address on this account");
+      const { expiresAt } = await issueAndSendEmailCode("verify-email", user.email);
+      audit.append({ action: "account.email.resend", actor: user.id, outcome: "info", ip });
+      sendJson(res, 200, { ok: true, sent: true, expiresAt });
+      return true;
+    }
+    if (path === "/api/account/totp" && method === "GET") {
+      sendJson(res, 200, {
+        enabled: Boolean(user.totp?.enabled),
+        recoveryCodesRemaining: user.totp?.enabled ? auth.recoveryCodesRemaining(user.id) : 0
+      });
+      return true;
+    }
+    if (path === "/api/account/totp/setup" && method === "POST") {
+      if (!settingsStore.get().methods.totp) throw tfo(403, "E_METHOD_DISABLED", "TOTP is disabled");
+      if (!limiters.totp.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many TOTP requests");
+      if (user.totp?.enabled) throw tfo(409, "E_CONFLICT", "TOTP is already enabled");
+      const secret = generateTotpSecret();
+      auth.setTotpPending(user.id, secret);
+      const pending = auth.getTotpPending(user.id);
+      audit.append({ action: "account.totp.setup", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, {
+        secret,
+        otpauthUrl: buildOtpauthUrl(secret, user.email ?? user.username),
+        expiresInSeconds: 600,
+        expiresAt: (pending?.createdAt ?? Date.now()) + 10 * 60 * 1000
+      });
+      return true;
+    }
+    if (path === "/api/account/totp/enable" && method === "POST") {
+      if (!settingsStore.get().methods.totp) throw tfo(403, "E_METHOD_DISABLED", "TOTP is disabled");
+      if (!limiters.totp.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many TOTP requests");
+      const body = await readJson<{ code?: string }>(req);
+      const pending = auth.getTotpPending(user.id);
+      if (!pending || !verifyTotp(pending.secret, String(body.code ?? ""))) {
+        audit.append({ action: "account.totp.enable", actor: user.id, outcome: "deny", reason: "invalid_code", ip });
+        throw tfo(400, "E_TOTP_CODE_INVALID", "Invalid TOTP code");
+      }
+      const recoveryCodes = auth.enableTotp(user.id);
+      audit.append({ action: "account.totp.enable", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { enabled: true, recoveryCodes });
+      return true;
+    }
+    if (path === "/api/account/totp/disable" && method === "POST") {
+      if (!limiters.totp.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many TOTP requests");
+      if (!user.totp?.enabled) throw tfo(400, "E_TOTP_REQUIRED", "TOTP is not enabled");
+      const body = await readJson<{ code?: string; recoveryCode?: string; password?: string }>(req);
+      await confirmTotpAction(user, body, true);
+      auth.disableTotp(user.id);
+      audit.append({ action: "account.totp.disable", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { ok: true, enabled: false });
+      return true;
+    }
+    if ((path === "/api/account/totp/recovery-codes" || path === "/api/account/recovery-codes") && method === "POST") {
+      if (!limiters.totp.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many TOTP requests");
+      if (!user.totp?.enabled) throw tfo(400, "E_TOTP_REQUIRED", "TOTP is not enabled");
+      const body = await readJson<{ code?: string; password?: string }>(req);
+      await confirmTotpAction(user, body, false);
+      const recoveryCodes = auth.regenerateRecoveryCodes(user.id);
+      audit.append({ action: "account.totp.recovery.regenerate", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { recoveryCodes });
+      return true;
+    }
+    if (path === "/api/account/passkeys" && method === "GET") {
+      sendJson(res, 200, { passkeys: auth.listPasskeys(user.id).map(safePasskeyRecord) });
+      return true;
+    }
+    if (path === "/api/account/passkeys/options" && method === "POST") {
+      if (!settingsStore.get().methods.passkey) throw tfo(403, "E_METHOD_DISABLED", "Passkeys are disabled");
+      if (!limiters.passkey.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many passkey requests");
+      const challenge = auth.createPasskeyChallenge("register", user.id);
+      sendJson(res, 200, {
+        challenge,
+        rp: { name: "TheFreeOffice", id: relyingPartyId() },
+        user: {
+          id: b64urlEncode(Buffer.from(user.id, "utf8")),
+          name: user.username,
+          displayName: user.displayName
+        },
+        pubKeyCredParams: [
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 }
+        ],
+        timeout: 300000,
+        attestation: "none",
+        authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+        excludeCredentials: auth.listPasskeys(user.id).map((p) => ({
+          type: "public-key",
+          id: p.credentialId,
+          ...(p.transports ? { transports: p.transports } : {})
+        }))
+      });
+      return true;
+    }
+    if ((path === "/api/account/passkeys/register" || path === "/api/account/passkeys") && method === "POST") {
+      if (!settingsStore.get().methods.passkey) throw tfo(403, "E_METHOD_DISABLED", "Passkeys are disabled");
+      if (!limiters.passkey.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many passkey requests");
+      const body = await readJson<Record<string, unknown>>(req);
+      const challenge = String(body.challenge ?? "");
+      const record = challenge ? auth.takePasskeyChallenge(challenge) : undefined;
+      if (!record || record.purpose !== "register" || record.userId !== user.id) {
+        throw tfo(400, "E_PASSKEY_FAILED", "Passkey registration failed");
+      }
+      const cred = (body.credential && typeof body.credential === "object" ? body.credential : undefined) as Record<string, unknown> | undefined;
+      const responseRaw = cred?.response ?? body.response;
+      const response = (responseRaw && typeof responseRaw === "object" ? responseRaw : body) as Record<string, unknown>;
+      const clientDataRaw = response.clientDataJSON ?? body.clientDataJSON;
+      const attestationRaw = response.attestationObject ?? body.attestationObject;
+      const credentialIdInput = String(cred?.id ?? body.credentialId ?? body.id ?? "");
+      const transportsRaw = response.transports ?? cred?.transports ?? body.transports;
+      const nameRaw = body.name ?? cred?.name;
+      try {
+        if (typeof clientDataRaw !== "string" || typeof attestationRaw !== "string") throw new Error("missing attestation fields");
+        const clientData = parseClientDataJSON(clientDataRaw);
+        if (
+          clientData.type !== "webauthn.create" ||
+          clientData.challenge !== challenge ||
+          clientData.crossOrigin === true ||
+          !isRelyingOrigin(clientData.origin, req)
+        ) {
+          throw new Error("invalid clientDataJSON");
+        }
+        const attestation = parseAttestationObject(b64urlDecode(attestationRaw));
+        if (attestation.fmt !== "none" || attestation.attStmt.size > 0) throw new Error("unsupported attestation format");
+        const authData = parseAuthenticatorData(attestation.authData);
+        if (!authData.rpIdHash.equals(sha256(relyingPartyId())) || !authData.flags.up || !authData.flags.at) {
+          throw new Error("invalid authenticator data");
+        }
+        if (!authData.credentialId || !authData.credentialPublicKeyCose) throw new Error("missing credential data");
+        if (credentialIdInput) {
+          const given = b64urlDecode(credentialIdInput);
+          if (!given.equals(authData.credentialId)) throw new Error("credential id mismatch");
+        }
+        const credentialIdHash = sha256Hex(authData.credentialId);
+        if (auth.findPasskeyByCredentialIdHash(credentialIdHash)) throw tfo(409, "E_PASSKEY_EXISTS", "Passkey already registered");
+        const cose = parseCosePublicKey(authData.credentialPublicKeyCose);
+        const transports = Array.isArray(transportsRaw)
+          ? transportsRaw.map(String).filter((t) => ["usb", "nfc", "ble", "internal", "hybrid"].includes(t))
+          : undefined;
+        const name =
+          typeof nameRaw === "string" && nameRaw.trim()
+            ? nameRaw.trim().slice(0, 100)
+            : `Passkey ${auth.listPasskeys(user.id).length + 1}`;
+        const passkey = auth.addPasskey({
+          userId: user.id,
+          credentialId: b64urlEncode(authData.credentialId),
+          credentialIdHash,
+          publicKeyCose: b64urlEncode(authData.credentialPublicKeyCose),
+          alg: cose.alg,
+          signCount: authData.signCount,
+          name,
+          ...(transports && transports.length > 0 ? { transports } : {})
+        });
+        audit.append({ action: "account.passkey.register", actor: user.id, target: passkey.id, outcome: "allow", ip });
+        sendJson(res, 201, { passkey: safePasskeyRecord(passkey) });
+        return true;
+      } catch (err) {
+        if ((err as { code?: string }).code === "E_PASSKEY_EXISTS") throw err;
+        audit.append({ action: "account.passkey.register", actor: user.id, outcome: "deny", reason: "passkey_failed", ip });
+        throw tfo(400, "E_PASSKEY_FAILED", "Passkey registration failed");
+      }
+    }
+    const passkeyMatch = /^\/api\/account\/passkeys\/([^/]+)$/.exec(path);
+    if (passkeyMatch && method === "DELETE") {
+      const ok = auth.deletePasskey(user.id, decodeURIComponent(passkeyMatch[1]!));
+      audit.append({ action: "account.passkey.delete", actor: user.id, target: passkeyMatch[1], outcome: ok ? "allow" : "deny", ip });
+      sendJson(res, 200, { ok });
+      return true;
+    }
+    if (path === "/api/account/avatar" && method === "POST") {
+      if (!limiters.avatar.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many avatar updates");
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      let data: Buffer;
+      if (contentType.includes("application/json")) {
+        const body = await readJson<{ dataUrl?: string; image?: string; base64?: string }>(req, 4 * 1024 * 1024);
+        const raw = String(body.dataUrl ?? body.image ?? body.base64 ?? "");
+        const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(raw);
+        if (!match) throw tfo(400, "E_AVATAR_INVALID", "dataUrl must be a base64 PNG, JPEG or WebP image");
+        data = Buffer.from(match[2]!.replace(/\s+/g, ""), "base64");
+      } else {
+        data = await readBody(req, 2 * 1024 * 1024);
+      }
+      const updated = storeAvatar(user, data);
+      audit.append({ action: "account.avatar.update", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { user: authResponseUser(updated), avatarUrl: avatarUrlOf(updated) });
+      return true;
+    }
+    if (path === "/api/account/avatar" && method === "DELETE") {
+      const updated = removeAvatar(user);
+      audit.append({ action: "account.avatar.delete", actor: user.id, outcome: "allow", ip });
+      sendJson(res, 200, { user: authResponseUser(updated), avatarUrl: null });
+      return true;
+    }
+    return false;
+  }
+
+  async function handleAvatar(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const path = url.pathname;
+    let match = /^\/api\/users\/([^/]+)\/avatar$/.exec(path);
+    if (!match) match = /^\/api\/avatars\/([^/]+)$/.exec(path);
+    if (!match) return false;
+    const method = req.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD") return false;
+    const user = auth.findUserById(decodeURIComponent(match[1]!));
+    if (!user?.avatar) throw tfo(404, "E_NOT_FOUND", "Avatar not found");
+    let data: Buffer;
+    try {
+      data = readFileSync(avatarPath(user.avatar.file));
+    } catch {
+      throw tfo(404, "E_NOT_FOUND", "Avatar not found");
+    }
+    res.writeHead(200, {
+      "content-type": user.avatar.mime,
+      "content-length": data.length,
+      "cache-control": "private, max-age=300"
+    });
+    res.end(method === "HEAD" ? undefined : data);
+    return true;
+  }
+
+  async function handleAdmin(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const path = url.pathname;
+    if (!path.startsWith("/api/admin/") && path !== "/api/admin") return false;
+    const ip = normalizeIp(req, config.trustedProxies);
+    const method = req.method ?? "GET";
+    const { ctx } = requireCookie(req, { csrf: true });
+    if (ctx.user.role !== "admin") throw tfo(403, "E_FORBIDDEN", "Admin required");
+    const actor = ctx.user.id;
+
+    if (path === "/api/admin/settings" && method === "GET") {
+      sendJson(res, 200, {
+        settings: settingsStore.get(),
+        emailConfigured: mail.configured,
+        runtime: { quotaBytes: config.quotaBytes, oidcConfigured: Boolean(config.oidc), database: "sqlite" }
+      });
+      return true;
+    }
+    if (path === "/api/admin/settings" && (method === "PATCH" || method === "PUT")) {
+      const body = await readJson<Record<string, unknown>>(req);
+      const raw = body.settings !== undefined ? body.settings : body;
+      const saved = settingsStore.save(applySettingsPatch(settingsStore.get(), raw));
+      audit.append({
+        action: "admin.settings.update",
+        actor,
+        outcome: "allow",
+        ip,
+        metadata: {
+          registration_enabled: saved.registration.enabled,
+          require_email_verification: saved.registration.requireEmailVerification,
+          default_quota_bytes: saved.defaultQuotaBytes
+        }
+      });
+      sendJson(res, 200, { settings: saved });
+      return true;
+    }
+    if (path === "/api/admin/users" && method === "GET") {
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      let users = auth.listUsers();
+      if (q) {
+        users = users.filter(
+          (u) => u.username.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q) || (u.email ?? "").toLowerCase().includes(q)
+        );
+      }
+      const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset") ?? "0", 10) || 0);
+      const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+      const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, limitRaw)) : 100;
+      const page = users.slice(offset, offset + limit).map(adminUserPayload);
+      sendJson(res, 200, { users: page, total: users.length, offset, limit });
+      return true;
+    }
+    if (path === "/api/admin/users" && method === "POST") {
+      const body = await readJson<{
+        username?: string;
+        password?: string;
+        displayName?: string;
+        email?: string;
+        role?: string;
+        quotaBytes?: number | null;
+        disabled?: boolean;
+      }>(req);
+      const role = body.role === undefined ? "user" : body.role;
+      if (role !== "user" && role !== "admin") throw tfo(400, "E_INVALID_PAYLOAD", "role must be user or admin");
+      if (body.disabled !== undefined && typeof body.disabled !== "boolean") throw tfo(400, "E_INVALID_PAYLOAD", "disabled must be boolean");
+      const quotaOverride = body.quotaBytes !== undefined ? parseQuotaInput(body.quotaBytes) : undefined;
+      const email = body.email !== undefined && body.email !== null && String(body.email).trim() !== "" ? String(body.email) : undefined;
+      let user = await auth.createUser(
+        String(body.username ?? ""),
+        String(body.password ?? ""),
+        body.displayName ? String(body.displayName) : undefined,
+        role,
+        email
+      );
+      if (quotaOverride !== undefined) user = auth.setQuotaBytes(user.id, quotaOverride);
+      if (body.disabled === true) user = auth.setDisabled(user.id, true);
+      audit.append({ action: "admin.user.create", actor, target: user.id, outcome: "allow", ip, metadata: { role: user.role } });
+      sendJson(res, 201, { user: adminUserPayload(user) });
+      return true;
+    }
+    if (path === "/api/admin/audit" && method === "GET") {
+      const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "200", 10);
+      const limit = Number.isFinite(limitRaw) ? Math.min(1000, Math.max(1, limitRaw)) : 200;
+      const action = url.searchParams.get("action") ?? "";
+      const actorFilter = url.searchParams.get("actor") ?? "";
+      const outcome = url.searchParams.get("outcome") ?? "";
+      let events = audit.readAll(1000);
+      if (action) events = events.filter((e) => e.action === action);
+      if (actorFilter) events = events.filter((e) => e.actor === actorFilter);
+      if (outcome) events = events.filter((e) => e.outcome === outcome);
+      events = events.slice(-limit);
+      sendJson(res, 200, { events });
+      return true;
+    }
+    const resetMatch = /^\/api\/admin\/users\/([^/]+)\/reset-password$/.exec(path);
+    if (resetMatch && method === "POST") {
+      const target = auth.findUserById(decodeURIComponent(resetMatch[1]!));
+      if (!target) throw tfo(404, "E_USER_NOT_FOUND", "User not found");
+      const body = await readJson<{ newPassword?: string }>(req);
+      let newPassword: string;
+      let generated = false;
+      if (body.newPassword === undefined) {
+        newPassword = randomToken(18);
+        generated = true;
+      } else {
+        newPassword = String(body.newPassword);
+      }
+      await auth.changePassword(target.id, newPassword);
+      auth.rotateUserSessions(target.id);
+      manager.closeUserConnections(target.id);
+      audit.append({ action: "admin.user.reset_password", actor, target: target.id, outcome: "allow", ip });
+      sendJson(res, 200, { ok: true, ...(generated ? { password: newPassword } : {}) });
+      return true;
+    }
+    const userMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(path);
+    if (userMatch) {
+      const target = auth.findUserById(decodeURIComponent(userMatch[1]!));
+      if (!target) throw tfo(404, "E_USER_NOT_FOUND", "User not found");
+      if (method === "GET") {
+        sendJson(res, 200, {
+          user: adminUserPayload(target),
+          sessions: auth.listSessions(target.id).map((s) => ({
+            id: s.id,
+            current: false,
+            createdAt: s.createdAt,
+            expiresAt: s.expiresAt,
+            ip: s.ip,
+            userAgent: s.userAgent
+          })),
+          passkeys: auth.listPasskeys(target.id).map(safePasskeyRecord)
+        });
+        return true;
+      }
+      if (method === "PATCH") {
+        const body = await readJson<{
+          displayName?: string;
+          email?: string | null;
+          role?: string;
+          disabled?: boolean;
+          quotaBytes?: number | null;
+        }>(req);
+        let nextRole: "admin" | "user" | undefined;
+        if (body.role !== undefined) {
+          if (body.role !== "admin" && body.role !== "user") throw tfo(400, "E_INVALID_PAYLOAD", "role must be user or admin");
+          nextRole = body.role;
+        }
+        let nextDisabled: boolean | undefined;
+        if (body.disabled !== undefined) {
+          if (typeof body.disabled !== "boolean") throw tfo(400, "E_INVALID_PAYLOAD", "disabled must be boolean");
+          nextDisabled = body.disabled;
+        }
+        ensureNotLastAdmin(target, {
+          ...(nextRole ? { role: nextRole } : {}),
+          ...(nextDisabled !== undefined ? { disabled: nextDisabled } : {})
+        });
+        const nextQuota = body.quotaBytes !== undefined ? parseQuotaInput(body.quotaBytes) : undefined;
+        let nextDisplayName: string | undefined;
+        if (body.displayName !== undefined) {
+          nextDisplayName = String(body.displayName).trim();
+          if (!nextDisplayName || nextDisplayName.length > 100) throw tfo(400, "E_INVALID_PAYLOAD", "displayName must be 1-100 characters");
+        }
+        let nextEmail: string | null | undefined;
+        if (body.email !== undefined) {
+          if (body.email === null) {
+            nextEmail = null;
+          } else {
+            nextEmail = normalizeEmail(String(body.email));
+            const existing = auth.findUserByEmail(nextEmail);
+            if (existing && existing.id !== target.id) throw tfo(409, "E_EMAIL_EXISTS", "Email address already registered");
+          }
+        }
+        let updated = target;
+        const changed: string[] = [];
+        if (nextDisplayName !== undefined) {
+          updated = auth.updateDisplayName(target.id, nextDisplayName);
+          changed.push("displayName");
+        }
+        if (nextEmail !== undefined) {
+          if (nextEmail === null) {
+            updated = auth.clearEmail(target.id);
+            changed.push("email");
+          } else if (nextEmail !== updated.email) {
+            updated = auth.setEmail(target.id, nextEmail);
+            changed.push("email");
+          }
+        }
+        if (nextRole && nextRole !== updated.role) {
+          updated = auth.setRole(target.id, nextRole);
+          auth.rotateUserSessions(target.id);
+          manager.closeUserConnections(target.id);
+          changed.push("role");
+        }
+        if (nextDisabled !== undefined && Boolean(updated.disabled) !== nextDisabled) {
+          updated = auth.setDisabled(target.id, nextDisabled);
+          if (nextDisabled) {
+            auth.revokeAllSessions(target.id);
+            manager.closeUserConnections(target.id);
+          }
+          changed.push("disabled");
+        }
+        if (nextQuota !== undefined) {
+          updated = auth.setQuotaBytes(target.id, nextQuota);
+          changed.push("quotaBytes");
+        }
+        audit.append({ action: "admin.user.update", actor, target: target.id, outcome: "allow", ip, metadata: { fields: changed.join(",") || "none" } });
+        sendJson(res, 200, { user: adminUserPayload(updated) });
+        return true;
+      }
+      if (method === "DELETE") {
+        if (target.id === actor) throw tfo(400, "E_INVALID_PAYLOAD", "Cannot delete your own account");
+        ensureNotLastAdmin(target, { disabled: true });
+        const oldAvatar = target.avatar;
+        const ok = auth.deleteUser(target.id);
+        if (oldAvatar) {
+          try {
+            unlinkSync(avatarPath(oldAvatar.file));
+          } catch {
+            /* ignore missing file */
+          }
+        }
+        manager.closeUserConnections(target.id);
+        audit.append({ action: "admin.user.delete", actor, target: target.id, outcome: ok ? "allow" : "deny", ip });
+        sendJson(res, 200, { ok });
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function handleDocs(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
-    if (!path.startsWith("/api/docs")) return false;
+    if (path !== "/api/docs" && !path.startsWith("/api/docs/")) return false;
     const ip = normalizeIp(req, config.trustedProxies);
     if (path === "/api/docs" && req.method === "GET") {
       const ctx = requireTop(req, { csrf: false });
@@ -637,7 +1788,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
 
   async function handleConnectors(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
-    if (!path.startsWith("/api/connectors")) return false;
+    if (path !== "/api/connectors" && !path.startsWith("/api/connectors/")) return false;
     if (path === "/api/connectors" && req.method === "POST") {
       const adminSecret = String(req.headers["x-tfo-admin-secret"] ?? "");
       let ok = Boolean(adminSecret && constantTimeEqual(adminSecret, config.connectorSecret));
@@ -736,6 +1887,9 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       if (await handleEmbed(req, res, url)) return;
     }
     if (await handleAuth(req, res, url)) return;
+    if (await handleAccount(req, res, url)) return;
+    if (await handleAvatar(req, res, url)) return;
+    if (await handleAdmin(req, res, url)) return;
     if (await handleDocs(req, res, url)) return;
     if (await handleConnectors(req, res, url)) return;
     if (url.pathname === "/api/health" && req.method === "GET") {
@@ -782,6 +1936,9 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     files,
     locks,
     audit,
+    db: database,
+    settings: settingsStore,
+    mail,
     manager,
     viewHub,
     server,
@@ -803,6 +1960,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
         server.close(() => resolveClose());
         server.closeAllConnections?.();
       });
+      database.close();
     }
   };
 }
@@ -830,8 +1988,3 @@ async function verifyOidcIdToken(idToken: string, jwksUri: string | undefined, i
   if (typeof payload.sub !== "string" || !payload.sub) throw tfo(401, "E_OIDC_TOKEN", "id_token sub missing");
   return { sub: payload.sub, preferred_username: typeof payload.preferred_username === "string" ? payload.preferred_username : undefined, email: typeof payload.email === "string" ? payload.email : undefined };
 }
-
-void timingSafeEqual;
-void randomBytes;
-void escapeXml;
-void randomUUID;

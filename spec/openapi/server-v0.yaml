@@ -7,9 +7,17 @@ info:
     routes implemented in apps/server/src/app.ts (protocol tfo-server-api@0,
     spec/server-api-v0.md). Auth uses top-level Cookie (tfo_session) plus
     x-csrf-token for mutations, PAT Bearer (tfo_pat_*), or embedded in-memory
-    Bearer for /api/embed/*. Errors use the shared common error schema.
-    /view WebSocket is specified by spec/view-api-v0.md; /webdav is covered by
-    the webdav protocol entry.
+    Bearer for /api/embed/*. Account/security routes cover email verification,
+    email-code login, TOTP + recovery codes, Passkeys/WebAuthn, avatars,
+    per-user quotas, and admin user/settings/audit management. Errors use the
+    shared common error schema. /view WebSocket is specified by
+    spec/view-api-v0.md; /webdav is covered by the webdav protocol entry.
+    Accounts, sessions, credentials, verification codes and settings persist
+    in SQLite by default at ${TFO_DATA_DIR}/tfo.db, overridable with
+    TFO_DATABASE_PATH / TFO_DB_PATH or a sqlite: TFO_DATABASE_URL (v0 has no
+    PostgreSQL/MySQL adapter yet). Pre-release builds initialize a fresh
+    schema and do not read or migrate legacy auth.json/settings.json files.
+    See docs/architecture/security-accounts.md.
   license:
     name: CC BY-SA 4.0
 servers:
@@ -31,7 +39,7 @@ paths:
   /api/auth/register:
     post:
       operationId: authRegister
-      summary: Register a new account and create a session
+      summary: Register a new account (or start email verification when required)
       security: []
       requestBody:
         required: true
@@ -47,6 +55,9 @@ paths:
                   type: string
                 displayName:
                   type: string
+                email:
+                  type: string
+                  format: email
       responses:
         "201":
           description: Account created and signed in
@@ -59,8 +70,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthResponse"
+        "202":
+          description: Email verification required; complete with POST /api/auth/register/verify
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingRegistrationResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
         "429":
@@ -68,7 +87,7 @@ paths:
   /api/auth/login:
     post:
       operationId: authLogin
-      summary: Sign in with username and password
+      summary: Sign in with password (or email verification code when email+code are supplied)
       security: []
       requestBody:
         required: true
@@ -76,23 +95,33 @@ paths:
           application/json:
             schema:
               type: object
-              required: [username, password]
               properties:
                 username:
                   type: string
                 password:
                   type: string
+                email:
+                  type: string
+                  format: email
+                code:
+                  type: string
+                emailCode:
+                  type: string
       responses:
         "200":
-          description: Signed in
+          description: Signed in, or a TOTP login challenge is required
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/TotpChallengeResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/RateLimited"
   /api/auth/logout:
@@ -365,6 +394,1198 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/auth/config:
+    get:
+      operationId: authConfig
+      summary: Public authentication and registration capabilities
+      security: []
+      responses:
+        "200":
+          description: Public auth configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthConfig"
+  /api/auth/register/verify:
+    post:
+      operationId: authRegisterVerify
+      summary: Complete pending registration with an email verification code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email:
+                  type: string
+                  format: email
+                code:
+                  type: string
+      responses:
+        "201":
+          description: Account verified and signed in
+          headers:
+            Set-Cookie:
+              description: tfo_session HttpOnly SameSite=Lax cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/register/resend:
+    post:
+      operationId: authRegisterResend
+      summary: Resend a pending registration verification code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Verification code sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailCodeSentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/email-code/request:
+    post:
+      operationId: authEmailCodeRequest
+      summary: Request an email sign-in code (uniform response to avoid enumeration)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Request accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailCodeSentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/email-code/login:
+    post:
+      operationId: authEmailCodeLogin
+      summary: Sign in with an email verification code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email:
+                  type: string
+                  format: email
+                code:
+                  type: string
+      responses:
+        "200":
+          description: Signed in, or a TOTP login challenge is required
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AuthResponse"
+                  - $ref: "#/components/schemas/TotpChallengeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/login/totp:
+    post:
+      operationId: authLoginTotp
+      summary: Complete a TOTP login challenge with a TOTP or recovery code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challengeId]
+              properties:
+                challengeId:
+                  type: string
+                code:
+                  type: string
+                recoveryCode:
+                  type: string
+      responses:
+        "200":
+          description: Signed in
+          headers:
+            Set-Cookie:
+              description: tfo_session HttpOnly SameSite=Lax cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/passkey/options:
+    post:
+      operationId: authPasskeyOptions
+      summary: Request Passkey assertion options (discoverable credentials when username is omitted)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: WebAuthn assertion options
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyLoginOptions"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/auth/passkey/login:
+    post:
+      operationId: authPasskeyLogin
+      summary: Verify a Passkey assertion and sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasskeyAssertionRequest"
+      responses:
+        "200":
+          description: Signed in
+          headers:
+            Set-Cookie:
+              description: tfo_session HttpOnly SameSite=Lax cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account:
+    get:
+      operationId: accountGet
+      summary: Current account profile, storage usage, security summary and CSRF token
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Account summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      operationId: accountUpdate
+      summary: Update own display name and/or email address (email change sends verification)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                email:
+                  type: [string, "null"]
+      responses:
+        "200":
+          description: Updated account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountUpdateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/account/usage:
+    get:
+      operationId: accountUsage
+      summary: Storage usage and effective quota for the current account
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Usage summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [usage]
+                properties:
+                  usage:
+                    $ref: "#/components/schemas/Usage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/account/email:
+    post:
+      operationId: accountEmailChange
+      summary: Change own email and send a verification code
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Email updated and verification sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountUpdateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/email/verify:
+    post:
+      operationId: accountEmailVerify
+      summary: Verify own email address with a code
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        "200":
+          description: Email verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, emailVerified]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+                  emailVerified:
+                    const: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/email/verify/resend:
+    post:
+      operationId: accountEmailVerifyResend
+      summary: Resend own email verification code
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Verification code sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailCodeSentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/totp:
+    get:
+      operationId: accountTotpStatus
+      summary: TOTP enrollment status for the current account
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: TOTP status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/account/totp/setup:
+    post:
+      operationId: accountTotpSetup
+      summary: Generate a pending TOTP secret and otpauth URL
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Pending TOTP setup (secret is shown once; stored encrypted)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpSetup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/totp/enable:
+    post:
+      operationId: accountTotpEnable
+      summary: Confirm a TOTP code, enable TOTP and return recovery codes once
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        "200":
+          description: TOTP enabled with one-time recovery codes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, recoveryCodes]
+                properties:
+                  enabled:
+                    const: true
+                  recoveryCodes:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/totp/disable:
+    post:
+      operationId: accountTotpDisable
+      summary: Disable TOTP after confirming code, recovery code or password
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TotpConfirmRequest"
+      responses:
+        "200":
+          description: TOTP disabled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, enabled]
+                properties:
+                  ok:
+                    const: true
+                  enabled:
+                    const: false
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/totp/recovery-codes:
+    post:
+      operationId: accountTotpRecoveryCodes
+      summary: Regenerate TOTP recovery codes after confirming TOTP code or password
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                password:
+                  type: string
+      responses:
+        "200":
+          description: New one-time recovery codes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recoveryCodes]
+                properties:
+                  recoveryCodes:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/passkeys:
+    get:
+      operationId: accountListPasskeys
+      summary: List registered passkeys for the current account
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Passkey list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passkeys]
+                properties:
+                  passkeys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Passkey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: accountRegisterPasskeyAlias
+      summary: Alias for /api/account/passkeys/register
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasskeyAttestationRequest"
+      responses:
+        "201":
+          description: Passkey registered
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passkey]
+                properties:
+                  passkey:
+                    $ref: "#/components/schemas/Passkey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/account/passkeys/options:
+    post:
+      operationId: accountPasskeyOptions
+      summary: Request Passkey registration options (ES256/RS256, attestation none)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: WebAuthn creation options
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyRegisterOptions"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/passkeys/register:
+    post:
+      operationId: accountPasskeyRegister
+      summary: Verify and store a Passkey attestation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasskeyAttestationRequest"
+      responses:
+        "201":
+          description: Passkey registered
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passkey]
+                properties:
+                  passkey:
+                    $ref: "#/components/schemas/Passkey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/account/passkeys/{id}:
+    delete:
+      operationId: accountDeletePasskey
+      summary: Remove a registered passkey
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Deletion result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/account/avatar:
+    post:
+      operationId: accountAvatarUpload
+      summary: Upload avatar as JSON dataUrl or raw binary (PNG/JPEG/WebP, max 2 MiB)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dataUrl:
+                  type: string
+                image:
+                  type: string
+                base64:
+                  type: string
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Avatar stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AvatarResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Avatar or payload too large (E_PAYLOAD_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: accountAvatarDelete
+      summary: Remove own avatar
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Avatar removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AvatarResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/users/{id}/avatar:
+    get:
+      operationId: userAvatarGet
+      summary: Fetch a user's avatar image (public)
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Avatar bytes
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+    head:
+      operationId: userAvatarHead
+      summary: Fetch avatar metadata headers (public)
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Avatar headers without body
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/admin/settings:
+    get:
+      operationId: adminGetSettings
+      summary: Read server settings (admin)
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Current settings and runtime summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSettingsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      operationId: adminUpdateSettings
+      summary: Update server settings (admin; PATCH and PUT accepted)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsPatch"
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [settings]
+                properties:
+                  settings:
+                    $ref: "#/components/schemas/ServerSettings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: adminPutSettings
+      summary: Update server settings (admin; same payload as PATCH)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsPatch"
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [settings]
+                properties:
+                  settings:
+                    $ref: "#/components/schemas/ServerSettings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: List/search users with quota usage (admin)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        "200":
+          description: User page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users, total, offset, limit]
+                properties:
+                  users:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminUser"
+                  total:
+                    type: integer
+                  offset:
+                    type: integer
+                  limit:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: adminCreateUser
+      summary: Create a user with role/email/quota overrides (admin)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                displayName:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                role:
+                  type: string
+                  enum: [user, admin]
+                quotaBytes:
+                  type: [integer, "null"]
+                  minimum: 0
+                disabled:
+                  type: boolean
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/AdminUser"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/admin/users/{id}:
+    get:
+      operationId: adminGetUser
+      summary: Get user detail, sessions and passkeys (admin)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, sessions, passkeys]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/AdminUser"
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionInfo"
+                  passkeys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Passkey"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: adminUpdateUser
+      summary: Update user profile/role/disabled/quota (admin; last-admin protected)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+                email:
+                  type: [string, "null"]
+                role:
+                  type: string
+                  enum: [user, admin]
+                disabled:
+                  type: boolean
+                quotaBytes:
+                  type: [integer, "null"]
+                  minimum: 0
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/AdminUser"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: adminDeleteUser
+      summary: Delete a user (cannot delete self; last-admin protected)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Deletion result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/admin/users/{id}/reset-password:
+    post:
+      operationId: adminResetPassword
+      summary: Reset a user's password and revoke their sessions (admin)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                newPassword:
+                  type: string
+      responses:
+        "200":
+          description: Password reset; generated temporary password is returned once when newPassword was omitted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    const: true
+                  password:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/admin/audit:
+    get:
+      operationId: adminAudit
+      summary: Read audit events with optional filters (admin)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: actor
+          in: query
+          schema:
+            type: string
+        - name: outcome
+          in: query
+          schema:
+            type: string
+            enum: [allow, deny, info]
+      responses:
+        "200":
+          description: Audit events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/docs:
     get:
       operationId: listDocs
@@ -1106,7 +2327,7 @@ components:
           $ref: ../schema/common/v0/error.schema.json
     User:
       type: object
-      required: [id, username, displayName, role, createdAt]
+      required: [id, username, displayName, role, createdAt, avatarUrl]
       properties:
         id:
           type: string
@@ -1119,6 +2340,21 @@ components:
           enum: [admin, user]
         createdAt:
           type: integer
+        avatarUrl:
+          type: [string, "null"]
+          description: Relative URL (/api/users/{id}/avatar?v=...) or null.
+        email:
+          type: [string, "null"]
+          description: Only included for the account owner, admin responses and sign-in responses.
+        emailVerified:
+          type: boolean
+        disabled:
+          type: boolean
+        quotaBytes:
+          type: [integer, "null"]
+          description: Per-user quota override in bytes, or null to use the server default.
+        totpEnabled:
+          type: boolean
     AuthResponse:
       type: object
       required: [user, csrfToken]
@@ -1306,6 +2542,425 @@ components:
           $ref: "#/components/schemas/Permission"
         user:
           $ref: "#/components/schemas/User"
+    PendingRegistrationResponse:
+      type: object
+      required: [pending, verificationRequired, email, expiresAt]
+      properties:
+        pending:
+          const: true
+        verificationRequired:
+          const: true
+        email:
+          type: string
+        expiresAt:
+          type: integer
+    EmailCodeSentResponse:
+      type: object
+      required: [ok, sent, expiresAt]
+      properties:
+        ok:
+          const: true
+        sent:
+          const: true
+        email:
+          type: string
+        expiresAt:
+          type: integer
+    TotpChallengeResponse:
+      type: object
+      required: [totpRequired, requiresTotp, challengeId, expiresAt]
+      properties:
+        totpRequired:
+          const: true
+        requiresTotp:
+          const: true
+        challengeId:
+          type: string
+        expiresAt:
+          type: integer
+    AuthMethodSettings:
+      type: object
+      required: [password, oidc, passkey, totp, emailCode]
+      properties:
+        password:
+          type: boolean
+        oidc:
+          type: boolean
+        passkey:
+          type: boolean
+        totp:
+          type: boolean
+        emailCode:
+          type: boolean
+    RegistrationSettings:
+      type: object
+      required: [enabled, requireEmailVerification]
+      properties:
+        enabled:
+          type: boolean
+        requireEmailVerification:
+          type: boolean
+    ServerSettings:
+      type: object
+      required: [registration, defaultQuotaBytes, methods]
+      properties:
+        registration:
+          $ref: "#/components/schemas/RegistrationSettings"
+        defaultQuotaBytes:
+          type: integer
+          minimum: 0
+        methods:
+          $ref: "#/components/schemas/AuthMethodSettings"
+    AuthConfig:
+      type: object
+      required: [registration, methods, emailConfigured, passkey]
+      properties:
+        registration:
+          $ref: "#/components/schemas/RegistrationSettings"
+        methods:
+          $ref: "#/components/schemas/AuthMethodSettings"
+        emailConfigured:
+          type: boolean
+        passkey:
+          type: object
+          required: [rpId, rpName]
+          properties:
+            rpId:
+              type: string
+            rpName:
+              type: string
+    Usage:
+      type: object
+      required: [usedBytes, docsBytes, webdavBytes, quotaBytes, remainingBytes, docCount]
+      properties:
+        usedBytes:
+          type: integer
+          minimum: 0
+        docsBytes:
+          type: integer
+          minimum: 0
+        webdavBytes:
+          type: integer
+          minimum: 0
+        quotaBytes:
+          type: integer
+          minimum: 0
+        remainingBytes:
+          type: integer
+          minimum: 0
+        docCount:
+          type: integer
+          minimum: 0
+    AccountSecurity:
+      type: object
+      required: [hasPassword, emailVerified, totpEnabled, recoveryCodesRemaining, passkeyCount]
+      properties:
+        hasPassword:
+          type: boolean
+        emailVerified:
+          type: boolean
+        totpEnabled:
+          type: boolean
+        recoveryCodesRemaining:
+          type: integer
+          minimum: 0
+        passkeyCount:
+          type: integer
+          minimum: 0
+    AccountResponse:
+      type: object
+      required: [user, usage, security, csrfToken]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        usage:
+          $ref: "#/components/schemas/Usage"
+        security:
+          $ref: "#/components/schemas/AccountSecurity"
+        csrfToken:
+          type: string
+    AccountUpdateResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        emailVerificationSent:
+          type: boolean
+        emailVerified:
+          type: boolean
+        expiresAt:
+          type: integer
+    TotpStatus:
+      type: object
+      required: [enabled, recoveryCodesRemaining]
+      properties:
+        enabled:
+          type: boolean
+        recoveryCodesRemaining:
+          type: integer
+          minimum: 0
+    TotpSetup:
+      type: object
+      required: [secret, otpauthUrl, expiresInSeconds, expiresAt]
+      properties:
+        secret:
+          type: string
+        otpauthUrl:
+          type: string
+        expiresInSeconds:
+          type: integer
+        expiresAt:
+          type: integer
+    TotpConfirmRequest:
+      type: object
+      properties:
+        code:
+          type: string
+        recoveryCode:
+          type: string
+        password:
+          type: string
+    Passkey:
+      type: object
+      required: [id, credentialId, name, alg, signCount, createdAt]
+      properties:
+        id:
+          type: string
+        credentialId:
+          type: string
+        name:
+          type: string
+        alg:
+          type: integer
+          enum: [-7, -257]
+        signCount:
+          type: integer
+          minimum: 0
+        createdAt:
+          type: integer
+        lastUsedAt:
+          type: integer
+        transports:
+          type: array
+          items:
+            type: string
+    PasskeyLoginOptions:
+      type: object
+      required: [challenge, rpId, timeout, userVerification, allowCredentials]
+      properties:
+        challenge:
+          type: string
+        rpId:
+          type: string
+        timeout:
+          type: integer
+        userVerification:
+          type: string
+        allowCredentials:
+          type: array
+          items:
+            type: object
+            required: [type, id]
+            properties:
+              type:
+                const: public-key
+              id:
+                type: string
+              transports:
+                type: array
+                items:
+                  type: string
+    PasskeyRegisterOptions:
+      type: object
+      required: [challenge, rp, user, pubKeyCredParams, timeout, attestation, excludeCredentials]
+      properties:
+        challenge:
+          type: string
+        rp:
+          type: object
+          required: [name, id]
+          properties:
+            name:
+              type: string
+            id:
+              type: string
+        user:
+          type: object
+          required: [id, name, displayName]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            displayName:
+              type: string
+        pubKeyCredParams:
+          type: array
+          items:
+            type: object
+            required: [type, alg]
+            properties:
+              type:
+                const: public-key
+              alg:
+                type: integer
+        timeout:
+          type: integer
+        attestation:
+          const: none
+        excludeCredentials:
+          type: array
+          items:
+            type: object
+            required: [type, id]
+            properties:
+              type:
+                const: public-key
+              id:
+                type: string
+              transports:
+                type: array
+                items:
+                  type: string
+    PasskeyAttestationRequest:
+      type: object
+      required: [challenge, credential]
+      properties:
+        challenge:
+          type: string
+        name:
+          type: string
+        credentialId:
+          type: string
+        credential:
+          type: object
+          required: [id, response]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            response:
+              type: object
+              required: [clientDataJSON, attestationObject]
+              properties:
+                clientDataJSON:
+                  type: string
+                  description: base64url encoded JSON
+                attestationObject:
+                  type: string
+                  description: base64url encoded CBOR (fmt must be none)
+                transports:
+                  type: array
+                  items:
+                    type: string
+    PasskeyAssertionRequest:
+      type: object
+      required: [challenge, credentialId, response]
+      properties:
+        challenge:
+          type: string
+        credentialId:
+          type: string
+        response:
+          type: object
+          required: [clientDataJSON, authenticatorData, signature]
+          properties:
+            clientDataJSON:
+              type: string
+            authenticatorData:
+              type: string
+            signature:
+              type: string
+            userHandle:
+              type: string
+    AvatarResponse:
+      type: object
+      required: [user, avatarUrl]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        avatarUrl:
+          type: [string, "null"]
+    AdminUser:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [quotaBytesOverride, effectiveQuotaBytes, usedBytes, docsBytes, webdavBytes, docCount, passkeyCount, recoveryCodesRemaining]
+          properties:
+            quotaBytesOverride:
+              type: [integer, "null"]
+            effectiveQuotaBytes:
+              type: integer
+            usedBytes:
+              type: integer
+            docsBytes:
+              type: integer
+            webdavBytes:
+              type: integer
+            docCount:
+              type: integer
+            passkeyCount:
+              type: integer
+            recoveryCodesRemaining:
+              type: integer
+    AdminSettingsResponse:
+      type: object
+      required: [settings, emailConfigured, runtime]
+      properties:
+        settings:
+          $ref: "#/components/schemas/ServerSettings"
+        emailConfigured:
+          type: boolean
+        runtime:
+          type: object
+          properties:
+            quotaBytes:
+              type: integer
+            oidcConfigured:
+              type: boolean
+            database:
+              type: string
+              enum: [sqlite]
+    SettingsPatch:
+      type: object
+      properties:
+        settings:
+          $ref: "#/components/schemas/ServerSettings"
+        registration:
+          $ref: "#/components/schemas/RegistrationSettings"
+        defaultQuotaBytes:
+          type: integer
+          minimum: 0
+        methods:
+          $ref: "#/components/schemas/AuthMethodSettings"
+    AuditEvent:
+      type: object
+      additionalProperties: true
+      required: [ts, action, outcome]
+      properties:
+        ts:
+          type: integer
+        action:
+          type: string
+        actor:
+          type: string
+        target:
+          type: string
+        outcome:
+          type: string
+          enum: [allow, deny, info]
+        reason:
+          type: string
+        correlation_id:
+          type: string
+        ip:
+          type: string
+        metadata:
+          type: object
+          additionalProperties:
+            type: [string, number, boolean]
     HealthResponse:
       type: object
       required: [ok, name, version, protocol, stats]
