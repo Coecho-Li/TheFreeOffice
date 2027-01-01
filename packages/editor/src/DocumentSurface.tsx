@@ -6,13 +6,22 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
+  FIRST_SECTION_ID,
   evaluateCellValue,
   formatCellDisplay,
+  resolvePageSetup,
   type CalcCellStyle,
   type DocData,
+  type HeaderFooterFieldName,
+  type HeaderFooterSet,
+  type HeaderFooterSlot,
+  type PageNumberFormat,
   type Permission,
+  type ResolvedPageSetup,
   type TextAlign,
-  type WriterBlock
+  type WriterBlock,
+  type WriterSection,
+  type WriterSectionStartType
 } from "@tfo/core";
 
 export interface SurfaceProps {
@@ -88,37 +97,255 @@ function AutoTextarea({
 
 /* ---------------------------------- Writer --------------------------------- */
 
-const PAGE_CONTENT_UNITS = 880;
+const MM_PER_PX = 25.4 / 96;
 
-function blockUnits(b: WriterBlock): number {
-  if (b.type === "table") {
-    const rows = b.rows?.length ?? 1;
-    return rows * 34 + 24;
+const SECTION_START_LABEL_KEYS: Record<WriterSectionStartType, string> = {
+  continuous: "sectionStartContinuous",
+  nextPage: "sectionStartNextPage",
+  nextColumn: "sectionStartNextColumn",
+  evenPage: "sectionStartEvenPage",
+  oddPage: "sectionStartOddPage"
+};
+
+export interface WriterPageModel {
+  key: string;
+  blocks: WriterBlock[];
+  setup: ResolvedPageSetup;
+  sectionId: string;
+  sectionIndex: number;
+  pageInSection: number;
+  pageNumber: number;
+}
+
+interface WriterContentBox {
+  paddingTop: number;
+  paddingRight: number;
+  paddingBottom: number;
+  paddingLeft: number;
+  contentWidth: number;
+  contentHeight: number;
+  columnCount: number;
+  columnGap: number;
+  columnWidth: number;
+}
+
+function writerContentBox(setup: ResolvedPageSetup): WriterContentBox {
+  const gutterLeft = setup.gutterPosition === "left" ? setup.gutter : 0;
+  const gutterRight = setup.gutterPosition === "right" ? setup.gutter : 0;
+  const gutterTop = setup.gutterPosition === "top" ? setup.gutter : 0;
+  const paddingTop = setup.margins.top + gutterTop;
+  const paddingRight = setup.margins.right + gutterRight;
+  const paddingBottom = setup.margins.bottom;
+  const paddingLeft = setup.margins.left + gutterLeft;
+  const contentWidth = Math.max(10, setup.widthMm - paddingLeft - paddingRight);
+  const contentHeight = Math.max(10, setup.heightMm - paddingTop - paddingBottom);
+  const columnCount = Math.max(1, Math.min(12, Math.round(setup.columns.count || 1)));
+  const columnGap = Math.max(0, setup.columns.gapMm || 0);
+  const columnWidth = Math.max(10, (contentWidth - columnGap * (columnCount - 1)) / columnCount);
+  return { paddingTop, paddingRight, paddingBottom, paddingLeft, contentWidth, contentHeight, columnCount, columnGap, columnWidth };
+}
+
+function measureBlockHeightMm(block: WriterBlock, columnWidthMm: number): number {
+  if (block.type === "pageBreak" || block.type === "sectionBreak") return 7;
+  if (block.type === "table") {
+    const rows = block.rows?.length ?? 1;
+    return rows * 8 + 4;
   }
-  const base = b.type === "heading" ? 44 - Math.min(b.level ?? 1, 3) * 4 : 30;
-  const charsPerLine = b.fontSize && b.fontSize > 20 ? 42 : 72;
-  const lines = Math.max(1, Math.ceil((b.text.length || 1) / charsPerLine));
-  const lineHeight = (b.type === "heading" ? 1.32 : 1.55) * (b.lineSpacing ?? 1);
-  return lines * base * lineHeight + (b.type === "heading" ? 18 : 12) + (b.spaceBefore ?? 0) + (b.spaceAfter ?? 0);
+  const fontSizePx = block.fontSize ?? (block.type === "heading" ? (block.level === 1 ? 30 : block.level === 2 ? 24 : 19) : 15.5);
+  const fontSizeMm = fontSizePx * MM_PER_PX;
+  const lineHeight = (block.type === "heading" ? 1.28 : 1.55) * (block.lineSpacing ?? 1);
+  const avgCharMm = Math.max(1.6, fontSizeMm * (block.type === "heading" ? 0.58 : 0.52));
+  const usableWidth = Math.max(10, columnWidthMm - (block.indent ?? 0) * 22 * MM_PER_PX);
+  const charsPerLine = Math.max(1, Math.floor(usableWidth / avgCharMm));
+  const textLength = Math.max(1, block.text.length);
+  const lines = Math.max(1, Math.ceil(textLength / charsPerLine));
+  const spacing = ((block.spaceBefore ?? 0) + (block.spaceAfter ?? 0)) * MM_PER_PX + (block.type === "heading" ? 3 : 2);
+  return lines * fontSizeMm * lineHeight + spacing;
+}
+
+/**
+ * Geometry-driven page preview layout. Real LOK layout/pagination is still a
+ * follow-up; this model-driven approximation uses resolved mm geometry,
+ * column count and explicit page/section break nodes.
+ */
+export function layoutWriterPages(doc: DocData): WriterPageModel[] {
+  const writer = doc.writer;
+  const blocks = writer?.blocks ?? [];
+  const sections = writer?.sections ?? [];
+  const firstSetup = resolvePageSetup(writer?.page);
+  const pages: WriterPageModel[] = [];
+
+  const makePage = (
+    setup: ResolvedPageSetup,
+    sectionId: string,
+    sectionIndex: number,
+    pageInSection: number,
+    pageNumber: number,
+    blocksForPage: WriterBlock[] = []
+  ): WriterPageModel => ({
+    key: `${sectionId}-${sectionIndex}-${pageNumber}`,
+    blocks: blocksForPage,
+    setup,
+    sectionId,
+    sectionIndex,
+    pageInSection,
+    pageNumber
+  });
+
+  let page = makePage(firstSetup, FIRST_SECTION_ID, 0, 0, firstSetup.pageNumbering.start ?? 1);
+  let flowSetup = firstSetup;
+  let flowSectionId = FIRST_SECTION_ID;
+  let flowSectionIndex = 0;
+  let geom = writerContentBox(flowSetup);
+  let capacity = geom.contentHeight * geom.columnCount;
+  let used = 0;
+
+  const startNewPage = (setup: ResolvedPageSetup, sectionId: string, sectionIndex: number, pageInSection: number, pageNumber: number) => {
+    pages.push(page);
+    page = makePage(setup, sectionId, sectionIndex, pageInSection, pageNumber);
+    flowSetup = setup;
+    flowSectionId = sectionId;
+    flowSectionIndex = sectionIndex;
+    geom = writerContentBox(flowSetup);
+    capacity = geom.contentHeight * geom.columnCount;
+    used = 0;
+  };
+
+  for (const block of blocks) {
+    if (block.type === "pageBreak") {
+      page.blocks.push(block);
+      used += measureBlockHeightMm(block, geom.columnWidth);
+      const nextPageInSection = flowSectionId === page.sectionId ? page.pageInSection + 1 : 1;
+      const nextPageNumber = page.pageNumber + 1;
+      startNewPage(flowSetup, flowSectionId, flowSectionIndex, nextPageInSection, nextPageNumber);
+      continue;
+    }
+    if (block.type === "sectionBreak") {
+      page.blocks.push(block);
+      used += measureBlockHeightMm(block, geom.columnWidth);
+      const sectionArrayIndex = sections.findIndex((item) => item.id === block.sectionId);
+      const nextSection: WriterSection | undefined = sectionArrayIndex >= 0 ? sections[sectionArrayIndex] : undefined;
+      const nextSetup = nextSection ? resolvePageSetup(nextSection.page) : flowSetup;
+      const nextStartType: WriterSectionStartType = nextSection?.startType ?? "nextPage";
+      const nextSectionId = nextSection?.id ?? flowSectionId;
+      const nextSectionIndex = sectionArrayIndex >= 0 ? sectionArrayIndex + 1 : flowSectionIndex;
+      if (nextStartType === "continuous") {
+        flowSetup = nextSetup;
+        flowSectionId = nextSectionId;
+        flowSectionIndex = nextSectionIndex;
+        geom = writerContentBox(flowSetup);
+        capacity = geom.contentHeight * geom.columnCount;
+      } else {
+        const nextPageNumber = nextSetup.pageNumbering.start ?? page.pageNumber + 1;
+        startNewPage(nextSetup, nextSectionId, nextSectionIndex, 0, nextPageNumber);
+      }
+      continue;
+    }
+    const height = measureBlockHeightMm(block, geom.columnWidth);
+    if (page.blocks.length > 0 && used + height > capacity) {
+      const nextPageInSection = flowSectionId === page.sectionId ? page.pageInSection + 1 : 1;
+      startNewPage(flowSetup, flowSectionId, flowSectionIndex, nextPageInSection, page.pageNumber + 1);
+    }
+    page.blocks.push(block);
+    used += height;
+  }
+  if (page.blocks.length > 0 || pages.length === 0) pages.push(page);
+  return pages;
 }
 
 export function paginateWriter(doc: DocData): WriterBlock[][] {
-  const blocks = doc.writer?.blocks ?? [];
-  const pages: WriterBlock[][] = [];
-  let current: WriterBlock[] = [];
-  let used = 0;
-  for (const block of blocks) {
-    const units = blockUnits(block);
-    if (current.length > 0 && used + units > PAGE_CONTENT_UNITS) {
-      pages.push(current);
-      current = [];
-      used = 0;
+  return layoutWriterPages(doc).map((page) => page.blocks);
+}
+
+const ROMAN_NUMERALS: Array<[number, string]> = [
+  [1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"],
+  [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]
+];
+
+function toRoman(value: number): string {
+  let n = Math.max(1, Math.trunc(value));
+  let out = "";
+  for (const [amount, token] of ROMAN_NUMERALS) {
+    while (n >= amount) {
+      out += token;
+      n -= amount;
     }
-    current.push(block);
-    used += units;
   }
-  if (current.length > 0 || pages.length === 0) pages.push(current);
-  return pages;
+  return out;
+}
+
+function toLetters(value: number): string {
+  let n = Math.max(1, Math.trunc(value));
+  let out = "";
+  while (n > 0) {
+    n -= 1;
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  }
+  return out;
+}
+
+function toChineseNumber(value: number, legal: boolean): string {
+  const n = Math.max(0, Math.trunc(value));
+  if (n >= 100000) return String(n);
+  if (n === 0) return legal ? "零" : "零";
+  const digits = legal ? ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"] : ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+  const units = legal ? ["", "拾", "佰", "仟", "萬"] : ["", "十", "百", "千", "万"];
+  const text = String(n);
+  let out = "";
+  let zeroPending = false;
+  for (let i = 0; i < text.length; i++) {
+    const digit = Number(text[i]);
+    const unit = units[text.length - 1 - i] ?? "";
+    if (digit === 0) {
+      zeroPending = true;
+      continue;
+    }
+    if (zeroPending && out) out += digits[0] ?? "";
+    zeroPending = false;
+    out += (digits[digit] ?? "") + unit;
+  }
+  return out;
+}
+
+export function formatPageNumber(value: number, format: PageNumberFormat): string {
+  const n = Math.max(1, Math.trunc(Number.isFinite(value) ? value : 1));
+  switch (format) {
+    case "decimalZero":
+      return String(n).padStart(2, "0");
+    case "upperRoman":
+      return toRoman(n);
+    case "lowerRoman":
+      return toRoman(n).toLowerCase();
+    case "upperLetter":
+      return toLetters(n);
+    case "lowerLetter":
+      return toLetters(n).toLowerCase();
+    case "chineseCounting":
+      return toChineseNumber(n, false);
+    case "chineseLegal":
+      return toChineseNumber(n, true);
+    case "decimal":
+    default:
+      return String(n);
+  }
+}
+
+function resolveFieldText(field: HeaderFooterFieldName, pageNumber: number, totalPages: number, format: PageNumberFormat): string {
+  if (field === "PAGE") return formatPageNumber(pageNumber, format);
+  if (field === "NUMPAGES") return formatPageNumber(totalPages, format);
+  // DATE and TIME are intentionally safe placeholders; the model contains no
+  // evaluated clock value and the UI must not invent one.
+  return `{${field}}`;
+}
+
+function pickHeaderFooterSlot(set: HeaderFooterSet, setup: ResolvedPageSetup, page: WriterPageModel): HeaderFooterSlot | null {
+  let variant: "default" | "first" | "even" = "default";
+  if (setup.differentFirstPage && page.pageInSection === 0) variant = "first";
+  else if (setup.oddEven) variant = page.pageNumber % 2 === 0 ? "even" : "default";
+  const slot = set[variant];
+  if (!slot || !slot.enabled || slot.paragraphs.length === 0) return null;
+  return slot;
 }
 
 const FONT_STACKS: Record<string, string> = {
@@ -142,6 +369,7 @@ function WriterBlockView({
   setTableCell,
   addBlockAfter,
   deleteBlock,
+  breakDetail,
   onEnterEmpty
 }: {
   block: WriterBlock;
@@ -152,12 +380,47 @@ function WriterBlockView({
   t: SurfaceProps["t"];
   onSelect: (id: string) => void;
   replaceText: (id: string, next: string) => void;
-  updateBlock: (id: string, patch: Record<string, unknown>) => void;
   setTableCell: SurfaceProps["setTableCell"];
   addBlockAfter: (id: string, type?: "paragraph" | "heading" | "list") => void;
   deleteBlock: (id: string) => void;
+  breakDetail?: string;
   onEnterEmpty?: () => void;
 }) {
+  if (block.type === "pageBreak" || block.type === "sectionBreak") {
+    const label = block.type === "pageBreak" ? t("pageBreakBlock") : t("sectionBreakBlock");
+    const ariaLabel = breakDetail ? `${label} ${breakDetail}` : label;
+    return (
+      <div
+        className={`doc-block doc-block-break doc-block-${block.type}${selected ? " is-selected" : ""}`}
+        data-block-id={block.id}
+        onClick={() => onSelect(block.id)}
+      >
+        <button
+          type="button"
+          className="doc-break-btn"
+          aria-label={ariaLabel}
+          aria-pressed={selected}
+          title={ariaLabel}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect(block.id);
+          }}
+          onFocus={() => onSelect(block.id)}
+          onKeyDown={(e) => {
+            if (readonly) return;
+            if (e.key === "Delete" || e.key === "Backspace") {
+              e.preventDefault();
+              e.stopPropagation();
+              deleteBlock(block.id);
+            }
+          }}
+        >
+          <span className="doc-break-label">{label}</span>
+          {breakDetail && <span className="doc-break-detail">{breakDetail}</span>}
+        </button>
+      </div>
+    );
+  }
   const defaultSize = block.type === "heading" ? (block.level === 1 ? 30 : block.level === 2 ? 24 : 19) : 15.5;
   const style: CSSProperties = {
     textAlign: (block.align ?? "left") as TextAlign,
@@ -251,70 +514,133 @@ function WriterBlockView({
 }
 
 function WriterSurface(props: SurfaceProps) {
-  const { doc, permission, locale, selectedId, zoom, t } = props;
+  const { doc, permission, selectedId, zoom, t } = props;
   const readonly = permission === "viewer";
-  const pages = useMemo(() => paginateWriter(doc), [doc]);
-  const dateLabel = useMemo(() => new Date().toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" }), [locale]);
+  const pages = useMemo(() => layoutWriterPages(doc), [doc]);
   const blocks = doc.writer?.blocks ?? [];
-  const pageSetup = doc.writer?.page;
-  const margin = pageSetup?.margin ?? 20;
-  const pageStyle: CSSProperties = {
-    padding: `${Math.max(26, Math.min(64, margin * 2.4))}px ${Math.max(28, Math.min(78, margin * 3.3))}px ${Math.max(22, Math.min(48, margin * 1.8))}px`
+  const sections = doc.writer?.sections ?? [];
+  const totalPages = pages.length;
+  const sectionInfo = useMemo(() => {
+    const map = new Map<string, { number: number; startType: WriterSectionStartType }>();
+    let index = 0;
+    for (const block of blocks) {
+      if (block.type !== "sectionBreak") continue;
+      const byId = sections.find((item) => item.id === block.sectionId);
+      const section = byId ?? sections[index];
+      map.set(block.id, { number: index + 2, startType: section?.startType ?? "nextPage" });
+      index++;
+    }
+    return map;
+  }, [blocks, sections]);
+
+  const renderSlot = (slot: HeaderFooterSlot, page: WriterPageModel) => {
+    const setup = page.setup;
+    return slot.paragraphs.map((paragraph, pi) => (
+      <p key={pi} className="writer-hf-line" style={{ textAlign: paragraph.align ?? "left" }}>
+        {paragraph.runs.map((run, ri) =>
+          run.field !== undefined ? (
+            <span key={ri} className="writer-hf-field" data-field={run.field}>
+              {resolveFieldText(run.field, page.pageNumber, totalPages, setup.pageNumbering.format)}
+            </span>
+          ) : (
+            <span key={ri}>{run.text}</span>
+          )
+        )}
+      </p>
+    ));
   };
+
   return (
     <div className="doc-pages" style={{ "--tfo-zoom": zoom } as CSSProperties}>
-      {pages.map((pageBlocks, pageIndex) => (
-        <section
-          key={pageIndex}
-          className={`doc-page writer-page writer-page-${pageSetup?.orientation ?? "portrait"}`}
-          data-paper={pageSetup?.size ?? "a4"}
-          style={pageStyle}
-          aria-label={`${t("page")} ${pageIndex + 1}`}
-        >
-          <div className="writer-page-meta">
-            <span>{pageSetup?.header || doc.title}</span>
-            <span>{dateLabel}</span>
-          </div>
-          <div className="writer-page-body">
-            {pageBlocks.map((block) => {
-              const gi = blocks.findIndex((b) => b.id === block.id);
-              let listNumber = 1;
-              if (block.type === "list" && block.listStyle === "number") {
-                for (let k = gi - 1; k >= 0 && blocks[k]?.type === "list" && blocks[k]?.listStyle === "number"; k--) listNumber++;
+      {pages.map((page, pageIndex) => {
+        const setup = page.setup;
+        const geom = writerContentBox(setup);
+        const headerSlot = pickHeaderFooterSlot(setup.headers, setup, page);
+        const footerSlot = pickHeaderFooterSlot(setup.footers, setup, page);
+        const pageStyle: CSSProperties = {
+          width: `${setup.widthMm}mm`,
+          minHeight: `${setup.heightMm}mm`
+        };
+        const bodyStyle: CSSProperties = {
+          paddingTop: `${geom.paddingTop}mm`,
+          paddingRight: `${geom.paddingRight}mm`,
+          paddingBottom: `${geom.paddingBottom}mm`,
+          paddingLeft: `${geom.paddingLeft}mm`,
+          ...(geom.columnCount > 1
+            ? {
+                columnCount: geom.columnCount,
+                columnGap: `${geom.columnGap}mm`,
+                columnFill: "auto" as const,
+                columnRule: setup.columns.separator ? "1px solid rgba(100, 112, 134, 0.35)" : undefined
               }
-              return (
-                <WriterBlockView
-                  key={block.id}
-                  block={block}
-                  index={gi}
-                  listNumber={listNumber}
-                  selected={selectedId === block.id}
-                  readonly={readonly}
-                  t={t}
-                  onSelect={props.onSelect}
-                  replaceText={props.replaceText}
-                  updateBlock={props.updateBlock}
-                  setTableCell={props.setTableCell}
-                  addBlockAfter={props.addBlockAfter}
-                  deleteBlock={props.deleteBlock}
-                  onEnterEmpty={() => {
-                    if (blocks.length <= 1) return;
-                    const prev = blocks[Math.max(0, gi - 1)];
-                    props.deleteBlock(block.id);
-                    if (prev) props.onSelect(prev.id);
-                  }}
-                />
-              );
-            })}
-          </div>
-          <div className="writer-page-meta writer-page-footer">
-            <span>{pageSetup?.footer || doc.title}</span>
-            <span>
-              {t("page")} {pageIndex + 1} / {pages.length}
-            </span>
-          </div>
-        </section>
-      ))}
+            : {})
+        };
+        const headerStyle: CSSProperties = {
+          top: `${setup.headerDistance}mm`,
+          left: `${geom.paddingLeft}mm`,
+          right: `${geom.paddingRight}mm`
+        };
+        const footerStyle: CSSProperties = {
+          bottom: `${setup.footerDistance}mm`,
+          left: `${geom.paddingLeft}mm`,
+          right: `${geom.paddingRight}mm`
+        };
+        return (
+          <section
+            key={page.key}
+            className={`doc-page writer-page writer-page-${setup.orientation}`}
+            data-paper={setup.size}
+            data-section={page.sectionId}
+            style={pageStyle}
+            aria-label={`${t("page")} ${pageIndex + 1}`}
+          >
+            {headerSlot && (
+              <header className="writer-page-hf writer-page-header" style={headerStyle}>
+                {renderSlot(headerSlot, page)}
+              </header>
+            )}
+            <div className="writer-page-body" style={bodyStyle}>
+              {page.blocks.map((block) => {
+                const gi = blocks.findIndex((b) => b.id === block.id);
+                let listNumber = 1;
+                if (block.type === "list" && block.listStyle === "number") {
+                  for (let k = gi - 1; k >= 0 && blocks[k]?.type === "list" && blocks[k]?.listStyle === "number"; k--) listNumber++;
+                }
+                const info = sectionInfo.get(block.id);
+                const breakDetail = info
+                  ? `${t("sectionNumber", { number: info.number })} ${t(SECTION_START_LABEL_KEYS[info.startType])}`
+                  : undefined;
+                return (
+                  <WriterBlockView
+                    key={block.id}
+                    block={block}
+                    index={gi}
+                    listNumber={listNumber}
+                    selected={selectedId === block.id}
+                    readonly={readonly}
+                    t={t}
+                    onSelect={props.onSelect}
+                    replaceText={props.replaceText}
+                    setTableCell={props.setTableCell}
+                    addBlockAfter={props.addBlockAfter}
+                    deleteBlock={props.deleteBlock}
+                    breakDetail={block.type === "sectionBreak" ? breakDetail : undefined}
+                    onEnterEmpty={() => {
+                      if (blocks.length <= 1) return;
+                      props.deleteBlock(block.id);
+                    }}
+                  />
+                );
+              })}
+            </div>
+            {footerSlot && (
+              <footer className="writer-page-hf writer-page-footer-slot" style={footerStyle}>
+                {renderSlot(footerSlot, page)}
+              </footer>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }

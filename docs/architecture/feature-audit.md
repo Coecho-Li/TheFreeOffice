@@ -14,7 +14,7 @@
 - **后续版本**：v0 明确不实现或属于更大的独立能力域，已在路线图中登记。
 
 所有文档编辑命令由 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS`
-（33 项）单一事实来源定义；AI Agent 白名单直接引用同一常量。命令详情与
+（38 项）单一事实来源定义；AI Agent 白名单直接引用同一常量。命令详情与
 payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 
 ## 1. 通用客户端功能
@@ -23,7 +23,7 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | --- | --- | --- | --- | --- |
 | 新建 Writer/Calc/Impress/PDF 文档与模板入口 | 可用（参考引擎） | 主页模板卡片（空白文档、最近文档）；`createDocData` | `core:document applyCommand`；`packages/editor/src/OfficeApp.tsx` | 接入真实模板库与 LOK 文档创建 |
 | 打开/保存/另存/自动保存提示 | 可适配 | 文件菜单、保存按钮、`save.request`、WebDAV 同步 | `server:view-api collaboration`、`server:webdav lifecycle` | Host FAL/SAF 与 LOK 原生格式保存 |
-| 撤销/重做（每用户独立） | 可用（参考引擎） | `undo`/`redo`；顶部栏、Ribbon、`Ctrl+Z`/`Ctrl+Y` | `core:document per-user undo`，33 命令逆操作测试 | LOK undo manager 桥接 |
+| 撤销/重做（每用户独立） | 可用（参考引擎） | `undo`/`redo`；顶部栏、Ribbon、`Ctrl+Z`/`Ctrl+Y` | `core:document per-user undo`，38 命令逆操作测试 | LOK undo manager 桥接 |
 | 剪切/复制/粘贴 | 可用（参考引擎） | Ribbon 剪贴板组、命令面板 | `packages/editor/src/EditorWorkspace.tsx` | 原生剪贴板 MIME 与富文本/单元格区域 |
 | 查找/替换（单个/全部） | 可用（参考引擎） | `Ctrl+F`、查找栏、替换输入与按钮；覆盖 Writer/表格/Calc/Impress/PDF | `conformance/view-api-v0.cases.json`；`EditorWorkspace.tsx` | LOK search/replace API 与正则/格式选项 |
 | 打印与打印预览 | 可适配 | `Ctrl+P`、文件菜单打印、导出 HTML | `packages/editor/src/editor.css` print 样式 | 原生打印管线与分页预览 |
@@ -46,8 +46,9 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | 段落格式：对齐、缩进、行距、段前段后、项目符号/编号列表 | 可用（参考引擎） | `format.block`（`align`/`indent`/`lineSpacing`/`spaceBefore`/`spaceAfter`/`listStyle`）；Ribbon 段落组 | 同上 | LOK 段落属性与多级列表 |
 | 表格：插入、单元格编辑、增删行列 | 可用（参考引擎） | `writer.insertTable`、`table.setCell`、`table.addRow`、`table.deleteRow`、`table.addColumn`、`table.deleteColumn`；Ribbon 表格组 | `core:writer tables block movement page setup` | LOK 表格边框/合并单元格/列宽 |
 | 块移动、复制、删除 | 可用（参考引擎） | `writer.moveBlock`、`writer.insertBlock`、`writer.deleteBlock`；Ribbon/命令面板 | 同上 | LOK 拖放与结构树 |
-| 页面设置：纸张、方向、边距、页眉页脚 | 可用（参考引擎） | `writer.setPageSetup`；布局 Ribbon | 同上；`packages/editor/src/DocumentSurface.tsx` 分页与页眉页脚渲染 | LOK 页面样式、分节、页码字段 |
-| 分页、字数统计、大纲导航 | 可用（参考引擎） | 分页算法、左侧导航、审阅 Ribbon | `packages/editor/src/DocumentSurface.tsx`、`EditorWorkspace.tsx` | LOK 真实分页与目录/大纲 |
+| 页面设置：纸型预设/自定义尺寸、方向、四边距、装订线、页眉页脚距、首页/奇偶页不同 | 可用（参考引擎） | `writer.setPageSetup`、`writer.setHeaderFooter`；布局 Ribbon（纸型 A3/A4/A5/B5/16K/32K/Letter/自定义、mm 尺寸/边距/gutter/页眉页脚距、分栏、页码格式/起始页、default/first/even 页眉页脚与 PAGE/NUMPAGES/DATE/TIME 域按钮） | `core:writer tables block movement page setup`；`packages/core/test/page-format.test.ts`；`packages/editor/src/EditorWorkspace.tsx`、`DocumentSurface.tsx`（模型驱动页面/页眉页脚/分栏预览） | LOK 页面样式、真实排版与页眉页脚域求值；DATE/TIME 当前为安全占位 |
+| 分页、分栏、分节与页码 | 可用（参考引擎，模型驱动预览） | `writer.insertPageBreak`、`writer.addSectionBreak`、`writer.updateSection`、`writer.deleteSectionBreak`；插入/布局 Ribbon 的分页符/分节符按钮、节选择与起始类型、删除分节符、分栏与页码控件 | `packages/core/test/page-format.test.ts`；`packages/editor/src/DocumentSurface.tsx`（按 mm 纸型/边距/分栏/页眉页脚几何与显式分页/分节边界分页） | LOK 真实排版/分页与节继承；当前分页高度为近似估算，非 LOK 行级布局 |
+| 字数统计、大纲导航 | 可用（参考引擎） | 左侧导航、审阅 Ribbon；分页/分节符在导航中显示为独立节点 | `packages/editor/src/DocumentSurface.tsx`、`EditorWorkspace.tsx` | LOK 真实分页与目录/大纲 |
 | 内嵌图片、图表、文本框、绘图对象 | 后续版本 | 无 | — | 需 LOK 对象模型与二进制资源上传协议 |
 | 批注、修订/跟踪更改、拼写检查、邮件合并 | 后续版本 | 无 | — | 需新增语义命令与协议版本扩展 |
 
@@ -92,14 +93,14 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 
 ## 7. 审计结论与下一步
 
-1. v0 已把「用户可编辑语义命令集」扩展为 33 项并作为单一事实来源；AI 白名单、
+1. v0 已把「用户可编辑语义命令集」扩展为 38 项并作为单一事实来源；AI 白名单、
    View API Schema、规范、一致性用例与核心测试同步。
 2. Writer/Calc/Impress/PDF 的常用编辑、格式、结构、查找替换、导出与演示能力已
    在合成参考引擎中端到端可用；但所有「可用（参考引擎）」能力的生产状态仍是
    **可适配**，不得在 capabilities 中标记为真实 LOK「可用」。
 3. 下一步优先级：
    - 在 GitHub Actions 接入 LOK 构建，按 `docs/architecture/engine-adapter.md`
-     将 33 项命令映射到 `EnginePort`/`KitSession`；
+     将 38 项命令映射到 `EnginePort`/`KitSession`；
    - Qt6/Android Host 与原生剪贴板、打印、文件选择；
    - Writer 内联图片/批注/修订、Calc 多工作表/完整公式、Impress 形状/母版、
      PDF 手术层；

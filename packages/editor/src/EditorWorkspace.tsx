@@ -9,22 +9,57 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   applyCommand,
   autoSumFormula,
+  COLUMN_COUNT_MAX,
+  COLUMN_COUNT_MIN,
+  COLUMN_GAP_MAX_MM,
+  COLUMN_GAP_MIN_MM,
   exportDocument,
   exportOfficeFile,
+  FIRST_SECTION_ID,
+  FOOTER_DISTANCE_MAX_MM,
+  FOOTER_DISTANCE_MIN_MM,
+  GUTTER_MAX_MM,
+  GUTTER_MIN_MM,
+  HEADER_DISTANCE_MAX_MM,
+  HEADER_DISTANCE_MIN_MM,
+  HEADER_FOOTER_FIELD_NAMES,
+  HEADER_FOOTER_MAX_SLOT_TEXT,
+  HEADER_FOOTER_VARIANTS,
   newId,
   officeFormatsForKind,
+  PAGE_MARGIN_MAX_MM,
+  PAGE_MARGIN_MIN_MM,
+  PAGE_NUMBER_FORMATS,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+  PAGE_SIZE_MAX_MM,
+  PAGE_SIZE_MIN_MM,
+  PAPER_PRESETS,
   plainText,
+  resolvePageSetup,
+  WRITER_SECTION_START_TYPES,
   type AiAttribution,
   type AiDocumentCommand,
   type CalcCellStyle,
   type DocData,
   type DocKind,
   type ExportFormat,
+  type GutterPosition,
+  type HeaderFooterFieldName,
+  type HeaderFooterParagraph,
+  type HeaderFooterRun,
+  type HeaderFooterSlot,
+  type HeaderFooterVariant,
   type OfficeFormat,
+  type PageNumberFormat,
+  type PaperPreset,
   type Permission,
+  type ResolvedPageSetup,
   type Slide,
   type ViewApiClient,
-  type WriterBlock
+  type WriterBlock,
+  type WriterSection,
+  type WriterSectionStartType
 } from "@tfo/core";
 import { A11yMirror } from "./A11yMirror.tsx";
 import { AiSidebar } from "./AiSidebar.tsx";
@@ -113,6 +148,159 @@ const TAB_LABEL: Record<RibbonTab, string> = {
 
 const FONT_FAMILIES = ["Inter", "Noto Sans", "Noto Serif", "Liberation Serif", "Carlito", "Caladea"];
 const FONT_SIZES = [11, 12, 14, 16, 18, 19, 20, 24, 28, 30, 32, 36, 40];
+
+const PAPER_PRESET_LABEL_KEYS: Record<PaperPreset, string> = {
+  a3: "paperA3",
+  a4: "paperA4",
+  a5: "paperA5",
+  b5: "paperB5",
+  "16k": "paper16k",
+  "32k": "paper32k",
+  letter: "paperLetter",
+  custom: "paperCustom"
+};
+
+const PAGE_NUMBER_FORMAT_LABEL_KEYS: Record<PageNumberFormat, string> = {
+  decimal: "formatDecimal",
+  decimalZero: "formatDecimalZero",
+  upperRoman: "formatUpperRoman",
+  lowerRoman: "formatLowerRoman",
+  upperLetter: "formatUpperLetter",
+  lowerLetter: "formatLowerLetter",
+  chineseCounting: "formatChineseCounting",
+  chineseLegal: "formatChineseLegal"
+};
+
+const SECTION_START_LABEL_KEYS: Record<WriterSectionStartType, string> = {
+  continuous: "sectionStartContinuous",
+  nextPage: "sectionStartNextPage",
+  nextColumn: "sectionStartNextColumn",
+  evenPage: "sectionStartEvenPage",
+  oddPage: "sectionStartOddPage"
+};
+
+const SLOT_LABEL_KEYS: Record<HeaderFooterVariant, string> = {
+  default: "slotDefault",
+  first: "slotFirst",
+  even: "slotEven"
+};
+
+function formatNumberValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "";
+  return String(Math.round(value * 1000) / 1000);
+}
+
+function RibbonNumber({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  disabled,
+  allowEmpty = false,
+  placeholder,
+  onCommit
+}: {
+  label: string;
+  value: number | null;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled?: boolean;
+  allowEmpty?: boolean;
+  placeholder?: string;
+  onCommit: (value: number | null) => void;
+}) {
+  const [draft, setDraft] = useState(() => formatNumberValue(value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setDraft(formatNumberValue(value));
+  }, [value]);
+  return (
+    <label className="ribbon-field">
+      <span>{label}</span>
+      <input
+        className="ribbon-number"
+        type="number"
+        inputMode="decimal"
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        disabled={disabled}
+        placeholder={placeholder}
+        aria-label={label}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === "") {
+            if (allowEmpty) onCommit(null);
+            return;
+          }
+          const next = Number(raw);
+          if (Number.isFinite(next)) onCommit(next);
+        }}
+        onBlur={() => {
+          focused.current = false;
+          setDraft(formatNumberValue(value));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+      />
+    </label>
+  );
+}
+
+function headerFooterSlotText(slot: HeaderFooterSlot): string {
+  return slot.paragraphs
+    .map((paragraph) => paragraph.runs.map((run) => (run.field !== undefined ? `{${run.field}}` : run.text ?? "")).join(""))
+    .join("\n");
+}
+
+function cloneHeaderFooterParagraph(paragraph: HeaderFooterParagraph): HeaderFooterParagraph {
+  const out: HeaderFooterParagraph = {
+    runs: paragraph.runs.map((run): HeaderFooterRun => (run.field !== undefined ? { field: run.field } : { text: run.text ?? "" }))
+  };
+  if (paragraph.align !== undefined) out.align = paragraph.align;
+  return out;
+}
+
+/**
+ * Convert editable slot text back to structured paragraphs. Unchanged
+ * paragraphs keep their exact existing runs/alignment; edited lines tokenize
+ * known field markers into field runs (never legacy-only plain text) while
+ * preserving paragraph alignment.
+ */
+function buildHeaderFooterSlot(text: string, previous: HeaderFooterSlot): HeaderFooterSlot {
+  if (!text) return { enabled: false, paragraphs: [] };
+  const lines = text.split("\n");
+  const previousLines = previous.paragraphs.map((paragraph) =>
+    paragraph.runs.map((run) => (run.field !== undefined ? `{${run.field}}` : run.text ?? "")).join("")
+  );
+  const paragraphs: HeaderFooterParagraph[] = lines.map((line, index) => {
+    const oldParagraph = previous.paragraphs[index];
+    if (oldParagraph && previousLines[index] === line) return cloneHeaderFooterParagraph(oldParagraph);
+    const runs: HeaderFooterRun[] = [];
+    const fieldPattern = /\{(PAGE|NUMPAGES|DATE|TIME)\}/g;
+    let cursor = 0;
+    let match: RegExpExecArray | null = fieldPattern.exec(line);
+    while (match !== null) {
+      if (match.index > cursor) runs.push({ text: line.slice(cursor, match.index) });
+      runs.push({ field: match[1] as HeaderFooterFieldName });
+      cursor = match.index + match[0].length;
+      match = fieldPattern.exec(line);
+    }
+    if (cursor < line.length) runs.push({ text: line.slice(cursor) });
+    const paragraph: HeaderFooterParagraph = { runs };
+    if (oldParagraph?.align !== undefined) paragraph.align = oldParagraph.align;
+    return paragraph;
+  });
+  return { enabled: true, paragraphs };
+}
 
 function kindIcon(kind: DocKind, size = 18) {
   if (kind === "calc") return <IconCalc size={size} />;
@@ -279,7 +467,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [presentIndex, setPresentIndex] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [selectedSectionId, setSelectedSectionId] = useState<string>(FIRST_SECTION_ID);
+  const [newSectionStartType, setNewSectionStartType] = useState<WriterSectionStartType>("nextPage");
+  const [commandFeedback, setCommandFeedback] = useState<{ tone: "error" | "status"; message: string } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const commandFeedbackTimer = useRef<number | undefined>(undefined);
   const pendingSync = useRef<Set<string>>(new Set());
   const surfaceRef = useRef<HTMLElement | null>(null);
   const findReturnRef = useRef<HTMLElement | null>(null);
@@ -295,9 +487,24 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     toastTimer.current = window.setTimeout(() => setToast(""), 2400);
   }, []);
 
-  useEffect(() => {
-    return () => window.clearTimeout(toastTimer.current);
+  const showCommandFeedback = useCallback((tone: "error" | "status", message: string) => {
+    setCommandFeedback({ tone, message });
+    window.clearTimeout(commandFeedbackTimer.current);
+    commandFeedbackTimer.current = window.setTimeout(() => setCommandFeedback(null), tone === "error" ? 6000 : 2400);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(toastTimer.current);
+      window.clearTimeout(commandFeedbackTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selectedSectionId === FIRST_SECTION_ID) return;
+    const sections = doc?.writer?.sections ?? [];
+    if (!sections.some((section) => section.id === selectedSectionId)) setSelectedSectionId(FIRST_SECTION_ID);
+  }, [doc, selectedSectionId]);
 
   const { state, permission, rev } = useViewConnection(client, connect, (d) => {
     setDoc(d);
@@ -339,6 +546,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           ? t("reconnecting")
           : t("disconnected");
   const readonly = permission === "viewer";
+  const writerSections: WriterSection[] = doc?.kind === "writer" ? doc.writer?.sections ?? [] : [];
+  const selectedSection = writerSections.find((section) => section.id === selectedSectionId);
+  const writerPage: ResolvedPageSetup = resolvePageSetup(
+    selectedSection ? selectedSection.page : doc?.kind === "writer" ? doc.writer?.page : undefined
+  );
 
   /* ---------------------------- local commands ---------------------------- */
 
@@ -358,6 +570,105 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       }
     },
     [client, doc, readonly]
+  );
+
+  const runCommand = useCallback(
+    (kind: string, payload: Record<string, unknown>, successKey?: string): boolean => {
+      if (!doc || readonly) return false;
+      try {
+        const result = applyCommand(doc, kind, payload);
+        try {
+          client.sendCommand(kind, payload);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          showCommandFeedback("error", t("commandFailed", { message }));
+          return false;
+        }
+        setDoc(result.doc);
+        if (successKey) showCommandFeedback("status", t(successKey));
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        showCommandFeedback("error", t("commandFailed", { message }));
+        return false;
+      }
+    },
+    [client, doc, readonly, showCommandFeedback, t]
+  );
+
+  const applyWriterPagePatch = useCallback(
+    (patch: Record<string, unknown>, successKey = "pageSetupApplied"): boolean => {
+      if (doc?.kind !== "writer" || readonly) return false;
+      return runCommand("writer.setPageSetup", { ...patch, sectionId: selectedSectionId }, successKey);
+    },
+    [doc?.kind, readonly, runCommand, selectedSectionId]
+  );
+
+  const setHeaderFooterSlot = useCallback(
+    (kind: "header" | "footer", variant: HeaderFooterVariant, text: string) => {
+      if (doc?.kind !== "writer" || readonly) return;
+      const set = kind === "header" ? writerPage.headers : writerPage.footers;
+      const slot = buildHeaderFooterSlot(text, set[variant]);
+      runCommand("writer.setHeaderFooter", { sectionId: selectedSectionId, kind, variant, slot }, "headerFooterApplied");
+    },
+    [doc?.kind, readonly, runCommand, selectedSectionId, writerPage]
+  );
+
+  const insertHeaderFooterField = useCallback(
+    (kind: "header" | "footer", variant: HeaderFooterVariant, field: HeaderFooterFieldName) => {
+      if (doc?.kind !== "writer" || readonly) return;
+      const set = kind === "header" ? writerPage.headers : writerPage.footers;
+      setHeaderFooterSlot(kind, variant, `${headerFooterSlotText(set[variant])}{${field}}`);
+    },
+    [doc?.kind, readonly, setHeaderFooterSlot, writerPage]
+  );
+
+  const updateWriterColumns = useCallback(
+    (patch: { count?: number; gapMm?: number; separator?: boolean }) => {
+      if (doc?.kind !== "writer" || readonly) return;
+      const columns: Record<string, unknown> = {
+        count: writerPage.columns.count,
+        equalWidth: writerPage.columns.equalWidth,
+        gapMm: writerPage.columns.gapMm,
+        separator: writerPage.columns.separator,
+        ...patch
+      };
+      if (writerPage.columns.relativeWidths) columns.relativeWidths = [...writerPage.columns.relativeWidths];
+      if (patch.count !== undefined) {
+        columns.equalWidth = true;
+        delete columns.relativeWidths;
+      }
+      applyWriterPagePatch({ columns });
+    },
+    [applyWriterPagePatch, doc?.kind, readonly, writerPage.columns]
+  );
+
+  const updateSectionStartType = useCallback(
+    (startType: WriterSectionStartType) => {
+      if (doc?.kind !== "writer" || readonly || selectedSectionId === FIRST_SECTION_ID) return;
+      runCommand("writer.updateSection", { sectionId: selectedSectionId, startType }, "sectionUpdated");
+    },
+    [doc?.kind, readonly, runCommand, selectedSectionId]
+  );
+
+  const insertWriterBreak = useCallback(
+    (kind: "pageBreak" | "sectionBreak") => {
+      if (!doc || doc.kind !== "writer" || readonly) return;
+      const blocks = doc.writer?.blocks ?? [];
+      const selectedIndex = blocks.findIndex((block) => block.id === selectedId);
+      const index = selectedIndex >= 0 ? selectedIndex + 1 : blocks.length;
+      const id = newId("b");
+      if (kind === "pageBreak") {
+        if (runCommand("writer.insertPageBreak", { id, index }, "pageBreakInserted")) setSelectedId(id);
+        return;
+      }
+      const sectionId = newId("sec");
+      if (runCommand("writer.addSectionBreak", { id, sectionId, index, startType: newSectionStartType }, "sectionBreakInserted")) {
+        setSelectedId(id);
+        setSelectedSectionId(sectionId);
+      }
+    },
+    [doc, newSectionStartType, readonly, runCommand, selectedId]
   );
 
   const replaceText = useCallback(
@@ -417,12 +728,18 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       if (!doc || doc.kind !== "writer" || readonly) return;
       const blocks = doc.writer?.blocks ?? [];
       const index = blocks.findIndex((b) => b.id === targetId);
-      if (index < 0 || blocks.length <= 1) return;
+      if (index < 0) return;
+      const target = blocks[index]!;
       const neighbor = blocks[index + 1] ?? blocks[index - 1];
-      send("writer.deleteBlock", { targetId });
+      if (target.type === "sectionBreak") {
+        if (!runCommand("writer.deleteSectionBreak", { targetId }, "sectionBreakDeleted")) return;
+        if (selectedSectionId === target.sectionId) setSelectedSectionId(FIRST_SECTION_ID);
+      } else if (!runCommand("writer.deleteBlock", { targetId })) {
+        return;
+      }
       if (neighbor) setSelectedId(neighbor.id);
     },
-    [doc, readonly, send]
+    [doc, readonly, runCommand, selectedSectionId]
   );
 
   const setCell = useCallback(
@@ -479,13 +796,6 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     send("writer.insertTable", { id, afterId, rows, headerRow: true });
     setSelectedId(id);
   }, [doc, readonly, selectedId, send, writerBlock]);
-
-  const setPageSetup = useCallback(
-    (patch: { size?: "a4" | "letter"; orientation?: "portrait" | "landscape"; margin?: number; header?: string; footer?: string }) => {
-      send("writer.setPageSetup", patch);
-    },
-    [send]
-  );
 
   const tableOp = useCallback(
     (kind: "table.addRow" | "table.deleteRow" | "table.addColumn" | "table.deleteColumn") => {
@@ -1263,10 +1573,13 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   const tabs = TABS_BY_KIND[doc.kind];
   const headerSelected = doc.kind === "writer" ? writerBlock : undefined;
+  const writerBlocks = doc.writer?.blocks ?? [];
+  const selectedSectionBreak = selectedSection
+    ? writerBlocks.find((block) => block.type === "sectionBreak" && block.sectionId === selectedSection.id)
+    : undefined;
   const tableBlock = headerSelected?.type === "table" ? headerSelected : undefined;
   const selectedAlign = headerSelected?.align ?? "left";
   const defaultFontSize = headerSelected?.type === "heading" ? ((headerSelected.level ?? 1) === 1 ? 30 : (headerSelected.level ?? 1) === 2 ? 24 : 19) : 16;
-  const writerPage = doc.writer?.page ?? { size: "a4" as const, orientation: "portrait" as const, margin: 20, header: "", footer: "" };
   const calcSheet = doc.calc?.sheet;
   const calcParts = selectedId.split(",").map(Number);
   const calcSelRow = Number.isFinite(calcParts[0]) ? calcParts[0]! : 0;
@@ -1330,7 +1643,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   const renderHomeRibbon = () => {
     if (doc.kind === "writer") {
-      const canFormat = Boolean(headerSelected && !tableBlock);
+      const canFormat = Boolean(headerSelected && headerSelected.type !== "table" && headerSelected.type !== "pageBreak" && headerSelected.type !== "sectionBreak");
       return (
         <>
           <RibbonGroup label={t("clipboard")}>
@@ -1716,6 +2029,26 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             {ribbonButton({ icon: <IconList />, label: t("bulletList"), onClick: () => addBlockAfter(writerBlock?.id ?? selectedId, "list"), disabled: readonly })}
             {ribbonButton({ icon: <IconTable />, label: t("insertTable"), onClick: insertTable, disabled: readonly })}
           </RibbonGroup>
+          <RibbonGroup label={t("sectionBreakBlock")}>
+            <label className="ribbon-field">
+              <span>{t("sectionBreakType")}</span>
+              <select
+                className="ribbon-select ribbon-select-compact"
+                aria-label={t("sectionBreakType")}
+                disabled={readonly}
+                value={newSectionStartType}
+                onChange={(e) => setNewSectionStartType(e.target.value as WriterSectionStartType)}
+              >
+                {WRITER_SECTION_START_TYPES.map((startType) => (
+                  <option key={startType} value={startType}>
+                    {t(SECTION_START_LABEL_KEYS[startType])}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {ribbonButton({ icon: <IconFile size={17} />, label: t("insertPageBreak"), onClick: () => insertWriterBreak("pageBreak"), disabled: readonly })}
+            {ribbonButton({ icon: <IconLayout size={17} />, label: t("insertSectionBreak"), onClick: () => insertWriterBreak("sectionBreak"), disabled: readonly })}
+          </RibbonGroup>
           <RibbonGroup label={t("aiAssistant")}>
             {ribbonButton({ icon: <IconSparkles />, label: t("aiAssistant"), onClick: () => setAiOpen(true), active: aiOpen })}
           </RibbonGroup>
@@ -1762,78 +2095,357 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     );
   };
 
+  const renderHeaderFooterControls = (kind: "header" | "footer") => {
+    const set = kind === "header" ? writerPage.headers : writerPage.footers;
+    const kindLabel = kind === "header" ? t("headerText") : t("footerText");
+    return (
+      <div className="ribbon-hf-grid">
+        {HEADER_FOOTER_VARIANTS.map((variant) => {
+          const variantLabel = t(SLOT_LABEL_KEYS[variant]);
+          return (
+            <div className="ribbon-hf-row" key={variant}>
+              <label className="ribbon-field ribbon-hf-field">
+                <span>{variantLabel}</span>
+                <textarea
+                  className="ribbon-text ribbon-hf-input"
+                  rows={1}
+                  value={headerFooterSlotText(set[variant])}
+                  maxLength={HEADER_FOOTER_MAX_SLOT_TEXT}
+                  disabled={readonly}
+                  aria-label={`${kindLabel} ${variantLabel}`}
+                  onChange={(e) => setHeaderFooterSlot(kind, variant, e.target.value)}
+                />
+              </label>
+              <div className="ribbon-hf-fields">
+                {HEADER_FOOTER_FIELD_NAMES.map((field) => {
+                  const fieldLabel = `${t("insertField", { field })} ${variantLabel} ${kindLabel}`;
+                  return (
+                    <button
+                      key={field}
+                      type="button"
+                      className="ribbon-chip-btn"
+                      disabled={readonly}
+                      aria-label={fieldLabel}
+                      title={fieldLabel}
+                      onClick={() => insertHeaderFooterField(kind, variant, field)}
+                    >
+                      {field}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderLayoutRibbon = () => (
     <>
       {doc.kind === "writer" && (
-        <RibbonGroup label={t("pageSetup")}>
-          <div className="ribbon-stack ribbon-stack-wide">
-            <div className="ribbon-row">
+        <>
+          <RibbonGroup label={t("pageSetup")}>
+            <div className="ribbon-stack ribbon-stack-wide ribbon-page-setup">
+              <div className="ribbon-row">
+                <label className="ribbon-field">
+                  <span>{t("sectionLabel")}</span>
+                  <select
+                    className="ribbon-select ribbon-select-compact"
+                    aria-label={t("sectionLabel")}
+                    value={selectedSectionId}
+                    onChange={(e) => setSelectedSectionId(e.target.value)}
+                  >
+                    <option value={FIRST_SECTION_ID}>{t("sectionNumber", { number: 1 })}</option>
+                    {writerSections.map((section, index) => (
+                      <option key={section.id} value={section.id}>
+                        {t("sectionNumber", { number: index + 2 })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedSection && (
+                  <>
+                    <label className="ribbon-field">
+                      <span>{t("sectionStartType")}</span>
+                      <select
+                        className="ribbon-select ribbon-select-compact"
+                        aria-label={t("sectionStartType")}
+                        disabled={readonly}
+                        value={selectedSection.startType}
+                        onChange={(e) => updateSectionStartType(e.target.value as WriterSectionStartType)}
+                      >
+                        {WRITER_SECTION_START_TYPES.map((startType) => (
+                          <option key={startType} value={startType}>
+                            {t(SECTION_START_LABEL_KEYS[startType])}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="ribbon-chip-btn"
+                      disabled={readonly || !selectedSectionBreak}
+                      onClick={() => selectedSectionBreak && deleteBlock(selectedSectionBreak.id)}
+                    >
+                      {t("sectionDeleteBreak")}
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="ribbon-row">
+                <label className="ribbon-field">
+                  <span>{t("pageSize")}</span>
+                  <select
+                    className="ribbon-select ribbon-select-compact"
+                    aria-label={t("pageSize")}
+                    disabled={readonly}
+                    value={writerPage.size}
+                    onChange={(e) => {
+                      const next = e.target.value as PaperPreset;
+                      if (next === "custom") {
+                        applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: writerPage.heightMm });
+                      } else {
+                        applyWriterPagePatch({ size: next });
+                      }
+                    }}
+                  >
+                    {PAPER_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {t(PAPER_PRESET_LABEL_KEYS[preset])}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="ribbon-field">
+                  <span>{t("orientation")}</span>
+                  <select
+                    className="ribbon-select ribbon-select-compact"
+                    aria-label={t("orientation")}
+                    disabled={readonly}
+                    value={writerPage.orientation}
+                    onChange={(e) => applyWriterPagePatch({ orientation: e.target.value === "landscape" ? "landscape" : "portrait" })}
+                  >
+                    <option value="portrait">{t("portrait")}</option>
+                    <option value="landscape">{t("landscape")}</option>
+                  </select>
+                </label>
+                <RibbonNumber
+                  label={t("pageWidth")}
+                  value={writerPage.widthMm}
+                  min={PAGE_SIZE_MIN_MM}
+                  max={PAGE_SIZE_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: value, heightMm: writerPage.heightMm });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("pageHeight")}
+                  value={writerPage.heightMm}
+                  min={PAGE_SIZE_MIN_MM}
+                  max={PAGE_SIZE_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: value });
+                  }}
+                />
+              </div>
+              <div className="ribbon-row">
+                <RibbonNumber
+                  label={t("marginTop")}
+                  value={writerPage.margins.top}
+                  min={PAGE_MARGIN_MIN_MM}
+                  max={PAGE_MARGIN_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, top: value } });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("marginRight")}
+                  value={writerPage.margins.right}
+                  min={PAGE_MARGIN_MIN_MM}
+                  max={PAGE_MARGIN_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, right: value } });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("marginBottom")}
+                  value={writerPage.margins.bottom}
+                  min={PAGE_MARGIN_MIN_MM}
+                  max={PAGE_MARGIN_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, bottom: value } });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("marginLeft")}
+                  value={writerPage.margins.left}
+                  min={PAGE_MARGIN_MIN_MM}
+                  max={PAGE_MARGIN_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, left: value } });
+                  }}
+                />
+              </div>
+              <div className="ribbon-row">
+                <RibbonNumber
+                  label={t("gutter")}
+                  value={writerPage.gutter}
+                  min={GUTTER_MIN_MM}
+                  max={GUTTER_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ gutter: value });
+                  }}
+                />
+                <label className="ribbon-field">
+                  <span>{t("gutterPosition")}</span>
+                  <select
+                    className="ribbon-select ribbon-select-compact"
+                    aria-label={t("gutterPosition")}
+                    disabled={readonly}
+                    value={writerPage.gutterPosition}
+                    onChange={(e) => {
+                      const next: GutterPosition = e.target.value === "right" ? "right" : e.target.value === "top" ? "top" : "left";
+                      applyWriterPagePatch({ gutterPosition: next });
+                    }}
+                  >
+                    <option value="left">{t("gutterLeft")}</option>
+                    <option value="right">{t("gutterRight")}</option>
+                    <option value="top">{t("gutterTop")}</option>
+                  </select>
+                </label>
+                <RibbonNumber
+                  label={t("headerDistance")}
+                  value={writerPage.headerDistance}
+                  min={HEADER_DISTANCE_MIN_MM}
+                  max={HEADER_DISTANCE_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ headerDistance: value });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("footerDistance")}
+                  value={writerPage.footerDistance}
+                  min={FOOTER_DISTANCE_MIN_MM}
+                  max={FOOTER_DISTANCE_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) applyWriterPagePatch({ footerDistance: value });
+                  }}
+                />
+              </div>
+              <div className="ribbon-row">
+                <label className="ribbon-check">
+                  <input
+                    type="checkbox"
+                    checked={writerPage.differentFirstPage}
+                    disabled={readonly}
+                    onChange={(e) => applyWriterPagePatch({ differentFirstPage: e.target.checked })}
+                  />
+                  <span>{t("differentFirstPage")}</span>
+                </label>
+                <label className="ribbon-check">
+                  <input
+                    type="checkbox"
+                    checked={writerPage.oddEven}
+                    disabled={readonly}
+                    onChange={(e) => applyWriterPagePatch({ oddEven: e.target.checked })}
+                  />
+                  <span>{t("oddEvenPages")}</span>
+                </label>
+              </div>
+            </div>
+          </RibbonGroup>
+          <RibbonGroup label={t("columnsGroup")}>
+            <div className="ribbon-stack">
+              <div className="ribbon-row">
+                <RibbonNumber
+                  label={t("columnCount")}
+                  value={writerPage.columns.count}
+                  min={COLUMN_COUNT_MIN}
+                  max={COLUMN_COUNT_MAX}
+                  step={1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) updateWriterColumns({ count: value });
+                  }}
+                />
+                <RibbonNumber
+                  label={t("columnGap")}
+                  value={writerPage.columns.gapMm}
+                  min={COLUMN_GAP_MIN_MM}
+                  max={COLUMN_GAP_MAX_MM}
+                  step={0.1}
+                  disabled={readonly}
+                  onCommit={(value) => {
+                    if (value !== null) updateWriterColumns({ gapMm: value });
+                  }}
+                />
+              </div>
+              <div className="ribbon-row">
+                <label className="ribbon-check">
+                  <input
+                    type="checkbox"
+                    checked={writerPage.columns.separator}
+                    disabled={readonly}
+                    onChange={(e) => updateWriterColumns({ separator: e.target.checked })}
+                  />
+                  <span>{t("columnSeparator")}</span>
+                </label>
+              </div>
+            </div>
+          </RibbonGroup>
+          <RibbonGroup label={t("pageNumbering")}>
+            <div className="ribbon-stack">
               <label className="ribbon-field">
-                <span>{t("pageSize")}</span>
+                <span>{t("pageNumberFormat")}</span>
                 <select
                   className="ribbon-select ribbon-select-compact"
-                  aria-label={t("pageSize")}
+                  aria-label={t("pageNumberFormat")}
                   disabled={readonly}
-                  value={writerPage.size}
-                  onChange={(e) => setPageSetup({ size: e.target.value === "letter" ? "letter" : "a4" })}
+                  value={writerPage.pageNumbering.format}
+                  onChange={(e) => applyWriterPagePatch({ pageNumbering: { format: e.target.value as PageNumberFormat } })}
                 >
-                  <option value="a4">{t("paperA4")}</option>
-                  <option value="letter">{t("paperLetter")}</option>
+                  {PAGE_NUMBER_FORMATS.map((format) => (
+                    <option key={format} value={format}>
+                      {t(PAGE_NUMBER_FORMAT_LABEL_KEYS[format])}
+                    </option>
+                  ))}
                 </select>
               </label>
-              <label className="ribbon-field">
-                <span>{t("orientation")}</span>
-                <select
-                  className="ribbon-select ribbon-select-compact"
-                  aria-label={t("orientation")}
-                  disabled={readonly}
-                  value={writerPage.orientation}
-                  onChange={(e) => setPageSetup({ orientation: e.target.value === "landscape" ? "landscape" : "portrait" })}
-                >
-                  <option value="portrait">{t("portrait")}</option>
-                  <option value="landscape">{t("landscape")}</option>
-                </select>
-              </label>
-              <label className="ribbon-field">
-                <span>{t("margins")}</span>
-                <input
-                  className="ribbon-number"
-                  type="number"
-                  min={5}
-                  max={40}
-                  value={writerPage.margin}
-                  disabled={readonly}
-                  aria-label={t("margins")}
-                  onChange={(e) => setPageSetup({ margin: Math.max(5, Math.min(40, Number(e.target.value) || 20)) })}
-                />
-              </label>
+              <RibbonNumber
+                label={t("pageNumberStart")}
+                value={writerPage.pageNumbering.start ?? null}
+                min={PAGE_NUMBER_START_MIN}
+                max={PAGE_NUMBER_START_MAX}
+                step={1}
+                disabled={readonly}
+                allowEmpty
+                placeholder={t("pageNumberStartAuto")}
+                onCommit={(value) => applyWriterPagePatch({ pageNumbering: { start: value } })}
+              />
             </div>
-            <div className="ribbon-row">
-              <label className="ribbon-field ribbon-field-grow">
-                <span>{t("headerText")}</span>
-                <input
-                  className="ribbon-text"
-                  value={writerPage.header}
-                  disabled={readonly}
-                  placeholder={doc.title}
-                  aria-label={t("headerText")}
-                  onChange={(e) => setPageSetup({ header: e.target.value.slice(0, 200) })}
-                />
-              </label>
-              <label className="ribbon-field ribbon-field-grow">
-                <span>{t("footerText")}</span>
-                <input
-                  className="ribbon-text"
-                  value={writerPage.footer}
-                  disabled={readonly}
-                  placeholder={doc.title}
-                  aria-label={t("footerText")}
-                  onChange={(e) => setPageSetup({ footer: e.target.value.slice(0, 200) })}
-                />
-              </label>
-            </div>
-          </div>
-        </RibbonGroup>
+          </RibbonGroup>
+          <RibbonGroup label={t("headerText")}>{renderHeaderFooterControls("header")}</RibbonGroup>
+          <RibbonGroup label={t("footerText")}>{renderHeaderFooterControls("footer")}</RibbonGroup>
+        </>
       )}
       <RibbonGroup label={t("viewGroup")}>
         {ribbonButton({ icon: <IconMinus />, label: t("zoomOut"), onClick: zoomOut })}
@@ -1889,8 +2501,26 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   className={`outline-item${selectedId === b.id ? " is-active" : ""}${b.type === "heading" ? " is-heading" : ""}`}
                   onClick={() => selectBlock(b.id)}
                 >
-                  <span className="outline-tag">{b.type === "heading" ? `H${b.level ?? 1}` : b.type === "list" ? <IconList size={12} /> : `${i + 1}`}</span>
-                  <span className="outline-text">{b.text || t("startTypingPlaceholder")}</span>
+                  <span className="outline-tag">
+                    {b.type === "heading" ? (
+                      `H${b.level ?? 1}`
+                    ) : b.type === "list" ? (
+                      <IconList size={12} />
+                    ) : b.type === "pageBreak" ? (
+                      <IconFile size={12} />
+                    ) : b.type === "sectionBreak" ? (
+                      <IconLayout size={12} />
+                    ) : (
+                      `${i + 1}`
+                    )}
+                  </span>
+                  <span className="outline-text">
+                    {b.type === "pageBreak"
+                      ? t("pageBreakBlock")
+                      : b.type === "sectionBreak"
+                        ? t("sectionBreakBlock")
+                        : b.text || t("startTypingPlaceholder")}
+                  </span>
                 </button>
               </li>
             ))}
@@ -2301,6 +2931,16 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       {readonly && (
         <div className="readonly-banner" role="status">
           <IconEye size={15} /> {t("readOnlyMode")}
+        </div>
+      )}
+      {commandFeedback && (
+        <div
+          className={`editor-command-feedback ${commandFeedback.tone === "error" ? "is-error" : "is-status"}`}
+          role={commandFeedback.tone === "error" ? "alert" : "status"}
+          aria-live={commandFeedback.tone === "error" ? "assertive" : "polite"}
+          aria-atomic="true"
+        >
+          <span>{commandFeedback.message}</span>
         </div>
       )}
 
