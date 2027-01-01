@@ -10,31 +10,23 @@ export type ShellPreference = Shell | "auto";
 /** Keep in sync with the responsive breakpoint in editor.css. */
 export const MOBILE_MAX_WIDTH = 760;
 
-const LEGACY_MOBILE_PATH = /^\/m(?:\/|$)/;
-
 type LegacyMediaQueryList = MediaQueryList & {
   addListener?: (listener: (event: MediaQueryListEvent) => void) => void;
   removeListener?: (listener: (event: MediaQueryListEvent) => void) => void;
 };
-
-function isLegacyMobilePath(pathname: string): boolean {
-  return LEGACY_MOBILE_PATH.test(pathname);
-}
 
 /**
  * Detect the appropriate shell for the current browser/viewport.
  *
  * Rules, in order:
  * 1. Server-less/SSR environments default to desktop.
- * 2. The legacy `/m` and `/m/...` paths always request the mobile shell.
- * 3. A narrow viewport (<= 760px) uses the mobile shell.
- * 4. Coarse pointer or no-hover input (phones/tablets/touch-first UI) is mobile.
- * 5. Any touch capability (navigator.maxTouchPoints > 0, including hybrid
+ * 2. A narrow viewport (<= 760px) uses the mobile shell.
+ * 3. Coarse pointer or no-hover input (phones/tablets/touch-first UI) is mobile.
+ * 4. Any touch capability (navigator.maxTouchPoints > 0, including hybrid
  *    touch laptops) is mobile.
  */
 export function detectShell(): Shell {
   if (typeof window === "undefined") return "desktop";
-  if (isLegacyMobilePath(window.location.pathname)) return "mobile";
   if (window.innerWidth <= MOBILE_MAX_WIDTH) return "mobile";
   if (typeof window.matchMedia === "function") {
     if (window.matchMedia("(pointer: coarse)").matches) return "mobile";
