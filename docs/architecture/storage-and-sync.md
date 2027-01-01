@@ -87,8 +87,11 @@ Rules:
   `usedBytes()` walks the whole tree per request.
 - `apps/server/src/view-ws.ts` runtimes/replay buffers memory-only; no shared
   event bus; embed/WS tickets memory-only.
-- `apps/local-engine` save JSON envelope is demo-only; Host has no FAL/DocumentRef/
-  StorageProvider/WebDAV client; `/host/files` only scans `localRoot`.
+- `apps/local-engine` no longer writes JSON envelopes: standard/text/PDF
+  extension targets are persisted via the shared core helpers and legacy `.tfo`
+  envelopes are read-only migration compatibility. Host still has no
+  FAL/DocumentRef/StorageProvider/WebDAV client; `/host/files` only scans
+  `localRoot`.
 
 ## Acceptance
 

@@ -15,14 +15,16 @@ machine-readable contracts.
   `/view` WebSocket reuse; OpenAPI contract `openapi/host-v0.yaml`.
 - `engine-ipc-v0.md` — current private Host↔local-engine IPC (4-byte big-endian
   length-prefixed JSON frames; NOT JSON-RPC 2.0 yet) with planned JSON-RPC 2.0 target.
-- `local-doc-v0.md` — internal `.tfo` local document envelope `tfo-doc-v1`.
+- `local-doc-v0.md` — deprecated legacy `.tfo` local document envelope `tfo-doc-v1`
+  (read-only migration compatibility; never written for new saves).
 - `ai-agent-v0.md` — AI provider / whole-document agent v0 contract and AI
   content-attribution rules (`username_AI` pseudo identity; real usernames
   forbid `_`).
 - `office-formats-v0.md` — clean-room standard office format contract
-  (DOCX/XLSX/PPTX, ODT/ODS/ODP, text/Markdown/CSV/HTML import) and the server
-  import/export plus Host local import endpoints; format options/import-result
-  schemas and `.tfo` envelope link.
+  (DOCX/XLSX/PPTX, ODT/ODS/ODP, text/Markdown/CSV/HTML import, PDF 1.4 text
+  export helper, default standard formats and local-engine/Host persistence) and
+  the server import/export plus Host local create/import endpoints; format
+  options/import-result schemas and deprecated `.tfo` compatibility link.
 - `../docs/architecture/feature-audit.md` — LibreOffice client feature audit
   mapped to the 33-command semantic catalog, UI, schemas and conformance cases.
 - `schema/` — normative JSON Schema 2020-12 artifacts (`common/v0`, `view/v0`,

@@ -1,8 +1,9 @@
 # PDF Architecture (Hybrid Route C)
 
-Status: proposed roadmap/architecture matching 0041. The current server
-`makeSimplePdf()` in `apps/server/src/app.ts` is a minimal ASCII Type1 Helvetica
-export placeholder and **must not be treated as PDF editing support**.
+Status: proposed roadmap/architecture matching 0041. The current shared
+`exportPdfDocument()` helper in `packages/core/src/pdf-export.ts` (used by the
+server export route) is a minimal ASCII Type1 Helvetica text-layer export
+placeholder and **must not be treated as PDF editing support**.
 
 ## Scope (0041/0030)
 
@@ -81,8 +82,10 @@ thresholds; no automatic extension past 4 weeks. Week outputs:
 ## Current status / gaps
 
 - No PDF worker, no QPDF/PDFium/Tesseract/OpenSSL integration.
-- `makeSimplePdf()` produces a minimal placeholder PDF only and must be removed
-  or isolated as a demo/test helper before any release.
+- The shared clean-room `exportPdfDocument()` helper in
+  `packages/core/src/pdf-export.ts` produces a minimal ASCII text-layer
+  placeholder PDF only and must be replaced/isolated as a demo/test helper
+  before any release.
 - Core PDF model (`PdfPage{id,text}` in `DocData`) is synthetic and not a real
   PDF object model; real PDF operations go through `pdf-worker`/engine adapter.
 - No corpus, fidelity thresholds, signature/encryption tests or OCR in CI.

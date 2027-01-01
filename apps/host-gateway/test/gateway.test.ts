@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -37,8 +37,9 @@ test("host gateway + local engine local editing loop", async () => {
     assert.equal(unauthorized.status, 401);
     const meRes = await fetch(`${url}/host/me`, { headers: { cookie } });
     assert.equal(meRes.status, 200);
-    const me = (await meRes.json()) as { csrfToken: string; mode: string };
+    const me = (await meRes.json()) as { csrfToken: string; mode: string; capabilities: Record<string, boolean> };
     assert.equal(me.mode, "local");
+    assert.equal(me.capabilities.standard_formats, true);
 
     const noCsrf = await fetch(`${url}/host/files/create`, {
       method: "POST",
@@ -54,7 +55,17 @@ test("host gateway + local engine local editing loop", async () => {
     });
     const createRaw = await createRes.text();
     assert.equal(createRes.status, 201, createRaw);
-    const created = JSON.parse(createRaw) as { docId: string; path: string; ticket: string; snapshot: { data: { writer: { blocks: { id: string }[] } } } };
+    const created = JSON.parse(createRaw) as {
+      docId: string;
+      path: string;
+      ticket: string;
+      format: string;
+      mime: string;
+      snapshot: { data: { writer: { blocks: { id: string }[] } } };
+    };
+    assert.equal(created.path, "Local Doc.docx");
+    assert.equal(created.format, "docx");
+    assert.equal(created.mime, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
 
     const ws = new WebSocket(url.replace(/^http/, "ws") + "/view", "tfo-view.v0", { headers: { Origin: url } });
     await new Promise<void>((resolve, reject) => {
@@ -144,10 +155,56 @@ test("host gateway + local engine local editing loop", async () => {
     await request("save.request", { view_id: viewId });
     ws.close();
 
-    const saved = JSON.parse(readFileSync(join(localRoot, created.path), "utf8")) as { format: string; data: { writer: { blocks: { text: string; type?: string }[] } } };
-    assert.equal(saved.format, "tfo-doc-v1");
-    assert.equal(saved.data.writer.blocks[0]!.text, "Local Local Doc");
-    assert.ok(saved.data.writer.blocks.some((b) => b.type === "pageBreak"));
+    const savedBytes = readFileSync(join(localRoot, created.path));
+    assert.equal(savedBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])), true);
+    const saved = await importDocumentFile(created.path, new Uint8Array(savedBytes));
+    assert.equal(saved.kind, "writer");
+    assert.equal(saved.writer!.blocks[0]!.text, "Local Local Doc");
+    assert.ok(saved.writer!.blocks.some((b) => b.type === "pageBreak"));
+
+    // Explicit standard-format names and kind defaults create real files, not JSON envelopes.
+    const odtRes = await fetch(`${url}/host/files/create`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Local Notes.odt", title: "Local Notes", kind: "writer" })
+    });
+    const odtRaw = await odtRes.text();
+    assert.equal(odtRes.status, 201, odtRaw);
+    const odt = JSON.parse(odtRaw) as { path: string; format: string; mime: string };
+    assert.equal(odt.path, "Local Notes.odt");
+    assert.equal(odt.format, "odt");
+    assert.equal(odt.mime, "application/vnd.oasis.opendocument.text");
+    const odtSaved = await importDocumentFile(odt.path, new Uint8Array(readFileSync(join(localRoot, odt.path))));
+    assert.equal(odtSaved.kind, "writer");
+
+    const pdfCreateRes = await fetch(`${url}/host/files/create`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Local PDF", kind: "pdf" })
+    });
+    const pdfCreateRaw = await pdfCreateRes.text();
+    assert.equal(pdfCreateRes.status, 201, pdfCreateRaw);
+    const createdPdf = JSON.parse(pdfCreateRaw) as { path: string; format: string; mime: string };
+    assert.equal(createdPdf.path, "Local PDF.pdf");
+    assert.equal(createdPdf.format, "pdf");
+    assert.equal(createdPdf.mime, "application/pdf");
+    assert.equal(readFileSync(join(localRoot, createdPdf.path)).subarray(0, 8).toString("latin1"), "%PDF-1.4");
+
+    const tfoCreateRes = await fetch(`${url}/host/files/create`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Legacy.tfo", kind: "writer" })
+    });
+    assert.equal(tfoCreateRes.status, 415);
+    assert.equal(((await tfoCreateRes.json()) as { error: { code: string } }).error.code, "E_FORMAT_UNSUPPORTED");
+
+    const mismatchCreateRes = await fetch(`${url}/host/files/create`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Wrong.xlsx", kind: "writer" })
+    });
+    assert.equal(mismatchCreateRes.status, 400);
+    assert.equal(((await mismatchCreateRes.json()) as { error: { code: string } }).error.code, "E_FORMAT_MISMATCH");
 
     const files = await fetch(`${url}/host/files`, { headers: { cookie } });
     const list = (await files.json()) as { files: { path: string }[] };
@@ -195,6 +252,17 @@ test("host gateway imports standard office formats into the local workspace", as
       body: new TextEncoder().encode("%PDF-1.7\n")
     });
     assert.equal(pdf.status, 415);
+
+    const legacyEnvelope = new TextEncoder().encode(
+      JSON.stringify({ format: "tfo-doc-v1", kind: "writer", title: "Legacy", data: createDocData("writer", "Legacy") })
+    );
+    const tfoImportRes = await fetch(`${url}/host/files/import?filename=Legacy.tfo`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: legacyEnvelope
+    });
+    assert.equal(tfoImportRes.status, 415);
+    assert.equal(((await tfoImportRes.json()) as { error: { code: string } }).error.code, "E_IMPORT_UNSUPPORTED");
 
     const importedRes = await fetch(`${url}/host/files/import?filename=Report.docx`, {
       method: "POST",
@@ -253,6 +321,28 @@ test("host gateway imports standard office formats into the local workspace", as
     const files = (await (await fetch(`${url}/host/files`, { headers: { cookie } })).json()) as { files: { path: string }[] };
     assert.ok(files.files.some((f) => f.path === imported.path));
     assert.ok(files.files.some((f) => f.path === csv.path));
+
+    // Existing legacy .tfo envelopes remain readable for migration, but saving them is refused.
+    const legacyPath = join(localRoot, "Legacy Local.tfo");
+    writeFileSync(legacyPath, JSON.stringify({ format: "tfo-doc-v1", kind: "writer", title: "Legacy Local", data: createDocData("writer", "Legacy Local") }), "utf8");
+    const legacyOpenRes = await fetch(`${url}/host/files/open`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ path: "Legacy Local.tfo" })
+    });
+    const legacyOpenRaw = await legacyOpenRes.text();
+    assert.equal(legacyOpenRes.status, 200, legacyOpenRaw);
+    const legacyOpened = JSON.parse(legacyOpenRaw) as { docId: string; title: string; kind: string };
+    assert.equal(legacyOpened.title, "Legacy Local");
+    assert.equal(legacyOpened.kind, "writer");
+    const legacySaveRes = await fetch(`${url}/host/files/save`, {
+      method: "POST",
+      headers: { cookie, "x-csrf-token": me.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify({ docId: legacyOpened.docId })
+    });
+    assert.equal(legacySaveRes.status, 415);
+    assert.equal(((await legacySaveRes.json()) as { error: { code: string } }).error.code, "E_FORMAT_UNSUPPORTED");
+    assert.equal((JSON.parse(readFileSync(legacyPath, "utf8")) as { format: string }).format, "tfo-doc-v1");
   } finally {
     await gateway.close();
     await engine.close();

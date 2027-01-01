@@ -56,12 +56,12 @@
 | 方法 | 参数 | 结果（摘要） |
 | --- | --- | --- |
 | `ping` | `{}` | `{pong:true, engine:"tfo-local-engine", lok_adapter:"mock-2026"}` |
-| `open` | `{path, docId?, title?, kind?}` | `{docId, rev, snapshot, path, kind, title}`；读取 `.tfo`、标准格式或纯文本回退 |
+| `open` | `{path, docId?, title?, kind?}` | `{docId, rev, snapshot, path, kind, title}`；读取已有 legacy `.tfo`（只读兼容）、标准格式/文本或纯文本回退；非 envelope 的 `.tfo` 返回 `E_FORMAT_UNSUPPORTED` |
 | `attach` | `{docId}` | `{docId, rev, snapshot, path, kind, title}` |
 | `snapshot` | `{docId}` | `{rev, snapshot, seq, dirty}` |
 | `command` | `{docId, view_id, txn_id, seq, kind, payload, attribution?, username?}` | `{ack, event, duplicate}` |
-| `save` | `{docId}` | `{status:"saved", rev, etag, path}`；临时文件 + rename 原子替换 |
-| `close` | `{docId}` | `{closed:true}`；若 dirty 先写回文件 |
+| `save` | `{docId}` | `{status:"saved", rev, etag, path, format, mime}`；按扩展名序列化标准/文本/PDF 格式并临时文件 + rename 原子替换；`.tfo`/未知或缺失扩展名返回 `E_FORMAT_UNSUPPORTED`，绝不写 JSON 封装/改动原文件 |
+| `close` | `{docId}` | `{closed:true}`；若 dirty 先按上述标准格式规则写回文件（legacy `.tfo` 失败且不改动原文件） |
 
 未知方法返回 `E_ENGINE_METHOD`。
 
@@ -78,8 +78,8 @@
 ## 6. 错误码（现状）
 
 `E_FRAME`、`E_FRAME_TOO_LARGE`、`E_ENGINE_METHOD`、`E_ENGINE`，以及由 `@tfo/core`
-`validateInputCommand`/`DocSession`/格式导入抛出的 `E_INVALID_PAYLOAD`、`E_DOC_NOT_FOUND`、
-`E_FORMAT_MISMATCH`、`E_IMPORT_*` 等。
+`validateInputCommand`/`DocSession`/格式导入与持久化抛出的 `E_INVALID_PAYLOAD`、
+`E_DOC_NOT_FOUND`、`E_FORMAT_MISMATCH`、`E_FORMAT_UNSUPPORTED`、`E_IMPORT_*` 等。
 
 ## 7. 兼容策略
 
@@ -92,5 +92,5 @@
 - `spec/schema/engine/v0/request.schema.json`
 - `spec/schema/engine/v0/response.schema.json`
 - 现有可执行证据：`apps/host-gateway/test/gateway.test.ts` 通过 Host 网关与
-  `LocalEngine`/`EngineClient` 覆盖 open/attach/snapshot/command/save/close 主路径；
-  独立 IPC 帧/错误一致性套件仍为 planned。
+  `LocalEngine`/`EngineClient` 覆盖 open/attach/snapshot/command/save/close 主路径，
+  含标准格式原子保存、legacy `.tfo` 只读打开与保存拒绝；独立 IPC 帧/错误一致性套件仍为 planned。

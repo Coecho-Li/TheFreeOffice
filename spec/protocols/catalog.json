@@ -55,7 +55,7 @@
         "spec/schema/view/v0/snapshot.schema.json"
       ],
       "conformance": "apps/host-gateway/test/gateway.test.ts",
-      "notes": "Reference Node gateway implements bootstrap, /host/me, /host/logout, /host/files* and /view; OpenAPI 3.1 added. FAL/PlatformPort method catalog and native Qt/Android Host remain pending; advertised local_lok capability currently routes to the reference engine stand-in."
+      "notes": "Reference Node gateway implements bootstrap, /host/me (incl. standard_formats capability), /host/logout, /host/files* and /view; create uses kind default standard extensions (.docx/.xlsx/.pptx/.pdf), imports standard/text formats, legacy .tfo open is read-only and save/create/import reject .tfo. OpenAPI 3.1 added. FAL/PlatformPort method catalog and native Qt/Android Host remain pending; advertised local_lok capability currently routes to the reference engine stand-in."
     },
     {
       "id": "tfo-host-bridge",
@@ -115,7 +115,7 @@
         "spec/schema/engine/v0/response.schema.json"
       ],
       "conformance": "planned (covered indirectly by apps/host-gateway/test/gateway.test.ts)",
-      "notes": "Corrected to actual framing in apps/local-engine/src/protocol.ts: 4-byte BE length-prefixed JSON (max 16 MiB), methods ping/open/attach/snapshot/command/save/close. This is NOT newline JSON and NOT JSON-RPC 2.0. JSON-RPC 2.0 envelope, notifications/cancellation, multi-connection, binary tile frames and capability handles are planned follow-ups."
+      "notes": "Corrected to actual framing in apps/local-engine/src/protocol.ts: 4-byte BE length-prefixed JSON (max 16 MiB), methods ping/open/attach/snapshot/command/save/close. save persists standard formats (OOXML/ODF/PDF/text) atomically and returns format/mime; legacy .tfo envelopes are read-only (save rejects E_FORMAT_UNSUPPORTED). This is NOT newline JSON and NOT JSON-RPC 2.0. JSON-RPC 2.0 envelope, notifications/cancellation, multi-connection, binary tile frames and capability handles are planned follow-ups."
     },
     {
       "id": "tfo-kit-ipc",
@@ -248,11 +248,12 @@
       "status": "draft",
       "visibility": "public",
       "boundary": "core facade <-> editor UI / embedded server HTTP API / Host local gateway / local engine file persistence",
-      "transport": "In-process typed facade; HTTP multipart/raw bytes for POST /api/docs/import and GET /api/docs/:id/export; Host loopback POST /host/files/import",
+      "transport": "In-process typed facade; HTTP raw bytes for POST /api/docs/import and GET /api/docs/:id/export; Host loopback POST /host/files/import, /host/files/create, /host/files/open and /host/files/save; local engine atomic file persistence via standard formats",
       "standards": [
         "ECMA-376 Office Open XML (ZIP/XML)",
         "OASIS OpenDocument 1.2 (ZIP/XML)",
         "ZIP (STORE/DEFLATE)",
+        "PDF 1.4 minimal ASCII text-layer export helper",
         "JSON Schema 2020-12"
       ],
       "auth": "Server endpoints require top-level Cookie session + CSRF header; Host endpoint requires Host cookie + CSRF; archive/XML parsers are clean-room, reject encrypted entries and enforce size/entry/CRC limits",
@@ -264,26 +265,26 @@
         "spec/schema/common/v0/error.schema.json"
       ],
       "conformance": "conformance/office-formats-v0.cases.json",
-      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import implemented in core, UI, server and Host/local engine; legacy binary Office and PDF import remain unsupported (PDF export stays server-side). Format options + import-result/warnings/error schema added as draft contract; warnings are not emitted by current importers yet."
+      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import/export-to-file and a shared PDF 1.4 text-export helper implemented in core, UI, server and Host/local engine. Standard formats are primary persistence; local engine writes by extension (atomic temp+rename) and rejects .tfo/unknown save targets; legacy .tfo is read-only compatibility. Legacy binary Office and PDF import remain unsupported. Format options + import-result/warnings/error schema added as draft contract; warnings are not emitted by current importers yet."
     },
     {
       "id": "tfo-local-doc-v0",
       "version": "1",
-      "status": "draft",
+      "status": "deprecated",
       "visibility": "internal",
-      "boundary": "local engine .tfo workspace file <-> local engine loadFile/persistDoc; Host local workspace files",
-      "transport": "UTF-8 JSON file envelope {format:\"tfo-doc-v1\",kind,title,data} written atomically via temp file + rename",
+      "boundary": "legacy .tfo local workspace file (read-only migration) <-> local engine loadFile; Host local open",
+      "transport": "Legacy UTF-8 JSON file envelope {format:\"tfo-doc-v1\",kind,title,data}; read-only compatibility, no longer written",
       "standards": [
         "JSON Schema 2020-12",
-        "tfo-doc-v1 envelope"
+        "tfo-doc-v1 legacy envelope"
       ],
       "auth": "local filesystem only under Host localRoot; not exposed through public HTTP API",
       "spec": "spec/local-doc-v0.md",
       "schemas": [
         "spec/schema/local-doc/v1/envelope.schema.json"
       ],
-      "conformance": "planned (envelope save covered by apps/host-gateway/test/gateway.test.ts)",
-      "notes": "Current loader checks only format===\"tfo-doc-v1\" && data; no schema validation, size limit or migration chain yet, and unknown fields are ignored. Envelope schema documented as draft; migration/validation planned."
+      "conformance": "planned (legacy .tfo read-only open/save rejection covered by apps/host-gateway/test/gateway.test.ts)",
+      "notes": "Deprecated read-only compatibility: standard formats (OOXML/ODF/PDF/text) are primary persistence and persistDoc never writes tfo-doc-v1. Loader still checks only format===\"tfo-doc-v1\" && data (no schema validation/size limit/migration chain yet). Host create/import reject .tfo; existing .tfo opens for migration but save returns E_FORMAT_UNSUPPORTED."
     },
     {
       "id": "wopi-nextcloud",

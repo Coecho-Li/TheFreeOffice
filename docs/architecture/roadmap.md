@@ -49,7 +49,9 @@ deterministic tests, then freeze public schema.
 Deliverables:
 - Migrate `apps/server/src/view-ws.ts` `ViewSessionManager` and
   `apps/local-engine` to `EnginePort`; `DocData`/`DocSession` confined to fake
-  adapter/tests. Remove JSON-envelope save path from production.
+  adapter/tests. Local engine standard-format persistence is in place for
+  standard/text/PDF extensions and legacy `.tfo` is read-only; finish native
+  LOK/EnginePort save and remove the compatibility read path after migration.
 - Implement Host↔engine IPC v0 (JSON-RPC 2.0 control + binary frames, schema files,
   handshake/capabilities, request ids/cancel, multi-doc/view, peer auth/0600
   runtime socket, crash detection/reconnect) in local engine + `engine-client`;
@@ -157,8 +159,9 @@ Deliverables:
   embedded-only assumptions from production config. AuthStore atomic writes,
   OIDC real-IdP integration tests, key `kid` rotation, trusted proxy handling,
   rate/backoff/body/upload limits, CSP final hardening, Caddy/nginx examples.
-- WSD/ForKit/Kit production runtime with sandbox/recovery/autosave; delete
-  `makeSimplePdf()`; WOPI endpoints (`CheckFileInfo`, `GetFile`, `PutFile`,
+- WSD/ForKit/Kit production runtime with sandbox/recovery/autosave; replace the
+  clean-room `exportPdfDocument()` text-layer placeholder with engine/PDF-worker
+  rendering; WOPI endpoints (`CheckFileInfo`, `GetFile`, `PutFile`,
   `Lock/Unlock/RefreshLock`, callbacks/token binding) + separate AGPL Nextcloud
   plugin integration tests (current + previous stable major; iframe third-party-
   cookie-blocked flow).

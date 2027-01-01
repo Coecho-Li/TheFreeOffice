@@ -19,8 +19,8 @@ editor shell. It is **not** yet wired to LibreOfficeKit (LOK), Qt or Android.
 | Area | What exists today | What is still a prototype / placeholder |
 | --- | --- | --- |
 | Shared core | `packages/core`: document model, semantic commands, `DocSession`, View API codec/client, sync rules, permissions, a11y mirror, AI validation, i18n, capability registry | `DocData`/`DocSession` is a synthetic model. Production document authority must be LOK. |
-| Server | `apps/server`: accounts/sessions/CSRF, embedded ticket → memory Bearer, PAT, OIDC (minimal), WebDAV, View API WSS, connectors HMAC, audit, security headers | In-process `DocSession`; in-memory tickets/locks/WS state; JSON-file storage; placeholder `makeSimplePdf()`; no WOPI endpoints. |
-| Local engine | `apps/local-engine`: UDS JSON-lines process, synthetic document commands and save | No typed `EnginePort` contract, no framing/capability handshake, saves JSON envelopes rather than native ODF/OOXML/PDF. |
+| Server | `apps/server`: accounts/sessions/CSRF, embedded ticket → memory Bearer, PAT, OIDC (minimal), WebDAV, View API WSS, connectors HMAC, audit, security headers, clean-room standard-format import/export + shared PDF helper | In-process `DocSession`; in-memory tickets/locks/WS state; JSON-file storage; minimal ASCII text-layer PDF placeholder (`exportPdfDocument`/`exportPdfFile`) rather than full LOK/PDF-worker rendering; no WOPI endpoints. |
+| Local engine | `apps/local-engine`: UDS framed-JSON process, synthetic document commands, standard-format atomic persistence (OOXML/ODF/PDF/text) and read-only legacy `.tfo` compatibility | No typed `EnginePort` contract, no framing/capability handshake, no native LOK save; `.tfo` files cannot be saved in place (must migrate to a standard extension). |
 | Host gateway | `apps/host-gateway`: loopback bootstrap → host cookie, `/host` API, local View API, UDS client | No Qt/Kotlin Host; no real FAL/SAF/DocumentRef; engine IPC is a single connection under `/tmp`. |
 | Editor/UI | `packages/editor`, `apps/ui-desktop`, `apps/ui-mobile`: shared React shell, Canvas renderer, semantic mirror + input proxy, structured editor fallback, AI sidebar, conflict dialog, Vite builds | Canvas draws `DocData` instead of consuming LOK tiles; no tile viewport/zoom/presence; optimistic edits have no rollback; IME proxy has duplicate-commit risk. |
 | Extensions | `packages/extensions`: manifest validation, permission broker, wasm-in-worker scalar runner, signing-hash checks | Node `worker_threads` demo, no Wasmtime/WasmEdge, no real host ABI/RPC enforcement, no `.tfoext` unzip/signature verification. |
@@ -80,7 +80,7 @@ editor shell. It is **not** yet wired to LibreOfficeKit (LOK), Qt or Android.
 | [branch-and-release.md](branch-and-release.md) | Branch governance, CI-only builds, internal testing builds and release gates |
 | [roadmap.md](roadmap.md) | Phased implementation plan with acceptance and CI evidence per phase |
 | [feature-audit.md](feature-audit.md) | LibreOffice client feature audit: coverage, commands, UI, protocol/schema, evidence and LOK follow-up |
-| [office-formats-v0.md](../../spec/office-formats-v0.md) | Standard office format import/export contract (OOXML/ODF/text, HTTP APIs, Host import) |
+| [office-formats-v0.md](../../spec/office-formats-v0.md) | Standard office format import/export contract (OOXML/ODF/text/PDF helper, HTTP APIs, Host create/import, standard-format persistence) |
 
 ## How to use this with `dev-docs/Start/`
 

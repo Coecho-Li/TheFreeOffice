@@ -21,6 +21,8 @@ import { exportOdp, exportOds, exportOdt, importOdfPackage } from "./odf.ts";
 import { readZip, zipText } from "./zip.ts";
 import { decodeXmlEntities, xmlEscape } from "./xml.ts";
 import { COLUMN_GAP_DEFAULT_MM, PAGE_WARNING_CODES, resolvePageSetup } from "./page-setup.ts";
+import { exportDocument } from "./export.ts";
+import { exportPdfFile } from "./pdf-export.ts";
 
 export type { FormatWarning };
 
@@ -87,6 +89,58 @@ export const OFFICE_FORMAT_INFO: Record<OfficeFormat, OfficeFormatInfo> = {
     label: "OpenDocument Presentation (.odp)"
   }
 };
+
+export interface StandardFormatDescriptor {
+  format: StandardFormat;
+  kind: DocKind;
+  extension: string;
+  mime: string;
+  family: "ooxml" | "odf" | "pdf" | "text";
+}
+
+/** Descriptor metadata for every export/import/persistence format. */
+export const STANDARD_FORMAT_INFO: Record<StandardFormat, StandardFormatDescriptor> = {
+  docx: { format: "docx", kind: "writer", extension: ".docx", mime: OFFICE_FORMAT_INFO.docx.mime, family: "ooxml" },
+  xlsx: { format: "xlsx", kind: "calc", extension: ".xlsx", mime: OFFICE_FORMAT_INFO.xlsx.mime, family: "ooxml" },
+  pptx: { format: "pptx", kind: "impress", extension: ".pptx", mime: OFFICE_FORMAT_INFO.pptx.mime, family: "ooxml" },
+  odt: { format: "odt", kind: "writer", extension: ".odt", mime: OFFICE_FORMAT_INFO.odt.mime, family: "odf" },
+  ods: { format: "ods", kind: "calc", extension: ".ods", mime: OFFICE_FORMAT_INFO.ods.mime, family: "odf" },
+  odp: { format: "odp", kind: "impress", extension: ".odp", mime: OFFICE_FORMAT_INFO.odp.mime, family: "odf" },
+  txt: { format: "txt", kind: "writer", extension: ".txt", mime: "text/plain;charset=utf-8", family: "text" },
+  md: { format: "md", kind: "writer", extension: ".md", mime: "text/markdown;charset=utf-8", family: "text" },
+  csv: { format: "csv", kind: "calc", extension: ".csv", mime: "text/csv;charset=utf-8", family: "text" },
+  html: { format: "html", kind: "writer", extension: ".html", mime: "text/html;charset=utf-8", family: "text" },
+  pdf: { format: "pdf", kind: "pdf", extension: ".pdf", mime: "application/pdf", family: "pdf" }
+};
+
+/** Primary standard persistence format for each document kind. */
+export const DEFAULT_STANDARD_FORMATS: Record<DocKind, StandardFormat> = {
+  writer: "docx",
+  calc: "xlsx",
+  impress: "pptx",
+  pdf: "pdf"
+};
+
+export function defaultStandardFormatForKind(kind: DocKind): StandardFormat {
+  return DEFAULT_STANDARD_FORMATS[kind];
+}
+
+export function defaultStandardExtensionForKind(kind: DocKind): string {
+  return STANDARD_FORMAT_INFO[DEFAULT_STANDARD_FORMATS[kind]].extension;
+}
+
+export function standardFormatExtension(format: StandardFormat): string {
+  return STANDARD_FORMAT_INFO[format].extension;
+}
+
+export function standardFormatMime(format: StandardFormat): string {
+  return STANDARD_FORMAT_INFO[format].mime;
+}
+
+/** Whether a format is a valid semantic target for a document kind. */
+export function isStandardFormatForKind(format: StandardFormat, kind: DocKind): boolean {
+  return STANDARD_FORMAT_INFO[format]?.kind === kind;
+}
 
 const EXTENSION_FORMATS: Record<string, StandardFormat> = {
   ".docx": "docx",
@@ -230,6 +284,32 @@ export function extensionOf(fileName: string): string {
 
 export function formatFromExtension(fileName: string): StandardFormat | undefined {
   return EXTENSION_FORMATS[extensionOf(fileName)];
+}
+
+/**
+ * Resolve the standard persistence format for a file extension and document kind.
+ * Rejects missing/unknown extensions and legacy `.tfo` targets (which are read-only).
+ */
+export function resolveStandardPersistenceFormat(kind: DocKind, fileName: string): StandardFormat {
+  const ext = extensionOf(fileName);
+  if (ext === ".tfo") {
+    throw new TfoError("E_FORMAT_UNSUPPORTED", "Legacy .tfo workspace files are read-only; save the document with a standard extension such as .docx, .odt, .xlsx, .ods, .pptx, .odp or .pdf");
+  }
+  if (!ext) throw new TfoError("E_FORMAT_UNSUPPORTED", "A standard file extension is required to save this document");
+  const format = formatFromExtension(fileName);
+  if (!format) throw new TfoError("E_FORMAT_UNSUPPORTED", `Unsupported file extension: ${ext}`);
+  if (!isStandardFormatForKind(format, kind)) {
+    throw new TfoError("E_FORMAT_MISMATCH", `Cannot save a ${kind} document as ${ext} (${format})`);
+  }
+  return format;
+}
+
+/** Serialize a document in any supported standard/text format. */
+export function exportStandardDocument(doc: DocData, format: StandardFormat, locale = "en"): Uint8Array {
+  if (isOfficeFormat(format)) return exportOfficeDocument(doc, format);
+  if (format === "pdf") return exportPdfFile(doc).bytes;
+  const exported = exportDocument(doc, format, locale);
+  return new TextEncoder().encode(exported.content);
 }
 
 /** Detect the standard format of a file from its extension and/or magic bytes. */

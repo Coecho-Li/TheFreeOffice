@@ -94,8 +94,8 @@ Proposed catalog entries (see the JSON file for current status):
 | `tfo-storage-provider.v0` | Host/engine ↔ local/SAF/WebDAV storage provider; server storage adapters | JSON-RPC 2.0 + JSON Schema (or internal TS interface with schema) | planned |
 | `tfo-lock-manager.v0` | Host/server ↔ document/lock manager | JSON Schema over JSON-RPC 2.0/HTTP; fencing tokens | planned |
 | `tfo-ai-provider.v0` | AI sidebar/extension ↔ OpenAI-compatible endpoint/adapter; agent reply ↔ document command stream | OpenAI-compatible REST / Ollama + JSON Schema + `tfo-view.v0` commands | draft (agent + attribution implemented; schemas/conformance added; streaming/extension adapter pending) |
-| `tfo-office-formats.v0` | Core facade / HTTP import-export / Host local import / local engine persistence | OOXML/ODF/ZIP + JSON Schema 2020-12 | draft (clean-room converters + descriptor/options/import-result schemas; warning emission/runner pending) |
-| `tfo-local-doc-v0@1` | `.tfo` local workspace file ↔ local engine persistence (`tfo-doc-v1` envelope) | JSON envelope + JSON Schema 2020-12 | draft (written/read by local engine; schema documented; validation/migration pending) |
+| `tfo-office-formats.v0` | Core facade / HTTP import-export / Host local create+import / local engine persistence | OOXML/ODF/ZIP + PDF 1.4 helper + JSON Schema 2020-12 | draft (clean-room converters + shared PDF helper + descriptor/options/import-result schemas; standard-format persistence/Host rules implemented; warning emission/runner pending) |
+| `tfo-local-doc-v0@1` | Legacy `.tfo` local workspace file ↔ local engine load (migration) | JSON envelope + JSON Schema 2020-12 | **deprecated** (read-only compatibility; never written for new saves; Host create/import reject `.tfo`) |
 | WOPI/Nextcloud | Server ↔ Nextcloud plugin/WOPI host | WOPI REST/JSON subset + HMAC-signed connector JSON/OpenAPI | draft (connector ticket only; `/api/connectors` covered by `tfo-server-api`) |
 | WebDAV | Server WebDAV endpoint; Host WebDAV client | RFC 4918 + ETag/lock/quota conventions | draft (server endpoint; client planned) |
 
@@ -167,7 +167,7 @@ extension system must expose:
 
 | Current code | Problem | Protocol target |
 | --- | --- | --- |
-| `apps/local-engine/src/protocol.ts` / `engine.ts` | 4-byte BE length-prefixed JSON frames (not newline JSON) with custom `{id, ok, result\|error}` envelope, string switch, single connection, raw path/envelope save | `tfo-engine-ipc.v0` current framing documented; framed JSON-RPC 2.0 + binary tiles + capability handles planned |
+| `apps/local-engine/src/protocol.ts` / `engine.ts` | 4-byte BE length-prefixed JSON frames (not newline JSON) with custom `{id, ok, result\|error}` envelope, string switch, single connection, raw path access (standard-format save + legacy `.tfo` read-only compatibility only) | `tfo-engine-ipc.v0` current framing documented; framed JSON-RPC 2.0 + binary tiles + capability handles planned |
 | `apps/host-gateway/src/app.ts` `/host/*` routes | hand-written routes, no OpenAPI, crosses app import | `tfo-host-api.v0` OpenAPI (`spec/openapi/host-v0.yaml`) + shared View API gateway |
 | `apps/server/src/app.ts` `/api/*` routes | hand-written routes, no OpenAPI, ad-hoc error mapping | `tfo-server-api.v0` OpenAPI (`spec/openapi/server-v0.yaml`) + shared `E_*` error schema |
 | `packages/extensions/src/wasm-worker.ts` / `broker.ts` | Node worker scalar call, broker not on RPC path | `tfo-ext-rpc.v1` + `tfoext-manifest.v1` native runtime |

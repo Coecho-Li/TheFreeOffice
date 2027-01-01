@@ -12,10 +12,10 @@ import {
   can,
   exportDocument,
   exportOfficeFile,
+  exportPdfDocument,
   importDocumentFile,
   isOfficeFormat,
   isReadOnly,
-  plainText,
   TfoError,
   type DocKind,
   type ExportFormat,
@@ -116,33 +116,6 @@ function errorBody(err: unknown) {
 
 function tfo(status: number, code: string, message: string): TfoError & { status: number } {
   return Object.assign(new TfoError(code, message, status === 429), { status });
-}
-
-/** Tiny valid PDF for direct export (ASCII fallback; real LO export comes from LOK). */
-function makeSimplePdf(text: string): Buffer {
-  const lines = text.replace(/[^\x20-\x7e\n]/g, "?").split("\n").slice(0, 200);
-  const escape = (s: string) => s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-  let stream = "BT /F1 11 Tf 50 780 Td 14 TL\n";
-  for (const line of lines) stream += `(${escape(line.slice(0, 110))}) Tj T*\n`;
-  stream += "ET";
-  const objs = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
-  ];
-  let pdf = "%PDF-1.4\n";
-  const offsets: number[] = [0];
-  objs.forEach((o, i) => {
-    offsets.push(Buffer.byteLength(pdf));
-    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = Buffer.byteLength(pdf);
-  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i <= objs.length; i++) pdf += `${String(offsets[i]!).padStart(10, "0")} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(pdf, "latin1");
 }
 
 export function createApp(config: ServerConfig = loadConfig()): TfoApp {
@@ -582,7 +555,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       const snap = store.snapshotAt(docId, rec.meta.rev) ?? [...rec.snapshots].sort((a, b) => b.rev - a.rev)[0]!;
       const base = sanitizeFilename(snap.data.title || docId);
       if (format === "pdf") {
-        const pdf = makeSimplePdf(plainText(snap.data));
+        const pdf = Buffer.from(exportPdfDocument(snap.data));
         res.writeHead(200, { "content-type": "application/pdf", "content-length": pdf.length, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base)}.pdf`, "cache-control": "no-store" });
         res.end(pdf);
       } else if (isOfficeFormat(format)) {

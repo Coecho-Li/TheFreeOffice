@@ -68,6 +68,12 @@ implement the same operations. All responses use structured `TfoError` codes.
 | Notifications | permission request, local notification, focus/file association events | No telemetry |
 | Extensions | local install/enable/disable/permission grant/audit list | Offline side-load only; Host broker enforces |
 
+The reference gateway currently implements local create with kind-default
+standard extensions (`.docx`/`.xlsx`/`.pptx`/`.pdf`), standard/text import,
+atomic standard-format save with `format`/`mime` metadata and read-only legacy
+`.tfo` open (save/create/import reject `.tfo`). Native Hosts must preserve the
+same behavior behind `PlatformPort`/`DocumentRef` handles instead of raw paths.
+
 ## Local View API gateway
 
 - Reuse the View API v0 session manager from shared server code or a shared

@@ -5,6 +5,7 @@ export * from "./permissions.ts";
 export * from "./document.ts";
 export * from "./calc.ts";
 export * from "./export.ts";
+export * from "./pdf-export.ts";
 export * from "./office-formats.ts";
 export * from "./protocol.ts";
 export * from "./sync.ts";

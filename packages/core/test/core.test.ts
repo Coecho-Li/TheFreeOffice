@@ -19,6 +19,8 @@ import {
   createDocData,
   createI18n,
   decodeFrame,
+  defaultStandardExtensionForKind,
+  defaultStandardFormatForKind,
   detectConflict,
   DocSession,
   docHash,
@@ -27,6 +29,9 @@ import {
   exportDocument,
   exportOfficeDocument,
   exportOfficeFile,
+  exportPdfDocument,
+  exportPdfFile,
+  exportStandardDocument,
   detectStandardFormat,
   formatCellDisplay,
   FRAME_TYPE_TILE_PNG,
@@ -36,6 +41,9 @@ import {
   makeTilePng,
   messages,
   normalizeLocale,
+  resolveStandardPersistenceFormat,
+  STANDARD_FORMAT_INFO,
+  standardFormatMime,
   isValidUsername,
   negotiateCapabilities,
   parseAiAgentReply,
@@ -429,6 +437,71 @@ test("clean-room exports render text, Markdown, HTML and CSV snapshots", () => {
   assert.match(csv.content, /\r\n2,/);
   const calcMd = exportDocument(calc, "md", "en");
   assert.match(calcMd.content, /\| C1 \| C2 \|/);
+});
+
+test("standard format defaults, persistence validation and shared PDF helper", () => {
+  assert.equal(defaultStandardFormatForKind("writer"), "docx");
+  assert.equal(defaultStandardFormatForKind("calc"), "xlsx");
+  assert.equal(defaultStandardFormatForKind("impress"), "pptx");
+  assert.equal(defaultStandardFormatForKind("pdf"), "pdf");
+  assert.equal(defaultStandardExtensionForKind("writer"), ".docx");
+  assert.equal(defaultStandardExtensionForKind("calc"), ".xlsx");
+  assert.equal(defaultStandardExtensionForKind("impress"), ".pptx");
+  assert.equal(defaultStandardExtensionForKind("pdf"), ".pdf");
+  assert.equal(STANDARD_FORMAT_INFO.odt.kind, "writer");
+  assert.equal(standardFormatMime("pdf"), "application/pdf");
+  assert.equal(resolveStandardPersistenceFormat("writer", "Report.docx"), "docx");
+  assert.equal(resolveStandardPersistenceFormat("writer", "Report.odt"), "odt");
+  assert.equal(resolveStandardPersistenceFormat("calc", "Data.csv"), "csv");
+  assert.throws(
+    () => resolveStandardPersistenceFormat("writer", "Legacy.tfo"),
+    (err: unknown) => err instanceof TfoError && err.code === "E_FORMAT_UNSUPPORTED"
+  );
+  assert.throws(
+    () => resolveStandardPersistenceFormat("writer", "NoExtension"),
+    (err: unknown) => err instanceof TfoError && err.code === "E_FORMAT_UNSUPPORTED"
+  );
+  assert.throws(
+    () => resolveStandardPersistenceFormat("writer", "Unknown.xyz"),
+    (err: unknown) => err instanceof TfoError && err.code === "E_FORMAT_UNSUPPORTED"
+  );
+  assert.throws(
+    () => resolveStandardPersistenceFormat("writer", "Mismatch.xlsx"),
+    (err: unknown) => err instanceof TfoError && err.code === "E_FORMAT_MISMATCH"
+  );
+
+  const writer = createDocData("writer", "PDF Writer Doc");
+  writer.writer!.blocks[1]!.text = "Line (with) \\ special";
+  const docxBytes = exportStandardDocument(writer, "docx");
+  assert.deepEqual(Array.from(docxBytes.slice(0, 4)), [0x50, 0x4b, 0x03, 0x04]);
+  const pdf = exportPdfFile(writer);
+  assert.equal(pdf.filename, "PDF Writer Doc.pdf");
+  assert.equal(pdf.mime, "application/pdf");
+  const pdfText = new TextDecoder("latin1").decode(pdf.bytes);
+  assert.ok(pdfText.startsWith("%PDF-1.4"));
+  assert.ok(pdfText.includes("/Count 1"));
+  assert.ok(pdfText.includes("Line \\(with\\) \\\\ special"));
+
+  const pdfDoc: DocData = {
+    kind: "pdf",
+    title: "Three Pages",
+    pdf: {
+      pages: [
+        { id: "p1", text: "Page one" },
+        { id: "p2", text: "Page two" },
+        { id: "p3", text: "Page three" }
+      ]
+    }
+  };
+  const multi = new TextDecoder("latin1").decode(exportPdfDocument(pdfDoc));
+  assert.ok(multi.includes("/Count 3"));
+  assert.ok(multi.includes("(Page one)"));
+  assert.ok(multi.includes("(Page two)"));
+  assert.ok(multi.includes("(Page three)"));
+  assert.equal((multi.match(/\/Type \/Page\b/g) ?? []).length, 3);
+
+  const textBytes = exportStandardDocument(writer, "txt");
+  assert.match(new TextDecoder().decode(textBytes), /PDF Writer Doc/);
 });
 
 test("i18n supports 12 locales with English fallback, RTL and locale normalization", () => {

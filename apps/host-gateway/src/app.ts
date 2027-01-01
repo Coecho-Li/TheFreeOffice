@@ -12,16 +12,23 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   can,
+  defaultStandardExtensionForKind,
   encodeFrame,
+  extensionOf,
+  formatFromExtension,
   FRAME_TYPE_TILE_PNG,
   importDocumentFile,
+  isStandardFormatForKind,
   makeTilePng,
   negotiateCapabilities,
+  resolveStandardPersistenceFormat,
   SERVER_CAPABILITIES,
+  standardFormatMime,
   TfoError,
   validateInputCommand,
   type DocKind,
-  type Permission
+  type Permission,
+  type StandardFormat
 } from "@tfo/core";
 import {
   clearCookie,
@@ -97,6 +104,30 @@ function guessKind(name: string): DocKind {
   if (lower.endsWith(".odp") || lower.endsWith(".pptx") || lower.endsWith(".ppt")) return "impress";
   if (lower.endsWith(".pdf")) return "pdf";
   return "writer";
+}
+
+function formatMetaForPath(pathOrName: string): { format?: StandardFormat; mime?: string } {
+  const format = formatFromExtension(pathOrName);
+  if (!format) return {};
+  return { format, mime: standardFormatMime(format) };
+}
+
+function resolveCreateFileName(body: { name?: string; title?: string }, kind: DocKind): string {
+  const rawName = body.name === undefined ? "" : String(body.name).trim();
+  if (rawName) {
+    let fileName = sanitizeFilename(rawName);
+    if (!extensionOf(fileName)) fileName += defaultStandardExtensionForKind(kind);
+    resolveStandardPersistenceFormat(kind, fileName);
+    return fileName;
+  }
+  const base = sanitizeFilename(String(body.title ?? "Untitled"));
+  const ext = extensionOf(base);
+  const format = formatFromExtension(base);
+  if (ext === ".tfo") {
+    return `${base.slice(0, -ext.length)}${defaultStandardExtensionForKind(kind)}`;
+  }
+  if (format && isStandardFormatForKind(format, kind)) return base;
+  return `${base}${defaultStandardExtensionForKind(kind)}`;
 }
 
 export interface HostGateway {
@@ -423,7 +454,7 @@ export function createHostGateway(input: HostConfig): HostGateway {
         mode: "local",
         user: { id: "local-user", username: "local", displayName: "Local user", role: "user" },
         csrfToken: s.csrf,
-        capabilities: { local_lok: true, offline: true, webdav_host: true, ai_sidebar: true, a11y_mirror: true }
+        capabilities: { local_lok: true, offline: true, webdav_host: true, ai_sidebar: true, a11y_mirror: true, standard_formats: true }
       });
       return;
     }
@@ -456,23 +487,27 @@ export function createHostGateway(input: HostConfig): HostGateway {
       const body = await readJson<{ name?: string; title?: string; kind?: string }>(req);
       const kind = String(body.kind ?? "writer") as DocKind;
       if (!["writer", "calc", "impress", "pdf"].includes(kind)) throw Object.assign(new TfoError("E_INVALID_PAYLOAD", "Invalid kind"), { status: 400 });
-      let fileName = sanitizeFilename(String(body.name ?? `${body.title ?? "Untitled"}.tfo`));
-      if (!fileName.includes(".")) fileName += ".tfo";
+      const fileName = resolveCreateFileName(body, kind);
+      const format = resolveStandardPersistenceFormat(kind, fileName);
       const full = resolveLocalPath(fileName);
       if (exists(full)) throw Object.assign(new TfoError("E_FILE_EXISTS", "File already exists"), { status: 409 });
       const title = String(body.title ?? fileName.replace(/\.[^.]+$/, "")).slice(0, 200);
       const docId = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const opened = await engine.request<{ docId: string; rev: number; snapshot: unknown; kind?: DocKind; title?: string }>("open", { docId, path: full, kind, title });
-      await engine.request("save", { docId });
+      const saved = await engine.request<{ status: "saved"; rev: number; etag: string; path: string; format?: StandardFormat; mime?: string }>("save", { docId });
       openDocs.set(docId, { docId, path: relFromRoot(full), title, kind });
       const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
       const ticket = issueTicket(docId, origin);
-      sendJson(res, 201, { docId, path: relFromRoot(full), title, kind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
+      const meta = { format: saved.format ?? format, mime: saved.mime ?? standardFormatMime(format) };
+      sendJson(res, 201, { docId, path: relFromRoot(full), title, kind, ...meta, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
       return;
     }
     if (path === "/host/files/import" && req.method === "POST") {
       requireHost(req, true);
       const requestedName = sanitizeFilename(String(url.searchParams.get("filename") ?? req.headers["x-tfo-filename"] ?? "document.txt"));
+      if (extensionOf(requestedName) === ".tfo") {
+        throw Object.assign(new TfoError("E_IMPORT_UNSUPPORTED", "Legacy .tfo files are read-only and cannot be imported; use a standard format such as .docx, .odt, .xlsx, .ods, .pptx, .odp or .pdf"), { status: 415 });
+      }
       const raw = await readBody(req, 64 * 1024 * 1024);
       if (raw.length === 0) throw Object.assign(new TfoError("E_IMPORT_FAILED", "File is empty"), { status: 400 });
       const imported = await importDocumentFile(requestedName, new Uint8Array(raw));
@@ -500,7 +535,8 @@ export function createHostGateway(input: HostConfig): HostGateway {
       openDocs.set(docId, { docId, path: relFromRoot(full), title, kind });
       const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
       const ticket = issueTicket(docId, origin);
-      sendJson(res, 201, { docId, path: relFromRoot(full), title, kind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
+      const meta = formatMetaForPath(fileName);
+      sendJson(res, 201, { docId, path: relFromRoot(full), title, kind, ...meta, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
       return;
     }
     if (path === "/host/files/open" && req.method === "POST") {
@@ -518,7 +554,8 @@ export function createHostGateway(input: HostConfig): HostGateway {
       openDocs.set(docId, { docId, path: relFromRoot(full), title: resolvedTitle, kind: resolvedKind });
       const origin = `http://127.0.0.1:${new URL(serverUrl).port}`;
       const ticket = issueTicket(docId, origin);
-      sendJson(res, 200, { docId, path: relFromRoot(full), title: resolvedTitle, kind: resolvedKind, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
+      const meta = formatMetaForPath(full);
+      sendJson(res, 200, { docId, path: relFromRoot(full), title: resolvedTitle, kind: resolvedKind, ...meta, rev: opened.rev, snapshot: opened.snapshot, ...ticket });
       return;
     }
     if (path === "/host/files/ticket" && req.method === "POST") {
@@ -605,6 +642,7 @@ export function createHostGateway(input: HostConfig): HostGateway {
         E_IMPORT_TOO_LARGE: 413,
         E_IMPORT_UNSUPPORTED: 415,
         E_UNSUPPORTED_COMPRESSION: 415,
+        E_FORMAT_UNSUPPORTED: 415,
         E_FORMAT_MISMATCH: 400
       };
       const status = e.status ?? codeStatus[e.code ?? ""] ?? 500;

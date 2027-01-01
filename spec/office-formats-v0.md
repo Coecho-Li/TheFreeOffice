@@ -20,8 +20,18 @@ access.
 | `odt` | `writer` | `application/vnd.oasis.opendocument.text` | ZIP (ODF 1.2) | `odf` |
 | `ods` | `calc` | `application/vnd.oasis.opendocument.spreadsheet` | ZIP (ODF 1.2) | `odf` |
 | `odp` | `impress` | `application/vnd.oasis.opendocument.presentation` | ZIP (ODF 1.2) | `odf` |
+| `pdf` | `pdf` (or single-page plain-text projection of other kinds) | `application/pdf` | PDF 1.4 (ASCII Helvetica text layer) | `pdf` |
 
-Import-only text formats:
+Primary/default persistence format per document kind:
+
+| Kind | Default format | Selectable standard formats |
+| --- | --- | --- |
+| `writer` | `docx` (`.docx`) | `docx`, `odt` (plus text persistence `txt`/`md`/`html`) |
+| `calc` | `xlsx` (`.xlsx`) | `xlsx`, `ods` (plus `csv`) |
+| `impress` | `pptx` (`.pptx`) | `pptx`, `odp` |
+| `pdf` | `pdf` (`.pdf`) | `pdf` |
+
+Text formats (import and persistence targets for their semantic kind):
 
 | Format | Kind | Extensions | Entry |
 | --- | --- | --- | --- |
@@ -30,8 +40,24 @@ Import-only text formats:
 | `csv` | `calc` | `.csv` | RFC 4180-style quoted fields, zero-based cells |
 | `html` | `writer` | `.html`, `.htm` | `<h1>`–`<h6>`, `<p>`, `<li>`, `<table>`, `<title>`, header/footer |
 
-`pdf` is export-only for the semantic model. PDF import and legacy binary
-formats (`.doc`, `.xls`, `.ppt`) are explicitly unsupported.
+`pdf` is export/persistence-only and is never imported. The clean-room,
+dependency-free helper in `packages/core/src/pdf-export.ts`
+(`exportPdfDocument(doc) -> Uint8Array`,
+`exportPdfFile(doc) -> { filename, mime, bytes }`) emits a minimal valid PDF 1.4
+with an ASCII Type1 Helvetica text layer, usable from browser, server and Host.
+For `pdf`-kind documents it emits one PDF page per semantic `doc.pdf.pages`
+page (preserving page count); for other kinds it emits one page containing the
+document's plain-text projection (`plainText(doc)`), and such other kinds may
+still be exported to PDF via the helper/HTTP route. Persistence validation
+(`resolveStandardPersistenceFormat`) allows `.pdf` only for `pdf`-kind
+documents, where it is the default format. PDF import, OCR and PDF editing
+remain unsupported. Legacy binary formats (`.doc`, `.xls`, `.ppt`) are
+explicitly unsupported.
+
+Legacy `.tfo` JSON envelopes (`tfo-doc-v1`) are documented separately as
+**deprecated read-only compatibility** in [`spec/local-doc-v0.md`](local-doc-v0.md).
+They are never created or written as normal/default persistence; standard formats
+above are the primary file architecture.
 
 Machine-readable operation contracts:
 
@@ -70,6 +96,20 @@ Exports:
 
 - `OFFICE_FORMAT_INFO`, `officeFormatInfo(format)`, `isOfficeFormat(value)`,
   `isStandardFormat(value)`, `officeFormatsForKind(kind)`.
+- `STANDARD_FORMAT_INFO`, `DEFAULT_STANDARD_FORMATS` (`writer -> docx`,
+  `calc -> xlsx`, `impress -> pptx`, `pdf -> pdf`),
+  `defaultStandardFormatForKind(kind)`, `defaultStandardExtensionForKind(kind)`,
+  `standardFormatExtension(format)`, `standardFormatMime(format)`,
+  `isStandardFormatForKind(format, kind)`, `extensionOf(fileName)`,
+  `formatFromExtension(fileName)`.
+- `resolveStandardPersistenceFormat(kind, fileName)` —
+  returns the format for a writable standard/text extension and rejects
+  `.tfo`, missing or unknown extensions with `E_FORMAT_UNSUPPORTED`, and
+  kind/extension mismatches with `E_FORMAT_MISMATCH`.
+- `exportStandardDocument(doc, format, locale?)` — dispatches to
+  `exportOfficeDocument`, the PDF helper or `exportDocument` and returns bytes.
+- `exportPdfDocument(doc): Uint8Array` and `exportPdfFile(doc): { filename, mime, bytes }` —
+  clean-room PDF 1.4 text export helper shared by server, Host and local engine.
 - `exportOfficeDocument(doc, format): Uint8Array` — synchronous serializer.
   Rejects a kind/format mismatch with `E_FORMAT_MISMATCH` and an unknown
   format with `E_INVALID_PAYLOAD`.
@@ -170,6 +210,9 @@ exactly like other `/api/docs` mutations. No embedded bearer tokens accepted.
   `ods`, `odp`, `txt`, `md`, `html`, `csv`, `pdf`.
 - Response `200`: bytes with the format MIME type and
   `Content-Disposition: attachment; filename*=UTF-8''<encoded filename>`.
+- `format=pdf` uses the shared core `exportPdfDocument(snap.data)` helper
+  (one page per semantic PDF page; otherwise a single plain-text page);
+  no server-local PDF encoder remains.
 - `E_FORMAT_MISMATCH` (400) when the document kind cannot be exported as the
   requested Office format; unsupported format values return `E_INVALID_PAYLOAD`
   (400).
@@ -177,30 +220,55 @@ exactly like other `/api/docs` mutations. No embedded bearer tokens accepted.
 
 ## 6. Host local gateway
 
+### `POST /host/files/create`
+
+- Auth: Host session cookie plus `x-csrf-token`.
+- Request: `{ name?, title?, kind? }` (`kind` defaults to `writer`).
+- Naming: when `name` has no extension, append the kind's default standard
+  extension (`writer -> .docx`, `calc -> .xlsx`, `impress -> .pptx`,
+  `pdf -> .pdf`). When only `title` is supplied, append the same default. A
+  `title` ending in `.tfo` is migrated to the kind default extension.
+- Validation: explicit `.tfo` and unknown extensions are rejected
+  (`415 E_FORMAT_UNSUPPORTED`); kind/extension mismatches are rejected
+  (`400 E_FORMAT_MISMATCH`); ODF variants (`odt`/`ods`/`odp`) and text formats
+  remain selectable when consistent with `kind`.
+- Behavior: opens a new document through the local engine and immediately saves
+  it, producing a real standard-format file via the local engine; existing
+  names return `409 E_FILE_EXISTS`. Response includes `format` and `mime`.
+
 ### `POST /host/files/import?filename=<name>`
 
 - Auth: Host session cookie plus `x-csrf-token` (same as other Host mutations).
 - Request body: raw file bytes (≤ 64 MB).
-- Behavior: imports into `DocData`, writes the original bytes into the local
-  workspace root with a sanitized unique name, opens the document through the
-  local engine, and returns the same ticket payload as `/host/files/open`
-  (`201`, including `docId`, `path`, `title`, `kind`, `rev`, `snapshot`,
-  `ticket`).
-- Local engine `loadFile` parses `.tfo` JSON envelopes, standard formats
-  (OOXML/ODF/text) and returns a semantic snapshot. `save` / `close` write back
-  in the file's extension format (`docx`/`odt`/`xlsx`/`ods`/`pptx`/`odp`/
-  `txt`/`md`/`html`/`csv`) or a `tfo-doc-v1` JSON envelope for `.tfo` files.
+- Behavior: imports standard Office formats and text formats (`txt`/`md`/`csv`/
+  `html`) into `DocData`, writes the original bytes into the local workspace
+  root with a sanitized unique name (` (n)` suffix on duplicates), opens the
+  document through the local engine, and returns the same ticket payload as
+  `/host/files/open` (`201`, including `docId`, `path`, `title`, `kind`, `rev`,
+  `snapshot`, `ticket`, and `format`/`mime` when standard).
+- Rejections: `.tfo` imports, PDF imports, legacy binary Office formats and
+  unsupported compression return `415 E_IMPORT_UNSUPPORTED` (or
+  `E_UNSUPPORTED_COMPRESSION`).
+- Local engine `loadFile` parses existing legacy `.tfo` JSON envelopes
+  (read-only migration), standard formats (OOXML/ODF/text) and returns a
+  semantic snapshot. `save` / `close` write back in the file's extension format
+  (`docx`/`odt`/`xlsx`/`ods`/`pptx`/`odp`/`pdf`/`txt`/`md`/`html`/`csv`) via
+  atomic temp-file + rename. Saving a legacy `.tfo` (or any unknown/missing
+  extension) fails with `E_FORMAT_UNSUPPORTED` and leaves the original file
+  untouched. `save` returns `{ status, rev, etag, path, format, mime }`.
 
-### 2.1 `.tfo` local document envelope (`tfo-doc-v1`)
+### 6.1 Deprecated `.tfo` local document envelope (`tfo-doc-v1`)
 
-`.tfo` files and non-standard persistence extensions use the internal JSON envelope
+Legacy `.tfo` files use the historical internal JSON envelope
 `{ "format": "tfo-doc-v1", "kind": DocKind, "title": string, "data": DocData }`.
-It is documented as a separate internal protocol boundary:
+It is documented as a deprecated read-only compatibility boundary:
 [`spec/local-doc-v0.md`](local-doc-v0.md) (catalog entry `tfo-local-doc-v0@1`) with schema
 [`spec/schema/local-doc/v1/envelope.schema.json`](../schema/local-doc/v1/envelope.schema.json).
-Current loader checks only `format === "tfo-doc-v1" && data`; schema validation, size limits
-and version migrations are not implemented yet, and this envelope is not exposed through the
-public `/api/docs/import` endpoint.
+The loader checks only `format === "tfo-doc-v1" && data`; schema validation, size limits
+and version migrations are not implemented yet. New saves never write this envelope,
+Host create/import never create `.tfo`, and the envelope is not exposed through the
+public `/api/docs/import` endpoint. Existing `.tfo` files can be opened read-only for
+migration; saving them requires a standard target extension.
 
 ## 7. UI surfaces
 
@@ -216,12 +284,13 @@ public `/api/docs/import` endpoint.
 | Code | Meaning | Retryable |
 | --- | --- | --- |
 | `E_IMPORT_FAILED` | Corrupt package, missing required part or empty file | no |
-| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.doc/.xls/.ppt`) | no |
+| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.tfo` import, `.doc/.xls/.ppt`) | no |
 | `E_IMPORT_TOO_LARGE` | File or archive expansion exceeds limits | no |
 | `E_INVALID_ARCHIVE` | Invalid ZIP structure, CRC mismatch or truncated entry | no |
 | `E_UNSUPPORTED_COMPRESSION` | ZIP method other than STORE/DEFLATE or no `DecompressionStream` | no |
 | `E_INVALID_XML` | Malformed XML package part | no |
 | `E_FORMAT_MISMATCH` | Document kind cannot be serialized in the requested format | no |
+| `E_FORMAT_UNSUPPORTED` | Legacy `.tfo`, missing or unknown persistence extension/write target | no |
 | `E_INVALID_PAYLOAD` | Unknown format identifier | no |
 | `E_PAYLOAD_TOO_LARGE` | HTTP upload exceeds the 64 MiB body limit | no |
 
@@ -251,7 +320,8 @@ for non-page content; new page diagnostics should use the `E_PAGE_*` codes above
 ## 9. Limitations and follow-up
 
 - Legacy binary Office formats and PDF import/OCR are outside v0 and return
-  `E_IMPORT_UNSUPPORTED`.
+  `E_IMPORT_UNSUPPORTED`. Legacy `.tfo` files are readable only for migration;
+  new saves/creates/imports reject `.tfo`.
 - Styling fidelity is limited to the semantic model fields above; themes,
   images, charts, comments, tracked changes and macros are not converted.
 - P0 page decoration is limited to simple placeholder page borders and solid
@@ -275,4 +345,6 @@ and implemented in:
 - `packages/core/test/core.test.ts`
 - `packages/core/test/page-format-formats.test.ts` (T2 page-format round-trip/warning cases)
 - `apps/server/test/server.test.ts`
-- `apps/host-gateway/test/gateway.test.ts`
+- `apps/host-gateway/test/gateway.test.ts` (standard-format create/import/save
+  including kind defaults, ODT, PDF helper output, `.tfo` create/import rejection
+  and legacy `.tfo` read-only open/save refusal)

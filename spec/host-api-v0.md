@@ -34,14 +34,14 @@
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /app?bootstrap=<token>` | bootstrap token（一次性） | 成功设置 `tfo_host` Cookie 并 302 到 `/app/`；失败 401 `E_BOOTSTRAP_INVALID` |
-| `GET /host/me` | Cookie | `{mode:"local", user, csrfToken, capabilities}`；`capabilities` 字段为 `local_lok`、`offline`、`webdav_host`、`ai_sidebar`、`a11y_mirror`（当前参考网关均为 `true`，其中 `local_lok` 实际连接参考引擎替身） |
+| `GET /host/me` | Cookie | `{mode:"local", user, csrfToken, capabilities}`；`capabilities` 字段为 `local_lok`、`offline`、`webdav_host`、`ai_sidebar`、`a11y_mirror`、`standard_formats`（当前参考网关均为 `true`，其中 `local_lok` 实际连接参考引擎替身） |
 | `POST /host/logout` | Cookie + CSRF | 撤销会话并清除 Cookie，返回 `{ok:true}` |
 | `GET /host/files` | Cookie | `{files:[{path,name,size,mtimeMs,kind}]}`，按 mtime 降序，递归深度 ≤ 3 |
-| `POST /host/files/create` | Cookie + CSRF | 请求 `{name?,title?,kind?}`；创建并保存新的 `.tfo`/目标扩展名文件，返回 201 打开结果与票据 |
-| `POST /host/files/import?filename=<name>` | Cookie + CSRF | 请求体为原始文件字节（≤ 64 MiB）；导入后写入本地根目录并打开，返回 201 结果与票据；也接受 `x-tfo-filename` |
-| `POST /host/files/open` | Cookie + CSRF | 请求 `{path,kind?}`；打开已存在文件，返回 200 结果与票据 |
+| `POST /host/files/create` | Cookie + CSRF | 请求 `{name?,title?,kind?}`；按 `kind` 默认扩展名（`writer->.docx`、`calc->.xlsx`、`impress->.pptx`、`pdf->.pdf`；ODF/文本扩展名可选）创建并保存真实标准格式文件，返回 201 打开结果（含 `format`/`mime`）与票据；显式 `.tfo`/未知扩展名返回 415 `E_FORMAT_UNSUPPORTED`，kind/扩展名不匹配返回 400 `E_FORMAT_MISMATCH` |
+| `POST /host/files/import?filename=<name>` | Cookie + CSRF | 请求体为原始文件字节（≤ 64 MiB）；导入标准 Office/文本格式后写入本地根目录并打开，返回 201 结果与票据；也接受 `x-tfo-filename`；拒绝 `.tfo`（415 `E_IMPORT_UNSUPPORTED`） |
+| `POST /host/files/open` | Cookie + CSRF | 请求 `{path,kind?}`；打开已存在文件，返回 200 结果与票据；已有 `.tfo` 仅可只读打开用于迁移 |
 | `POST /host/files/ticket` | Cookie + CSRF | 请求 `{docId}`；为已打开文档签发 60s 一次性 `/view` 票据，返回 `{docId,ticket,expiresAt}` |
-| `POST /host/files/save` | Cookie + CSRF | 请求 `{docId}`；调用引擎原子保存，返回 `{status:"saved",rev,etag,path}` |
+| `POST /host/files/save` | Cookie + CSRF | 请求 `{docId}`；调用引擎按文件扩展名原子保存为标准格式，返回 `{status:"saved",rev,etag,path,format,mime}`；保存 `.tfo` 返回 415 `E_FORMAT_UNSUPPORTED` 且不修改原文件 |
 | `POST /host/files/delete` | Cookie + CSRF | 请求 `{path}`；删除文件/目录，返回 `{ok:true}` |
 
 其他静态路由（`/app/`、`/m/`、`/`）由 Host 提供打包 UI；未匹配的 `/host/*` 返回 404
@@ -56,9 +56,11 @@
 ```json
 {
   "docId": "local-...",
-  "path": "relative/name.tfo",
+  "path": "relative/name.docx",
   "title": "Document",
   "kind": "writer",
+  "format": "docx",
+  "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "rev": 0,
   "snapshot": { "rev": 0, "parentRev": null, "hash": "...", "ts": 0, "author": "system", "data": {} },
   "ticket": "<opaque one-time ticket>",
@@ -66,7 +68,8 @@
 }
 ```
 
-`ticket` 一次性、绑定文档与 Origin、TTL 60s；仅用于随后 `/view` 的 `hello.ticket`，不得放入 URL。
+`format`/`mime` 在标准/文本格式文件中返回；只读打开的 legacy `.tfo` 可省略。`ticket`
+一次性、绑定文档与 Origin、TTL 60s；仅用于随后 `/view` 的 `hello.ticket`，不得放入 URL。
 
 ## 4. 错误目录
 
@@ -75,7 +78,8 @@ Host 错误体当前为 `{error:{code,message}}`（部分路径可含 `retryable
 `E_INVALID_PAYLOAD`（400）、`E_FILE_EXISTS`（409）、`E_DOC_NOT_FOUND`（404）、
 `E_NOT_FOUND`（404）、`E_UI_NOT_BUILT`（404）、`E_IMPORT_FAILED`/`E_INVALID_ARCHIVE`/
 `E_INVALID_XML`/`E_FORMAT_MISMATCH`（400）、`E_IMPORT_TOO_LARGE`（413）、
-`E_IMPORT_UNSUPPORTED`/`E_UNSUPPORTED_COMPRESSION`（415）、`E_INTERNAL`（500）。
+`E_IMPORT_UNSUPPORTED`/`E_UNSUPPORTED_COMPRESSION`/`E_FORMAT_UNSUPPORTED`（415）、
+`E_INTERNAL`（500）。
 公共 HTTP 错误目标 schema 见 `spec/schema/common/v0/error.schema.json`（Host v0 目前不总是
 包含 `retryable`，客户端将其缺省视为 `false`）。
 

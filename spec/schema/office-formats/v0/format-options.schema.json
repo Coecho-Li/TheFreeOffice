@@ -26,7 +26,7 @@
         "html",
         "pdf"
       ],
-      "description": "Standard format identifier. pdf is export-only; txt/md/csv/html are import-only through the standard-format facade (text/md/html/csv exports use the text export facade and report page-format degradation warnings)."
+      "description": "Standard format identifier. pdf is export/persistence-only and is never imported; text formats txt/md/csv/html support import and direct text export/persistence through exportDocument/exportStandardDocument (page-format degradation warnings are available through exportDocumentReport). Persistence format validation for a document kind is provided by resolveStandardPersistenceFormat."
     },
     "kind": {
       "type": "string",

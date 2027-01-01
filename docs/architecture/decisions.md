@@ -77,8 +77,9 @@ answer before the corresponding implementation is committed to.
   or bounded IPC; Kit sandboxes do not shell out. The 4-week CI time-boxed spike
   measures each operation against the fidelity thresholds in 0041.
 - **Consequences:** Clear license/security boundary, independent crash isolation
-  and replaceable implementation; `makeSimplePdf()` in the MVP is explicitly a
-  non-production placeholder to be removed.
+  and replaceable implementation; the MVP clean-room `exportPdfDocument()`
+  helper (`packages/core/src/pdf-export.ts`) is explicitly a non-production
+  ASCII text-layer placeholder to be replaced by engine/PDF-worker output.
 
 ### ADR-A105: Accessibility data source
 

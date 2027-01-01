@@ -119,10 +119,14 @@ do not advance rev/seq.
 
 ## Save, export and format safety
 
-- **Never overwrite a native file with a synthetic JSON envelope.** The current
-  `apps/local-engine/src/engine.ts` `save` does this for the fake format; real
-  adapters must save native ODF/OOXML/PDF via LOK and use atomic replace
-  (temporary sibling + fsync + rename) or the Host's storage capability.
+- **Never overwrite a native file with a synthetic JSON envelope.** The local
+  engine's synthetic path now persists standard formats through `@tfo/core`
+  (`resolveStandardPersistenceFormat`/`exportStandardDocument`, atomic
+  temp-file + rename) and rejects `.tfo`/missing/unknown save targets with
+  `E_FORMAT_UNSUPPORTED`; legacy `.tfo` envelopes are read-only compatibility
+  for migration. Real adapters must still save native ODF/OOXML/PDF via LOK
+  and use atomic replace (temporary sibling + fsync + rename) or the Host's
+  storage capability.
 - `save` returns new etag/hash/rev; the server uses CAS against the last-loaded
   etag or an explicit conflict error.
 - Export (`txt`, `pdf`, later others) goes through engine conversion or the PDF

@@ -11,10 +11,11 @@ Planning documents live in `dev-docs/Start/`.
 
 > **Status:** the current `start` branch is a protocol/UI/security skeleton with
 > a synthetic reference engine (`DocData`/`DocSession`). It is **not yet wired
-> to LibreOfficeKit, Qt or Android**; the local engine saves a demo JSON format,
-> the Canvas renderer draws synthetic data rather than LOK tiles, and the
-> capability registry is being reconciled with real evidence. Architecture
-> boundaries, gap register and phased plan are in
+> to LibreOfficeKit, Qt or Android**; the local engine persists standard
+> formats (OOXML/ODF/PDF/text) and only reads legacy `.tfo` envelopes for
+> migration, the Canvas renderer draws synthetic data rather than LOK tiles,
+> and the capability registry is being reconciled with real evidence.
+> Architecture boundaries, gap register and phased plan are in
 > [`docs/architecture/`](docs/architecture/README.md). Treat mock-backed
 > features as adapters/tests, not production Office capabilities.
 
@@ -108,8 +109,9 @@ Server endpoints:
 - `apps/server/test` — accounts, CSRF, document flow, WS edit/save, sharing
   read-only enforcement, WebDAV, connector signing and embedded Bearer
   isolation, security headers.
-- `apps/host-gateway/test` — one-time bootstrap, local file create, local View
-  API through UDS engine, save to disk.
+- `apps/host-gateway/test` — one-time bootstrap, local standard-format file
+  create/import (including PDF/ODT and `.tfo` rejection), local View API through
+  UDS engine, save to disk, legacy `.tfo` read-only open/save rejection.
 
 ## Licensing
 

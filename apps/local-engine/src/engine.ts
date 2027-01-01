@@ -13,15 +13,17 @@ import {
   createDocData,
   DocSession,
   docHash,
-  exportDocument,
-  exportOfficeDocument,
+  exportStandardDocument,
+  formatFromExtension,
   importDocumentFile,
-  isOfficeFormat,
+  resolveStandardPersistenceFormat,
+  standardFormatMime,
   TfoError,
   validateInputCommand,
   type DocData,
   type DocKind,
   type InputCommand,
+  type StandardFormat,
   type StoredSnapshot
 } from "@tfo/core";
 import { encodeJsonFrame, JsonFrameParser } from "./protocol.ts";
@@ -44,14 +46,28 @@ interface FileEnvelope {
 async function loadFile(path: string, title?: string, kind?: DocKind): Promise<{ data: DocData; rev: number }> {
   if (existsSync(path)) {
     const bytes = readFileSync(path);
-    try {
-      const parsed = JSON.parse(bytes.toString("utf8")) as Partial<FileEnvelope>;
-      if (parsed.format === "tfo-doc-v1" && parsed.data) return { data: parsed.data, rev: 0 };
-    } catch {
-      // Not a JSON envelope; try standard document import or plain text fallback.
-    }
     const ext = extname(path).toLowerCase();
-    if (ext !== ".tfo" && (isOfficeFormat(ext.slice(1)) || [".txt", ".md", ".markdown", ".csv", ".html", ".htm", ".doc", ".xls", ".ppt", ".pdf"].includes(ext))) {
+    const standardFormat = formatFromExtension(path);
+    const legacyTarget = !standardFormat && ext !== ".doc" && ext !== ".xls" && ext !== ".ppt";
+    if (legacyTarget) {
+      let parsedEnvelope = false;
+      try {
+        const parsed = JSON.parse(bytes.toString("utf8")) as Partial<FileEnvelope>;
+        if (parsed.format === "tfo-doc-v1" && parsed.data) return { data: parsed.data, rev: 0 };
+        parsedEnvelope = true;
+      } catch {
+        // Not a JSON envelope; legacy .tfo is rejected below, other unknown files fall back to plain text.
+      }
+      if (ext === ".tfo") {
+        throw new TfoError(
+          "E_FORMAT_UNSUPPORTED",
+          parsedEnvelope
+            ? "Legacy .tfo file is not a valid tfo-doc-v1 envelope"
+            : "Legacy .tfo file is unreadable or not a valid tfo-doc-v1 envelope"
+        );
+      }
+    }
+    if (standardFormat || ext === ".doc" || ext === ".xls" || ext === ".ppt") {
       const imported = await importDocumentFile(path.replace(/^.*[\\/]/, ""), new Uint8Array(bytes));
       return { data: imported, rev: 0 };
     }
@@ -77,21 +93,29 @@ async function loadFile(path: string, title?: string, kind?: DocKind): Promise<{
   return { data: createDocData(kind ?? "writer", title ?? "Untitled"), rev: 0 };
 }
 
-function persistDoc(path: string, data: DocData): void {
+interface PersistedDocument {
+  format: StandardFormat;
+  mime: string;
+  bytes: Uint8Array;
+}
+
+function persistDoc(path: string, data: DocData): PersistedDocument {
+  const format = resolveStandardPersistenceFormat(data.kind, path);
+  const bytes = exportStandardDocument(data, format);
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  const ext = extname(path).toLowerCase().slice(1);
-  if (isOfficeFormat(ext)) {
-    const bytes = exportOfficeDocument(data, ext);
+  try {
     writeFileSync(tmp, Buffer.from(bytes));
-  } else if (ext === "txt" || ext === "md" || ext === "html" || ext === "csv") {
-    const exported = exportDocument(data, ext, "en");
-    writeFileSync(tmp, exported.content, "utf8");
-  } else {
-    const envelope: FileEnvelope = { format: "tfo-doc-v1", kind: data.kind, title: data.title, data };
-    writeFileSync(tmp, JSON.stringify(envelope, null, 2), "utf8");
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* noop */
+    }
+    throw err;
   }
-  renameSync(tmp, path);
+  return { format, mime: standardFormatMime(format), bytes };
 }
 
 export class LocalEngine {
@@ -198,11 +222,11 @@ export class LocalEngine {
       case "save": {
         const d = await this.doc(String(p.docId ?? ""));
         const snap = d.session.currentSnapshot();
-        persistDoc(d.path, snap.data);
+        const persisted = persistDoc(d.path, snap.data);
         d.dirty = false;
         d.savedHash = docHash(snap.data);
         const etag = `"sha256-${createHash("sha256").update(JSON.stringify(snap.data)).digest("hex").slice(0, 24)}"`;
-        return { status: "saved", rev: snap.rev, etag, path: d.path };
+        return { status: "saved", rev: snap.rev, etag, path: d.path, format: persisted.format, mime: persisted.mime };
       }
       case "close": {
         const docId = String(p.docId ?? "");

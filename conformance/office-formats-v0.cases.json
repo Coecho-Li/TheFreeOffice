@@ -83,6 +83,26 @@
       "evidence": "apps/host-gateway/test/gateway.test.ts"
     },
     {
+      "id": "core.standard-format-defaults-and-persistence",
+      "expected": "Default formats per kind (docx/xlsx/pptx/pdf), standard format metadata and resolveStandardPersistenceFormat accept standard/text extensions and reject .tfo/missing/unknown/mismatch targets",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "core.pdf-export-helper",
+      "expected": "exportPdfDocument/exportPdfFile emit valid PDF 1.4 with one page per semantic PDF page and single-page plain-text projection for other kinds",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "host.local-create-standard-formats",
+      "expected": "POST /host/files/create appends kind default standard extensions, creates real DOCX/ODT/PDF files (not JSON envelopes), and returns format/mime",
+      "evidence": "apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "host.reject-legacy-tfo",
+      "expected": "Host create/import reject .tfo (E_FORMAT_UNSUPPORTED/E_IMPORT_UNSUPPORTED) and kind mismatches; existing .tfo opens read-only for migration but save returns 415 E_FORMAT_UNSUPPORTED without modifying the file",
+      "evidence": "apps/host-gateway/test/gateway.test.ts"
+    },
+    {
       "id": "writer.docx-page-foundations",
       "expected": "DOCX round-trips A3/B5/16K/32K/letter/custom size, landscape, asymmetric margins, gutter/gutterPosition, headerDistance/footerDistance and pageBorder/pageBackground placeholders within quantization tolerance",
       "evidence": "packages/core/test/page-format-formats.test.ts"

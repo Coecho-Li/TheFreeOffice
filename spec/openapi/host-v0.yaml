@@ -123,10 +123,11 @@ paths:
               properties:
                 name:
                   type: string
-                  description: Sanitized filename; .tfo appended when no extension is given.
+                  description: Sanitized filename. When no extension is given, the kind default standard extension is appended (.docx/.xlsx/.pptx/.pdf); explicit .tfo, unknown extensions (415 E_FORMAT_UNSUPPORTED) and kind/extension mismatches (400 E_FORMAT_MISMATCH) are rejected.
                 title:
                   type: string
                   maxLength: 200
+                  description: Display title; when name is omitted, the kind default standard extension is appended to the sanitized title (a trailing .tfo is migrated to the kind default).
                 kind:
                   $ref: "#/components/schemas/DocKind"
       responses:
@@ -148,6 +149,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "415":
+          description: Legacy .tfo, missing or unknown persistence extension (E_FORMAT_UNSUPPORTED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /host/files/import:
     post:
       operationId: hostImportFile
@@ -155,7 +162,10 @@ paths:
       description: |
         Raw request bytes (maximum 64 MiB). Filename comes from query filename
         or header x-tfo-filename; existing names receive " (n)" suffixes.
-        Imported bytes are written to localRoot and opened via the local engine.
+        Standard Office/ODF and text formats are imported; legacy .tfo,
+        PDF and legacy binary Office imports are rejected (415
+        E_IMPORT_UNSUPPORTED). Imported bytes are written to localRoot and opened
+        via the local engine; response includes format/mime when standard.
       security:
         - hostCookie: []
       parameters:
@@ -206,6 +216,10 @@ paths:
     post:
       operationId: hostOpenFile
       summary: Open an existing file under the local workspace root
+      description: |
+        Opens a standard/text file or an existing legacy .tfo envelope. Legacy
+        .tfo files are read-only for migration: save returns 415
+        E_FORMAT_UNSUPPORTED and leaves the original bytes untouched.
       security:
         - hostCookie: []
       parameters:
@@ -308,6 +322,12 @@ paths:
           $ref: "#/components/responses/HostCsrfRequired"
         "404":
           description: Document not opened (E_DOC_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Legacy .tfo or unknown/missing save target extension (E_FORMAT_UNSUPPORTED); original file is left untouched
           content:
             application/json:
               schema:
@@ -417,7 +437,7 @@ components:
           enum: [admin, user]
     Capabilities:
       type: object
-      required: [local_lok, offline, webdav_host, ai_sidebar, a11y_mirror]
+      required: [local_lok, offline, webdav_host, ai_sidebar, a11y_mirror, standard_formats]
       properties:
         local_lok:
           type: boolean
@@ -431,6 +451,9 @@ components:
           type: boolean
         a11y_mirror:
           type: boolean
+        standard_formats:
+          type: boolean
+          description: Host creates/saves/imports standard document formats (OOXML/ODF/PDF/text); legacy .tfo is read-only for migration.
     HostMeResponse:
       type: object
       required: [mode, user, csrfToken, capabilities]
@@ -494,6 +517,13 @@ components:
           type: string
         expiresAt:
           type: integer
+        format:
+          type: string
+          enum: [docx, xlsx, pptx, odt, ods, odp, txt, md, csv, html, pdf]
+          description: Standard/text format of the opened file; omitted for legacy .tfo compatibility documents.
+        mime:
+          type: string
+          description: MIME type corresponding to format when present.
     SaveResult:
       type: object
       required: [status, rev, etag, path]
@@ -506,6 +536,11 @@ components:
         etag:
           type: string
         path:
+          type: string
+        format:
+          type: string
+          enum: [docx, xlsx, pptx, odt, ods, odp, txt, md, csv, html, pdf]
+        mime:
           type: string
     OkResponse:
       type: object

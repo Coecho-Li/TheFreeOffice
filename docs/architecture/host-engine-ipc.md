@@ -10,8 +10,9 @@ The current `apps/local-engine/src/protocol.ts` is length-prefixed JSON with a
 `ping/open/attach/snapshot/command/save/close` string switch and a single
 connection. It has no versioning/capability negotiation, cancellation, binary
 tile frames, peer authentication, multi-view support, or crash/reconnect model.
-It also saves a JSON envelope over target files. This is acceptable only as a
-demo harness.
+It now persists standard/text/PDF formats by extension and treats legacy `.tfo`
+JSON envelopes as read-only migration input, but the surrounding IPC/runtime
+still remains a demo harness.
 
 ## Transport abstraction
 
@@ -95,7 +96,9 @@ API.
 - `apps/local-engine/src/protocol.ts`: replace newline JSON with framed v0
   handshake/cancel/events.
 - `apps/local-engine/src/engine.ts`: `handle()` switch → `EnginePort` server
-  implementation; `loadFile`/`save` must not JSON-envelope native files.
+  implementation; standard-format persistence exists for standard extensions,
+  but legacy `.tfo` read compatibility and raw-path storage handling must be
+  replaced by capability handles/native LOK save.
 - `apps/host-gateway/src/engine-client.ts`: single connection/pending map →
   multiplexed client with reconnect, typed errors, timeouts and binary frames;
   socket path must be in user runtime dir with 0600 permissions.

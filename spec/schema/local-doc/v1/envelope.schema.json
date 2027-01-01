@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/local-doc/v1/envelope.schema.json",
   "title": "TheFreeOffice local document envelope tfo-doc-v1",
-  "description": "JSON envelope written by apps/local-engine for .tfo files and non-standard persistence extensions: {format:\"tfo-doc-v1\", kind, title, data}. Current loader only checks parsed.format===\"tfo-doc-v1\" && parsed.data; it does not validate the other fields or apply migrations yet.",
+  "description": "Deprecated legacy JSON envelope previously written by apps/local-engine for .tfo files and non-standard persistence extensions: {format:\"tfo-doc-v1\", kind, title, data}. Current versions read existing .tfo envelopes for migration only and never write this envelope; Host create/import reject .tfo and saving legacy .tfo returns E_FORMAT_UNSUPPORTED. Standard OOXML/ODF/PDF/text formats are primary persistence. Loader only checks parsed.format===\"tfo-doc-v1\" && parsed.data; it does not validate the other fields or apply migrations yet.",
   "type": "object",
   "additionalProperties": true,
   "required": ["format", "kind", "title", "data"],
