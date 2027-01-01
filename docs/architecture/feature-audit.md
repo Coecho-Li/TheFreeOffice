@@ -1,6 +1,6 @@
 # LibreOffice 客户端功能审计（start 分支参考实现）
 
-状态：审计基线（2026-12-31）。许可证：文档 CC BY-SA 4.0；实现 LGPL-3.0-or-later。
+状态：审计基线（2027-01-01）。许可证：文档 CC BY-SA 4.0；实现 LGPL-3.0-or-later。
 
 本文件以 LibreOffice 客户端公开功能列表作为审计清单，记录当前 `start` 分支
 参考实现（合成文档模型 + 共享编辑器 + View API v0）的覆盖情况、对应语义
@@ -12,6 +12,7 @@
 - **可适配**：语义模型、命令、协议与 UI 已就绪，仍需真实 LOK/原生 Host 或 PDF
   手术层提供生产实现与 CI 证据。
 - **后续版本**：v0 明确不实现或属于更大的独立能力域，已在路线图中登记。
+- **进行中**：后端或协议已实现并经 CI 验证，前端 UI 或单 UI 合并仍在实现，不计为完成。
 
 所有文档编辑命令由 `packages/core/src/types.ts` 的 `DOCUMENT_COMMAND_KINDS`
 （38 项）单一事实来源定义；AI Agent 白名单直接引用同一常量。命令详情与
@@ -22,20 +23,23 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | LibreOffice 功能 | 状态 | 语义命令 / 界面入口 | 协议与证据 | 后续工作 |
 | --- | --- | --- | --- | --- |
 | 新建 Writer/Calc/Impress/PDF 文档与模板入口 | 可用（参考引擎） | 主页模板卡片（空白文档、最近文档）；`createDocData` | `core:document applyCommand`；`packages/editor/src/OfficeApp.tsx` | 接入真实模板库与 LOK 文档创建 |
-| 打开/保存/另存/自动保存提示 | 可适配 | 文件菜单、保存按钮、`save.request`、WebDAV 同步 | `server:view-api collaboration`、`server:webdav lifecycle` | Host FAL/SAF 与 LOK 原生格式保存 |
+| 打开/保存/另存/自动保存提示 | 可适配 | 文件菜单、保存按钮、`save.request`、WebDAV 同步 | `server:view-api collaboration`、`server:webdav lifecycle`；标准格式为主持久化：server `DocumentStore` 以 `rev-{rev}.{docx,xlsx,pptx,pdf}` + 仅元数据 `meta.json` 为权威，`ready()` 恢复并迁移归档旧 `docs/{id}.json`（`47102a9`/`f19f957`，CI 通过）；`.tfo`/`tfo-doc-v1` 仅 deprecated 只读兼容 | Host FAL/SAF 与 LOK 原生格式保存 |
 | 撤销/重做（每用户独立） | 可用（参考引擎） | `undo`/`redo`；顶部栏、Ribbon、`Ctrl+Z`/`Ctrl+Y` | `core:document per-user undo`，38 命令逆操作测试 | LOK undo manager 桥接 |
 | 剪切/复制/粘贴 | 可用（参考引擎） | Ribbon 剪贴板组、命令面板 | `packages/editor/src/EditorWorkspace.tsx` | 原生剪贴板 MIME 与富文本/单元格区域 |
 | 查找/替换（单个/全部） | 可用（参考引擎） | `Ctrl+F`、查找栏、替换输入与按钮；覆盖 Writer/表格/Calc/Impress/PDF | `conformance/view-api-v0.cases.json`；`EditorWorkspace.tsx` | LOK search/replace API 与正则/格式选项 |
 | 打印与打印预览 | 可适配 | `Ctrl+P`、文件菜单打印、导出 HTML | `packages/editor/src/editor.css` print 样式 | 原生打印管线与分页预览 |
-| 导出（TXT/Markdown/HTML/CSV）与标准格式（DOCX/XLSX/PPTX/ODT/ODS/ODP） | 可用（参考引擎） | 文件菜单/命令面板按文档类型导出标准格式；主页卡片导出；`exportOfficeFile`/`exportDocument` | `core:clean-room office formats`、`core:clean-room exports`；`spec/office-formats-v0.md` | 更多版式/主题/图片保真与 LOK 原生转换 |
-| 导入（DOCX/XLSX/PPTX/ODT/ODS/ODP/TXT/MD/CSV/HTML） | 可用（参考引擎） | 服务器/Host 主页“导入文件”按钮；`POST /api/docs/import`、`POST /host/files/import`；`importDocumentFile` | `core:clean-room office formats`、`server:office formats import export`、`host:local import`；`spec/office-formats-v0.md` | 旧二进制 `.doc/.xls/.ppt` 与 PDF 导入明确返回 `E_IMPORT_UNSUPPORTED`；原生 LOK 转换待 CI |
+| 导出（TXT/Markdown/HTML/CSV）与标准格式（DOCX/XLSX/PPTX/ODT/ODS/ODP） | 可用（参考引擎） | 文件菜单/命令面板按文档类型导出标准格式；主页卡片导出；`exportOfficeFile`/`exportDocument` | `core:clean-room office formats`、`core:clean-room exports`；`spec/office-formats-v0.md`；结构化格式报告 API（`exportDocumentReport`/`exportOfficeFileReport` 等，`c69b904`，CI 通过） | 更多版式/主题/图片保真、xlsx/pptx/ods/odp/CSV/PDF 警告覆盖、可执行 schema runner 与 LOK 原生转换 |
+| 导入（DOCX/XLSX/PPTX/ODT/ODS/ODP/TXT/MD/CSV/HTML） | 可用（参考引擎） | 服务器/Host 主页“导入文件”按钮；`POST /api/docs/import`、`POST /host/files/import`；`importDocumentFile` | `core:clean-room office formats`、`server:office formats import export`、`host:local import`；`spec/office-formats-v0.md`；`importDocumentFileReport` 报告 API（`c69b904`，CI 通过） | 旧二进制 `.doc/.xls/.ppt` 与 PDF 导入明确返回 `E_IMPORT_UNSUPPORTED`；xlsx/pptx/ods/odp/CSV/PDF 警告覆盖、可执行 schema runner 与原生 LOK 转换待 CI |
 | 文档标题改名 | 可用（参考引擎） | 顶部标题输入；`doc.setTitle` | `core:document applyCommand` | LOK 文档属性保存 |
 | 界面语言与本地化（12 种，含 RTL） | 可用 | 顶部栏/登录页语言选择器；`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt-BR`、`ru`、`it`、`ar` | `core:i18n locales`；`packages/core/src/i18n.ts` | 扩大覆盖包并接入翻译平台 |
 | 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM、跳过导航、键盘快捷键帮助、模态焦点陷阱与 `aria-live` 状态；触控目标 ≥44px 与移动端 `visualViewport` 适配 | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树、axe 与屏幕阅读器实测 |
+| 移动端与响应式界面（单一自适应 UI） | 可用（参考引擎） | 运行时自动检测桌面/移动 shell（`<OfficeApp shell="auto" />`）；`/m` 与 `/m/*` 在 server/Host/nginx 301 重定向到 `/`；移除 `apps/ui-mobile`，单构建/单 CI 产物 `tfo-ui`；移动端头部宽度统一与 Writer 布局“更多页面设置”折叠 | 提交 `55bd834`（CI run `53086878844` 通过）：单响应式 UI、移除 `apps/ui-mobile`、`npm run build -w @tfo/ui-desktop` 单构建、单 CI 产物 `tfo-ui`、server/Host/nginx `/m` 301 重定向、部署不再写入 `$DEST/m/`；`packages/editor/src/shell.ts`、`OfficeApp.tsx`（`192c46a` CI 通过）；`EditorWorkspace.tsx`/`editor.css`（`8823b39` CI 通过） | 移除 `shell.ts` 旧 `/m` 强制移动壳规则；真实触屏/窄屏设备实测 |
+| 触控与指针交互（双指缩放、长按/右键菜单） | 可用（参考引擎） | 文档区双指捏合缩放；长按（触控）/右键（桌面）上下文菜单 | `packages/editor/src/ContextMenu.tsx`、`DocumentSurface.tsx`、`EditorWorkspace.tsx`、`editor.css`；提交 `13a5613`（CI 通过） | 真实触屏设备手势与长按延时实测 |
 | 协作、权限、多 view、冲突处理 | 可用（协议层） | 共享/权限/只读横幅、WebDAV 冲突对话框 | `server:view-api collaboration`、`core:sync conflict` | 真实多端 presence 与 LOK tile 渲染 |
-| 对话式 AI 整篇文档编辑与内容署名 | 可用 | 右侧 AI 侧栏（英雄头部、上下文/字数/署名状态、快捷操作、洞察、消息气泡、设置分段）；`attribution=user|ai` | `core:ai agent`、`core:ai full command catalog`、`server:ai attribution` | 流式响应与更多模型工具 |
+| 对话式 AI 整篇文档编辑与内容署名 | 可用 | 右侧 AI 侧栏（英雄头部、上下文/字数/署名状态、快捷操作、洞察、消息气泡、设置分段）；`attribution=user/ai` | `core:ai agent`、`core:ai full command catalog`、`server:ai attribution` | 流式响应与更多模型工具 |
 | 扩展、宏、脚本 | 后续版本 | 扩展 manifest/broker 原型 | `ext:broker permission denied`、`core:ext manifest` | Wasmtime/WasmEdge ABI 与 Basic/Python 宏兼容策略 |
-| 联机更新、账户/云连接器 | 后续版本 | 账号、OIDC、Nextcloud/WebDAV 最小实现 | `server:auth dual session`、`server:connectors` | WOPI 端点与完整 OIDC |
+| 账户、安全与管理（注册/登录、邮箱验证、邮箱验证码登录、TOTP+恢复码、Passkey/WebAuthn、头像、会话/PAT、管理员设置/用户/角色/禁用/重置密码/配额/审计） | 进行中 | 后端 `/api/auth/*`、`/api/account/*`、`/api/admin/*`；前端账号/登录/设置/管理 UI 待完成（U-020） | 提交 `57495a0`；CI run `53085205299` 通过（typecheck、含 `auth-features.test.ts` 的测试、UI build、protocol validation）；SQLite 默认 `dataDir/tfo.db`、Argon2id、SMTP/outbox、每用户文档+WebDAV 合计配额（413 `E_QUOTA_EXCEEDED`）、禁用账号拦截、限流、审计；`docs/architecture/security-accounts.md`、`spec/server-api-v0.md`、`spec/openapi/server-v0.yaml`；预发行不迁移旧 `auth.json`/`settings.json` | 前端账号/设置/管理 UI + i18n（进行中）；真实邮件 SMTP 与多实例数据库适配 |
+| 联机更新、云连接器（Nextcloud/WebDAV/OIDC/WOPI） | 进行中 | Nextcloud/WebDAV 最小实现、OIDC 最小流程；前端入口待接入 | `server:connectors`、`server:webdav lifecycle`、`server:auth dual session`；WebDAV 已接入 PAT/Basic、禁用账号拦截与合计配额（`57495a0`） | 完整 OIDC/真实 IdP、WOPI 端点、Host WebDAV 客户端、联机更新 |
 
 ## 2. Writer
 
@@ -46,7 +50,7 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | 段落格式：对齐、缩进、行距、段前段后、项目符号/编号列表 | 可用（参考引擎） | `format.block`（`align`/`indent`/`lineSpacing`/`spaceBefore`/`spaceAfter`/`listStyle`）；Ribbon 段落组 | 同上 | LOK 段落属性与多级列表 |
 | 表格：插入、单元格编辑、增删行列 | 可用（参考引擎） | `writer.insertTable`、`table.setCell`、`table.addRow`、`table.deleteRow`、`table.addColumn`、`table.deleteColumn`；Ribbon 表格组 | `core:writer tables block movement page setup` | LOK 表格边框/合并单元格/列宽 |
 | 块移动、复制、删除 | 可用（参考引擎） | `writer.moveBlock`、`writer.insertBlock`、`writer.deleteBlock`；Ribbon/命令面板 | 同上 | LOK 拖放与结构树 |
-| 页面设置：纸型预设/自定义尺寸、方向、四边距、装订线、页眉页脚距、首页/奇偶页不同 | 可用（参考引擎） | `writer.setPageSetup`、`writer.setHeaderFooter`；布局 Ribbon（纸型 A3/A4/A5/B5/16K/32K/Letter/自定义、mm 尺寸/边距/gutter/页眉页脚距、分栏、页码格式/起始页、default/first/even 页眉页脚与 PAGE/NUMPAGES/DATE/TIME 域按钮） | `core:writer tables block movement page setup`；`packages/core/test/page-format.test.ts`；`packages/editor/src/EditorWorkspace.tsx`、`DocumentSurface.tsx`（模型驱动页面/页眉页脚/分栏预览） | LOK 页面样式、真实排版与页眉页脚域求值；DATE/TIME 当前为安全占位 |
+| 页面设置：纸型预设/自定义尺寸、方向、四边距、装订线、页眉页脚距、首页/奇偶页不同 | 可用（参考引擎） | `writer.setPageSetup`、`writer.setHeaderFooter`；布局 Ribbon（纸型 A3/A4/A5/B5/16K/32K/Letter/自定义、mm 尺寸/边距/gutter/页眉页脚距、分栏、页码格式/起始页、default/first/even 页眉页脚与 PAGE/NUMPAGES/DATE/TIME 域按钮；窄屏“更多页面设置”已折叠，`8823b39` CI 通过） | `core:writer tables block movement page setup`；`packages/core/test/page-format.test.ts`；`packages/editor/src/EditorWorkspace.tsx`、`DocumentSurface.tsx`（模型驱动页面/页眉页脚/分栏预览） | LOK 页面样式、真实排版与页眉页脚域求值；DATE/TIME 当前为安全占位 |
 | 分页、分栏、分节与页码 | 可用（参考引擎，模型驱动预览） | `writer.insertPageBreak`、`writer.addSectionBreak`、`writer.updateSection`、`writer.deleteSectionBreak`；插入/布局 Ribbon 的分页符/分节符按钮、节选择与起始类型、删除分节符、分栏与页码控件 | `packages/core/test/page-format.test.ts`；`packages/editor/src/DocumentSurface.tsx`（按 mm 纸型/边距/分栏/页眉页脚几何与显式分页/分节边界分页） | LOK 真实排版/分页与节继承；当前分页高度为近似估算，非 LOK 行级布局 |
 | 字数统计、大纲导航 | 可用（参考引擎） | 左侧导航、审阅 Ribbon；分页/分节符在导航中显示为独立节点 | `packages/editor/src/DocumentSurface.tsx`、`EditorWorkspace.tsx` | LOK 真实分页与目录/大纲 |
 | 内嵌图片、图表、文本框、绘图对象 | 后续版本 | 无 | — | 需 LOK 对象模型与二进制资源上传协议 |
@@ -98,10 +102,13 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 2. Writer/Calc/Impress/PDF 的常用编辑、格式、结构、查找替换、导出与演示能力已
    在合成参考引擎中端到端可用；但所有「可用（参考引擎）」能力的生产状态仍是
    **可适配**，不得在 capabilities 中标记为真实 LOK「可用」。
-3. 下一步优先级：
+3. 账号/安全/管理后端已由 SQLite 实现并通过 CI（`57495a0`，run `53085205299`）；标准格式主持久化与 `.tfo` 只读 legacy 已落地（`47102a9`/`f19f957`/`b5fd040`）。预发行阶段允许破坏性变更：不读取/迁移旧 `auth.json`/`settings.json`，仅保留 `docs/{id}.json` 文档迁移。单一自适应 UI 合并（U-019）已提交 `55bd834`（CI run `53086878844` 通过）：移除 `apps/ui-mobile` 与双构建、单构建/产物 `tfo-ui`、server/Host/nginx 将旧 `/m`、`/m/*` 301 重定向到 `/`、部署不再写入 `$DEST/m/`；`packages/editor/src/shell.ts` 旧 `/m` 强制移动壳规则清理与真实设备实测待收尾。前端账号/设置/管理 UI（U-020）仍在进行中，尚未完成。
+4. 接口协议文档已补齐 View 二进制帧 IDL/AsyncAPI 3 与格式报告 API（`c69b904`，CI 通过）；可执行 schema/AsyncAPI runner 与二进制 golden vectors 仍待补。
+5. 下一步优先级：
    - 在 GitHub Actions 接入 LOK 构建，按 `docs/architecture/engine-adapter.md`
      将 38 项命令映射到 `EnginePort`/`KitSession`；
    - Qt6/Android Host 与原生剪贴板、打印、文件选择；
    - Writer 内联图片/批注/修订、Calc 多工作表/完整公式、Impress 形状/母版、
      PDF 手术层；
-   - 扩展插件协议与 Draw/Base/Math 的版本化接口。
+   - 扩展插件协议与 Draw/Base/Math 的版本化接口；
+   - 完成前端账号/设置/管理 UI（U-020）；清理 `shell.ts` 旧 `/m` 强制移动规则并完成单 UI 真实触屏/窄屏设备实测。
