@@ -8,7 +8,9 @@ machine-readable contracts.
   paths and conformance evidence. See
   `../docs/architecture/interface-protocols.md` for the rule and required
   sections.
-- `view-api-v0.md` — View API v0 baseline (public WSS protocol).
+- `view-api-v0.md` — View API v0 baseline (public WSS protocol). Binary tile
+  frame IDL: `idl/view-frame-v0.md`; AsyncAPI 3 discovery contract:
+  `asyncapi/view-v0.yaml`.
 - `server-api-v0.md` — embedded server `/api/*` HTTP API v0 (auth, docs, embed,
   connectors, health); OpenAPI contract `openapi/server-v0.yaml`.
 - `host-api-v0.md` — Host loopback `/host/*` + `/app` bootstrap HTTP API v0 and
@@ -29,8 +31,13 @@ machine-readable contracts.
   mapped to the 33-command semantic catalog, UI, schemas and conformance cases.
 - `schema/` — normative JSON Schema 2020-12 artifacts (`common/v0`, `view/v0`,
   `ai/v0`, `office-formats/v0`, `engine/v0`, `local-doc/v1`).
-- `openapi/` — OpenAPI 3.1 contracts (`server-v0.yaml`, `host-v0.yaml`);
-  `asyncapi/` and `idl/` remain planned/placeholder directories.
+- `openapi/` — OpenAPI 3.1 contracts (`server-v0.yaml`, `host-v0.yaml`).
+- `asyncapi/` — AsyncAPI 3 channel/message documents (`view-v0.yaml` for
+  `tfo-view@0`; other event streams remain planned). Discovery/docs only;
+  normative payloads stay in `schema/` and `idl/`.
+- `idl/` — binary wire IDLs (`view-frame-v0.md` for the View API v0 20-byte
+  `TFO0` tile frame header; other binary protocols planned). Shared golden
+  vector fixtures/runner remain planned; core codec tests cover the vector now.
 
 ## Rules
 

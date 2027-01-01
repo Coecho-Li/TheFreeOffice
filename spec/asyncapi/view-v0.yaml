@@ -1,0 +1,656 @@
+asyncapi: 3.0.0
+id: 'urn:thefreeoffice:view-api:v0'
+info:
+  title: TheFreeOffice View API v0
+  version: '0'
+  description: |
+    Discovery document for the public View API v0 WebSocket endpoint (/view,
+    subprotocol tfo-view.v0). Normative JSON payload schemas live in
+    spec/schema/view/v0/*.json; the prose specification is spec/view-api-v0.md;
+    the server-to-client binary tile frame is specified in
+    spec/idl/view-frame-v0.md. This AsyncAPI file is documentation/discovery,
+    not a replacement for the normative schemas or conformance suite.
+
+    Transport differences in the reference implementations: the embedded
+    server implements the full message set including view.close,
+    replay.complete, session.closed, permission.changed and rate limiting,
+    while the Host local gateway reuses the same subprotocol/channel with
+    welcome.capabilities.local=true, doc.attached.local=true and path, a
+    doc.sync response without seq, replay events without replay.complete, and
+    currently no view.close, session.closed, permission.changed or input/cursor
+    rate limiting.
+
+    Unimplemented/planned items:
+    - No a11y WebSocket message stream exists yet. The a11y capability is
+      negotiated in hello/welcome (and may be downgraded to false), but no
+      a11y channel or message is defined or emitted; accessibility mirroring
+      is currently built locally by core/editor, not delivered over /view.
+    - An executable schema/AsyncAPI conformance runner and shared binary
+      golden-vector fixture runner remain planned; current evidence is the
+      Node test suite and conformance/view-api-v0.cases.json.
+  license:
+    name: CC BY-SA 4.0
+    url: 'https://creativecommons.org/licenses/by-sa/4.0/'
+  contact:
+    name: TheFreeOffice Architecture
+    url: 'https://thefreeoffice.org/'
+  tags:
+    - name: view-api
+    - name: websocket
+    - name: tfo-view.v0
+
+servers:
+  embeddedServer:
+    host: localhost
+    protocol: wss
+    protocolVersion: '13'
+    description: |
+      Embedded server /view endpoint (ws:// loopback or wss:// production).
+      Requires WebSocket subprotocol tfo-view.v0, an allowed Origin, and a
+      one-time ticket sent in the first hello text frame (never in the URL).
+  hostGateway:
+    host: 127.0.0.1
+    protocol: ws
+    protocolVersion: '13'
+    description: |
+      Host local loopback gateway /view endpoint. Requires subprotocol
+      tfo-view.v0 and an allowed local Origin; ticket comes from the one-time
+      bootstrap/Host file flow and is sent in hello.ticket. welcome
+      capabilities include local=true.
+
+defaultContentType: application/json
+
+channels:
+  view:
+    address: /view
+    title: View WebSocket connection
+    summary: Multiplexed document view, input transaction, tile and presence traffic.
+    description: |
+      Single WebSocket connection using subprotocol tfo-view.v0. JSON text
+      frames are validated by the referenced JSON Schema files; server binary
+      frames follow spec/idl/view-frame-v0.md. Client binary frames are
+      rejected with JSON error E_UNEXPECTED_BINARY in v0.
+    messages:
+      hello:
+        $ref: '#/components/messages/hello'
+      welcome:
+        $ref: '#/components/messages/welcome'
+      docAttach:
+        $ref: '#/components/messages/docAttach'
+      docAttached:
+        $ref: '#/components/messages/docAttached'
+      docSyncRequest:
+        $ref: '#/components/messages/docSyncRequest'
+      docSyncResponse:
+        $ref: '#/components/messages/docSyncResponse'
+      viewCreateRequest:
+        $ref: '#/components/messages/viewCreateRequest'
+      viewCreated:
+        $ref: '#/components/messages/viewCreated'
+      viewCloseRequest:
+        $ref: '#/components/messages/viewCloseRequest'
+      viewClosed:
+        $ref: '#/components/messages/viewClosed'
+      inputCommand:
+        $ref: '#/components/messages/inputCommand'
+      ack:
+        $ref: '#/components/messages/ack'
+      tileGet:
+        $ref: '#/components/messages/tileGet'
+      tileData:
+        $ref: '#/components/messages/tileData'
+      tileFrame:
+        $ref: '#/components/messages/tileFrame'
+      cursorUpdate:
+        $ref: '#/components/messages/cursorUpdate'
+      cursorUpdated:
+        $ref: '#/components/messages/cursorUpdated'
+      saveRequest:
+        $ref: '#/components/messages/saveRequest'
+      saveStatus:
+        $ref: '#/components/messages/saveStatus'
+      ping:
+        $ref: '#/components/messages/ping'
+      pong:
+        $ref: '#/components/messages/pong'
+      revCommitted:
+        $ref: '#/components/messages/revCommitted'
+      tilesInvalidated:
+        $ref: '#/components/messages/tilesInvalidated'
+      permissionChanged:
+        $ref: '#/components/messages/permissionChanged'
+      sessionClosed:
+        $ref: '#/components/messages/sessionClosed'
+      resyncRequired:
+        $ref: '#/components/messages/resyncRequired'
+      replayComplete:
+        $ref: '#/components/messages/replayComplete'
+      error:
+        $ref: '#/components/messages/error'
+
+operations:
+  clientToServer:
+    action: receive
+    title: Server receives client JSON control and command messages
+    summary: Connected clients send hello, document/view control, commands, tile requests, cursor and save requests to the server.
+    channel:
+      $ref: '#/channels/view'
+    messages:
+      - $ref: '#/channels/view/messages/hello'
+      - $ref: '#/channels/view/messages/docAttach'
+      - $ref: '#/channels/view/messages/docSyncRequest'
+      - $ref: '#/channels/view/messages/viewCreateRequest'
+      - $ref: '#/channels/view/messages/viewCloseRequest'
+      - $ref: '#/channels/view/messages/inputCommand'
+      - $ref: '#/channels/view/messages/tileGet'
+      - $ref: '#/channels/view/messages/cursorUpdate'
+      - $ref: '#/channels/view/messages/saveRequest'
+      - $ref: '#/channels/view/messages/ping'
+  serverToClient:
+    action: send
+    title: Server sends JSON control, events and acknowledgements
+    summary: Server sends welcome, documents/views, acks, events, tile descriptors, errors and pong to clients.
+    channel:
+      $ref: '#/channels/view'
+    messages:
+      - $ref: '#/channels/view/messages/welcome'
+      - $ref: '#/channels/view/messages/docAttached'
+      - $ref: '#/channels/view/messages/docSyncResponse'
+      - $ref: '#/channels/view/messages/viewCreated'
+      - $ref: '#/channels/view/messages/viewClosed'
+      - $ref: '#/channels/view/messages/ack'
+      - $ref: '#/channels/view/messages/tileData'
+      - $ref: '#/channels/view/messages/cursorUpdated'
+      - $ref: '#/channels/view/messages/saveStatus'
+      - $ref: '#/channels/view/messages/pong'
+      - $ref: '#/channels/view/messages/revCommitted'
+      - $ref: '#/channels/view/messages/tilesInvalidated'
+      - $ref: '#/channels/view/messages/permissionChanged'
+      - $ref: '#/channels/view/messages/sessionClosed'
+      - $ref: '#/channels/view/messages/resyncRequired'
+      - $ref: '#/channels/view/messages/replayComplete'
+      - $ref: '#/channels/view/messages/error'
+  serverToClientBinary:
+    action: send
+    title: Server sends binary tile frames
+    summary: Server sends a binary TFO0 frame before the JSON tile.data descriptor.
+    channel:
+      $ref: '#/channels/view'
+    messages:
+      - $ref: '#/channels/view/messages/tileFrame'
+
+components:
+  messages:
+    hello:
+      name: hello
+      title: Client hello / ticket authentication
+      summary: First client JSON text frame; authenticates with a one-time ticket and offers capabilities.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/hello.schema.json'
+    welcome:
+      name: welcome
+      title: Server welcome and negotiated capabilities
+      summary: Response to a valid hello; protocol minor 1 and optional page_format=1 (server) or local=true (Host).
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/welcome.schema.json'
+    docAttach:
+      name: doc.attach
+      title: Attach to the ticket's document
+      summary: Client requests the authoritative snapshot for the bound document.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/doc-attach.schema.json'
+    docAttached:
+      name: doc.attached
+      title: Document attached with snapshot
+      summary: Server returns rev, effective permission, readonly flag and snapshot; Host adds local=true and path.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/doc-attached.schema.json'
+    docSyncRequest:
+      name: doc.sync
+      title: Request authoritative snapshot sync
+      summary: Client requests a fresh snapshot/rev for resync.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/doc-sync.schema.json#/$defs/request'
+    docSyncResponse:
+      name: doc.sync
+      title: Authoritative snapshot sync response
+      summary: Server returns snapshot and rev (server includes seq; Host currently omits seq).
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/doc-sync.schema.json#/$defs/response'
+    viewCreateRequest:
+      name: view.create
+      title: Create user view
+      summary: Client requests a new view id bound to the authenticated user.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/view-create.schema.json#/$defs/request'
+    viewCreated:
+      name: view.created
+      title: User view created
+      summary: Server returns the assigned view_id, user_id and permission.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/view-create.schema.json#/$defs/response'
+    viewCloseRequest:
+      name: view.close
+      title: Release a view
+      summary: Client releases view_id (or the connection's current view). Embedded server only in v0.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/view-close.schema.json#/$defs/request'
+    viewClosed:
+      name: view.closed
+      title: View closed acknowledgement
+      summary: Server acknowledges the released view_id. Embedded server only in v0.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/view-close.schema.json#/$defs/response'
+    inputCommand:
+      name: input.command
+      title: Semantic document mutation command
+      summary: Client transaction with txn_id idempotency and optional AI attribution; 38 command kinds in v0.1.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/input-command.schema.json'
+    ack:
+      name: ack
+      title: Transaction acknowledgement
+      summary: Server acknowledges input.command as ok (rev/seq) or rejected (error); duplicate is flagged.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/ack.schema.json'
+    tileGet:
+      name: tile.get
+      title: Request tile region
+      summary: Client requests a tile rect; server replies with one binary TFO0 tile frame followed by tile.data.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/TileGet'
+    tileData:
+      name: tile.data
+      title: Tile descriptor
+      summary: JSON descriptor accompanying the preceding binary tile frame (rev, seq, compression=png, width, height).
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/TileData'
+    tileFrame:
+      name: binary.tileFrame
+      title: Binary tile frame
+      summary: Server-to-client binary frame with 20-byte TFO0 header and PNG payload.
+      contentType: application/octet-stream
+      description: |
+        Layout is normative in spec/idl/view-frame-v0.md (packages/core/src/protocol.ts
+        encodeFrame/decodeFrame). Header: u32 LE magic TFO0, u8 version 0, u8 type 1
+        (tile PNG), u16 LE flags (bit0 keyframe), u64 LE seq, u32 LE payload_length,
+        then PNG payload. The reference decoder rejects payload_length > max_frame_bytes
+        or a frame shorter than 20 + payload_length. Client binary frames are
+        unsupported in v0 and answered with error E_UNEXPECTED_BINARY.
+      payload:
+        type: string
+        format: binary
+        description: '20-byte frame header followed by PNG bytes; see spec/idl/view-frame-v0.md.'
+      x-tfo-idl: '../idl/view-frame-v0.md'
+    cursorUpdate:
+      name: cursor.update
+      title: Update cursor presence
+      summary: Client broadcasts cursor anchor/head; rate-limited to 40/s on embedded server.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/CursorUpdate'
+    cursorUpdated:
+      name: cursor.updated
+      title: Remote cursor presence
+      summary: Server forwards another connection's cursor; clients also tolerate legacy presence type.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/CursorUpdated'
+    saveRequest:
+      name: save.request
+      title: Request persistence save
+      summary: Client requests an atomic save; server replies with save.status or error.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SaveRequest'
+    saveStatus:
+      name: save.status
+      title: Save status
+      summary: Saved revision and persistence ETag; request_id is echoed when supplied.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SaveStatus'
+    ping:
+      name: ping
+      title: Application heartbeat ping
+      summary: Client application-level heartbeat; server replies pong (WebSocket ping is separate).
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/Ping'
+    pong:
+      name: pong
+      title: Application heartbeat pong
+      summary: Reply to ping with server timestamp.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/Pong'
+    revCommitted:
+      name: rev.committed
+      title: Authoritative revision committed
+      summary: Broadcast commit event with rev, parent_rev, hash, author, attribution, view_id and changed_ranges.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/rev-committed.schema.json'
+    tilesInvalidated:
+      name: tiles.invalidated
+      title: Tile invalidation
+      summary: Broadcast invalidation after a commit with rev, seq and rect.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/TilesInvalidated'
+    permissionChanged:
+      name: permission.changed
+      title: Permission changed
+      summary: Server notifies the affected user of a permission change; editor switches to readonly for viewer. Embedded server only.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/PermissionChanged'
+    sessionClosed:
+      name: session.closed
+      title: Session closed
+      summary: Server notifies revoked permission, deleted document or revoked session and closes the socket. Embedded server only.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SessionClosed'
+    resyncRequired:
+      name: resync_required
+      title: Resync required
+      summary: Replay buffer could not cover last_event_seq; client should send doc.sync.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResyncRequired'
+    replayComplete:
+      name: replay.complete
+      title: Replay complete
+      summary: Server finishes replaying missed events after doc.attach. Embedded server only; Host replay currently omits this message.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ReplayComplete'
+    error:
+      name: error
+      title: Server error envelope
+      summary: Error response such as E_UNKNOWN_MESSAGE, E_NOT_AUTHENTICATED, E_UNEXPECTED_BINARY or E_PROTOCOL_VERSION.
+      contentType: application/json
+      payload:
+        $ref: '../schema/view/v0/error.schema.json'
+
+  schemas:
+    TileGet:
+      type: object
+      additionalProperties: true
+      required: [type]
+      properties:
+        type:
+          const: tile.get
+        request_id:
+          type: string
+          minLength: 1
+        view_id:
+          type: string
+          minLength: 1
+        sheet:
+          type: integer
+          minimum: 0
+        zoom:
+          type: number
+          exclusiveMinimum: 0
+        rect:
+          type: object
+          additionalProperties: true
+          properties:
+            x:
+              type: number
+            y:
+              type: number
+            w:
+              type: number
+            h:
+              type: number
+        layer:
+          type: string
+      description: Client requests a tile region; current synthetic renderer ignores rect/zoom and returns a 64x64 PNG.
+    TileData:
+      type: object
+      additionalProperties: true
+      required: [type, rev, seq, compression, width, height]
+      properties:
+        type:
+          const: tile.data
+        request_id:
+          type: string
+          minLength: 1
+        rev:
+          type: integer
+          minimum: 0
+        seq:
+          type: integer
+          minimum: 0
+        compression:
+          const: png
+        width:
+          type: integer
+          minimum: 1
+        height:
+          type: integer
+          minimum: 1
+      description: Current synthetic tiles are 64x64 PNG; real rendered tiles keep the same descriptor shape.
+    CursorUpdate:
+      type: object
+      additionalProperties: true
+      required: [type]
+      properties:
+        type:
+          const: cursor.update
+        view_id:
+          type: string
+        cursor:
+          type: object
+          additionalProperties: true
+          properties:
+            anchor:
+              type: integer
+              minimum: 0
+            head:
+              type: integer
+              minimum: 0
+      description: |
+        In the reference client, view_id is sent on the envelope and cursor contains
+        anchor/head; the server broadcasts cursor.updated to other connections and
+        drops updates above its 40/s per-connection cursor rate limit.
+    CursorUpdated:
+      type: object
+      additionalProperties: true
+      required: [type, cursor]
+      properties:
+        type:
+          const: cursor.updated
+        view_id:
+          type: string
+        user_id:
+          type: string
+        cursor:
+          type: object
+          additionalProperties: true
+          required: [anchor, head]
+          properties:
+            view_id:
+              type: string
+            user_id:
+              type: string
+            anchor:
+              type: integer
+              minimum: 0
+            head:
+              type: integer
+              minimum: 0
+    SaveRequest:
+      type: object
+      additionalProperties: true
+      required: [type]
+      properties:
+        type:
+          const: save.request
+        request_id:
+          type: string
+          minLength: 1
+        view_id:
+          type: string
+          minLength: 1
+    SaveStatus:
+      type: object
+      additionalProperties: true
+      required: [type, status, rev]
+      properties:
+        type:
+          const: save.status
+        request_id:
+          type: string
+          minLength: 1
+        status:
+          const: saved
+        rev:
+          type: integer
+          minimum: 0
+        etag:
+          type: string
+    Ping:
+      type: object
+      additionalProperties: true
+      required: [type]
+      properties:
+        type:
+          const: ping
+    Pong:
+      type: object
+      additionalProperties: true
+      required: [type, ts]
+      properties:
+        type:
+          const: pong
+        ts:
+          type: integer
+          minimum: 0
+    TilesInvalidated:
+      type: object
+      additionalProperties: true
+      required: [type, rev, seq]
+      properties:
+        type:
+          const: tiles.invalidated
+        rev:
+          type: integer
+          minimum: 0
+        seq:
+          type: integer
+          minimum: 0
+        rect:
+          type: object
+          additionalProperties: true
+          description: 'First changed range when present, otherwise fallback {x:0, y:0, w:1, h:1}.'
+    PermissionChanged:
+      type: object
+      additionalProperties: true
+      required: [type, doc_id, permission]
+      properties:
+        type:
+          const: permission.changed
+        doc_id:
+          type: string
+          minLength: 1
+        permission:
+          type: string
+          enum: [owner, editor, viewer]
+    SessionClosed:
+      type: object
+      additionalProperties: true
+      required: [type, reason]
+      properties:
+        type:
+          const: session.closed
+        reason:
+          type: string
+          enum: [E_FORBIDDEN, E_DOC_DELETED, E_SESSION_REVOKED]
+    ResyncRequired:
+      type: object
+      additionalProperties: true
+      required: [type, rev, seq]
+      properties:
+        type:
+          const: resync_required
+        rev:
+          type: integer
+          minimum: 0
+        seq:
+          type: integer
+          minimum: 0
+    ReplayComplete:
+      type: object
+      additionalProperties: true
+      required: [type, seq]
+      properties:
+        type:
+          const: replay.complete
+        seq:
+          type: integer
+          minimum: 0
+      description: |
+        Sent by the embedded server after replaying missed rev.committed events during
+        doc.attach (when at least one event was replayed). The Host local gateway
+        replays events without this marker.
+
+x-tfo-protocol:
+  id: tfo-view
+  version: '0'
+  minor: 1
+  subprotocol: tfo-view.v0
+  spec: '../view-api-v0.md'
+  normativeSchemas: '../schema/view/v0/'
+  binaryIdl: '../idl/view-frame-v0.md'
+  conformance: '../conformance/view-api-v0.cases.json'
+  auth: |
+    One-time ticket passed in hello.ticket (never in URL), Origin allowlist on
+    upgrade, per-command authoritative permission re-check on the embedded
+    server. Host local gateway uses a loopback bootstrap-host ticket and
+    owner-only local documents.
+  implementationStatus:
+    embeddedServer:
+      implemented:
+        - hello/welcome ticket handshake and capability negotiation (minor 1, page_format=1)
+        - doc.attach/doc.sync/view.create/view.close
+        - input.command with txn idempotency, per-user undo/redo, AI attribution and 120/s rate limit
+        - tile.get with binary TFO0 frame followed by tile.data
+        - cursor.update/cursor.updated, save.request/save.status, ping/pong
+        - rev.committed, tiles.invalidated, resync_required/replay.complete (500-event buffer)
+        - permission.changed and session.closed with close codes 4401/4403/4404
+      differences:
+        - E_UNEXPECTED_BINARY for client binary frames; no a11y stream
+    hostGateway:
+      implemented:
+        - hello/welcome with capabilities.local=true and same protocol minor 1/page_format=1
+        - doc.attach/doc.attached with local=true and path
+        - doc.sync request/response (response omits seq)
+        - view.create, input.command, cursor.update/cursor.updated, tile.get/tile.data, save.request/save.status, ping/pong
+        - rev.committed, tiles.invalidated, resync_required (replay events without replay.complete)
+      knownGaps:
+        - view.close and view.closed are not implemented (E_UNKNOWN_MESSAGE)
+        - session.closed and permission.changed are not emitted
+        - no input command or cursor.update rate limiting, and no multi-user permission re-check (local owner)
+        - hello protocol mismatch closes with 4400 and empty ticket maps to E_TICKET_INVALID (no E_TICKET_REQUIRED)
+    planned:
+      - a11y message stream (capability negotiated only; no channel/message implemented)
+      - executable schema/AsyncAPI conformance runner
+      - shared binary golden-vector fixture runner (see spec/idl/view-frame-v0.md)

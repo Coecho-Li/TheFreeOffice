@@ -59,17 +59,55 @@ Legacy `.tfo` JSON envelopes (`tfo-doc-v1`) are documented separately as
 They are never created or written as normal/default persistence; standard formats
 above are the primary file architecture.
 
+Format support boundaries:
+
+- **Importable standard formats:** `docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp`,
+  `txt`, `md`, `html` and `csv` (see `STANDARD_IMPORT_EXTENSIONS`;
+  `.txt`/`.text`, `.md`/`.markdown`, `.htm` are extension aliases).
+- **Export-only:** `pdf` (`exportPdfDocument`/`exportPdfFile`,
+  `exportStandardDocument`, HTTP/Host export and local-engine persistence).
+  PDF import is rejected with `E_IMPORT_UNSUPPORTED` when detected by extension
+  or `%PDF-` magic.
+- **Explicitly rejected:** legacy binary Office formats `.doc`/`.xls`/`.ppt`
+  throw `E_IMPORT_UNSUPPORTED`; the Host `/host/files/import` endpoint also
+  explicitly rejects `.tfo` with `E_IMPORT_UNSUPPORTED`.
+- **Legacy `.tfo`:** never a writable standard format (`resolveStandardPersistenceFormat`
+  rejects `.tfo` with `E_FORMAT_UNSUPPORTED`); the local engine `loadFile`
+  parses `tfo-doc-v1` envelopes only for read-only migration. The clean-room
+  core importer does not decode `.tfo` envelopes and `.tfo` is not in
+  `STANDARD_IMPORT_EXTENSIONS`. Byte inputs that are neither ZIP containers nor
+  PDF resolve via `formatFromExtension(name) ?? "txt"` in
+  `detectStandardFormat`: unknown extensions (including `.tfo`) fall through to
+  the `txt` import path, while a recognised office extension is routed to its
+  office importer and fails package validation if the bytes are not a ZIP.
+  Server `/api/docs/import` delegates directly to the core importer, while Host
+  import has the explicit `.tfo` rejection above.
+- **Unknown formats:** `exportOfficeDocument` rejects unknown office format
+  identifiers with `E_INVALID_PAYLOAD`; persistence targets with missing,
+  `.tfo` or unknown extensions return `E_FORMAT_UNSUPPORTED`.
+
 Machine-readable operation contracts:
 
 - [`spec/schema/office-formats/v0/format-descriptor.schema.json`](../schema/office-formats/v0/format-descriptor.schema.json) — format descriptors.
 - [`spec/schema/office-formats/v0/format-options.schema.json`](../schema/office-formats/v0/format-options.schema.json) — format/kind/direction and implemented import/export options (`locale`, `titleOverride`, `filename`); Writer DOCX/ODT carry the P0 page-format model while txt/md/html degrade unsupported page features with report warnings.
-- [`spec/schema/office-formats/v0/import-result.schema.json`](../schema/office-formats/v0/import-result.schema.json) — structured import result / report with optional `doc` (`DocData`) and `warnings[]` (`code`/`message`/`path`, including `E_PAGE_*` warning codes) plus `errors[]` (shared error schema).
+- [`spec/schema/office-formats/v0/import-result.schema.json`](../schema/office-formats/v0/import-result.schema.json) — structured import result / report envelope. The root object has `additionalProperties: false` with required `warnings` and `errors`, and optional `format`, `kind`, `title` and `doc`. `warnings[]` items are `{ code, message, path? }` (including the stable `E_PAGE_*` codes in §8.1) and `errors[]` items use the shared common error schema. The schema matches the runtime report shape: `importDocumentFileReport` populates `doc`, `warnings`, `errors`, `format`, `kind` and `title` on success, while the schema requires only `warnings`/`errors` and allows the other fields; `format` excludes `pdf` because successful PDF import is impossible. Schema `title` is capped at 200 characters (`titleOverride` enforces the cap; a derived title from an over-long filename is not currently truncated). Export report APIs carry `warnings[]` with the same item shape but their own success fields (`bytes`/`content`/`filename`/`mime`), so they are not instances of the import-result object.
 - [`spec/schema/common/v0/error.schema.json`](../schema/common/v0/error.schema.json) — shared `E_*` error object.
 
+Warning item type shared by every report API (exported as `FormatWarning` from `@tfo/core`):
+
+```ts
+interface FormatWarning {
+  code: string;    // stable code, matches ^E_[A-Z0-9_]+$
+  message: string; // non-empty human-readable diagnostic
+  path?: string;   // optional archive part, XML path or field locator
+}
+```
+
 Legacy `importDocumentFile` still throws `TfoError` and returns `DocData`; the report
-APIs (`importDocumentFileReport` / `exportDocumentReport`) return structured
-`warnings[]` without silently dropping content. Page-format degradation and approximation
-warnings use the stable `E_PAGE_*` codes catalogued in §8.1.
+APIs (`importDocumentFileReport`, `exportDocumentReport`,
+`exportOfficeDocumentReport`, `exportOfficeFileReport`) return structured
+`warnings[]` without silently dropping content. Page-format degradation and
+approximation warnings use the stable `E_PAGE_*` codes catalogued in §8.1.
 
 ## 2. Core facade (`@tfo/core`, `packages/core/src/office-formats.ts`)
 
@@ -108,33 +146,122 @@ Exports:
   kind/extension mismatches with `E_FORMAT_MISMATCH`.
 - `exportStandardDocument(doc, format, locale?)` — dispatches to
   `exportOfficeDocument`, the PDF helper or `exportDocument` and returns bytes.
+  It does not expose warnings in v0 (use the report APIs below when diagnostics
+  are needed).
 - `exportPdfDocument(doc): Uint8Array` and `exportPdfFile(doc): { filename, mime, bytes }` —
   clean-room PDF 1.4 text export helper shared by server, Host and local engine.
-- `exportOfficeDocument(doc, format): Uint8Array` — synchronous serializer.
+  PDF exports do not produce `FormatWarning` diagnostics in v0.
+- `exportOfficeDocument(doc, format, warnings?: FormatWarning[]): Uint8Array` — synchronous serializer.
   Rejects a kind/format mismatch with `E_FORMAT_MISMATCH` and an unknown
-  format with `E_INVALID_PAYLOAD`.
-- `exportOfficeFile(doc, format): { filename, mime, bytes }` — filename is
-  derived from the document title with unsafe path characters replaced.
+  format with `E_INVALID_PAYLOAD`. When a third `warnings` array is supplied,
+  DOCX/ODT export appends structured diagnostics to it; with two arguments the
+  legacy return shape is unchanged.
+- `exportOfficeFile(doc, format, warnings?: FormatWarning[]): { filename, mime, bytes }` — filename is
+  derived from the document title with unsafe path characters replaced. Same
+  optional warnings-collector behavior as `exportOfficeDocument`.
+- `exportOfficeDocumentReport(doc, format): { bytes: Uint8Array, warnings: FormatWarning[] }` —
+  report form of `exportOfficeDocument`: creates a fresh `warnings` array,
+  delegates to the legacy serializer and returns both `bytes` and `warnings`.
+  A successful call always includes `warnings` (empty array when the format
+  emitted none).
+- `exportOfficeFileReport(doc, format): { filename: string, mime: string, bytes: Uint8Array, warnings: FormatWarning[] }` —
+  report form of `exportOfficeFile`; returns every legacy file-descriptor field
+  plus `warnings`. `exportOfficeFile`/`exportOfficeDocument` remain source- and
+  return-shape-compatible for existing callers.
 - `detectStandardFormat(fileName, bytes?): Promise<StandardFormat | undefined>` —
   uses the extension plus ZIP magic/package entries (`word/document.xml`,
   `xl/workbook.xml`, `ppt/presentation.xml`, ODF `mimetype`/`content.xml`),
   PDF magic `%PDF-`, or the extension for text formats.
-- `importTextDocument(fileName, text): DocData`.
+- `importTextDocument(fileName, text, warnings?: FormatWarning[]): DocData` —
+  text importer (`txt`/`md`/`csv`/`html`); accepts an optional warnings collector
+  (used by the unified report importer).
 - `importDocumentFile(fileName, data, titleOverride?): Promise<DocData>` —
   accepts `Uint8Array`, `ArrayBuffer` or string text; enforces the 64 MB size
   limit (`E_IMPORT_TOO_LARGE`) and the supported formats above. Delegates to
   `importDocumentFileReport` and returns only `doc`, preserving the legacy
-  signature.
-- `importDocumentFileReport(fileName, data, titleOverride?): Promise<{ doc: DocData, warnings: Warning[], errors: Error[], format?, kind?, title? }>` —
-  report form of the importer; structured `warnings[]` (`code`/`message`/`path`)
-  satisfy `import-result.schema.json`. Non-fatal page-format issues (clamping,
-  preset inference, unsupported or raw-only page features) are reported here
-  instead of failing the import.
-- `exportDocumentReport(doc, format, locale?): { content: string, mime: string, filename: string, warnings: Warning[] }` —
-  report form of the text export facade; `exportDocument` remains the legacy
-  wrapper returning the same object without `warnings`. Text/Markdown/HTML
-  degradation of page settings emits `E_PAGE_EXPORT_DEGRADED` /
-  `E_PAGE_UNSUPPORTED_FEATURE` warnings (see §4 and §8.1).
+  signature. `importDocumentFileWithReport` is an alias of
+  `importDocumentFileReport`; `importDocument` is an alias of the legacy
+  `importDocumentFile`.
+- `importDocumentFileReport(fileName, data, titleOverride?): Promise<DocumentImportReport>` —
+  report form of the importer, returning
+  `{ doc, warnings, errors, format?, kind?, title? }` (the TypeScript fields
+  `format`, `kind` and `title` are optional in the interface, but the current
+  implementation always populates them on success).
+  - On a successful import the current implementation always includes
+    `doc`, `warnings`, `errors: []`, `format`, `kind` and `title`: for binary
+    input `format` is the detected/imported format among `docx`, `xlsx`,
+    `pptx`, `odt`, `ods`, `odp`, `txt`, `md`, `csv`, `html`; `kind` is
+    `doc.kind`; `title` is the derived or overridden title.
+  - String input (`data: string`) takes a simplified path: only `.pdf` and
+    `.doc`/`.xls`/`.ppt` are rejected up-front; `format` is
+    `formatFromExtension(name) ?? "txt"` and `importTextDocument` routes by
+    extension (`md`/`csv`/`html`) or falls back to plain text for every other
+    extension (including office extensions). Binary `Uint8Array`/`ArrayBuffer`
+    input goes through `detectStandardFormat` and requires a supported detected
+    format.
+  - This matches `import-result.schema.json`: the schema requires only
+    `warnings` and `errors`, allows the optional `format`/`kind`/`title`/`doc`
+    properties, forbids additional root properties, and its `format` enum
+    excludes `pdf` because successful PDF import is impossible (PDF import
+    throws `E_IMPORT_UNSUPPORTED`). The TypeScript `DocumentImportReport.errors`
+    element type currently declares only `code`/`message`, while the schema's
+    shared error object also requires `retryable`; this is safe today because
+    `errors` is always empty on success, but any future populated error object
+    must include `retryable`.
+  - Fatal failures still throw `TfoError` instead of returning a populated
+    `errors[]`; in the current implementation `errors` is always empty on
+    success. Empty binary input throws `E_IMPORT_FAILED`; files over 64 MB throw
+    `E_IMPORT_TOO_LARGE`; `.doc`/`.xls`/`.ppt` extensions and PDF (extension or
+    `%PDF-` magic) throw `E_IMPORT_UNSUPPORTED`; other non-ZIP/non-PDF bytes
+    follow the extension/text fallback described in §1.
+  - `warnings[]` items are `FormatWarning` (`code`/`message`/`path?`) and satisfy
+    the schema's warning item constraints. Non-fatal page-format issues
+    (clamping, preset inference, unsupported or raw-only page features) are
+    reported here instead of failing the import.
+  - `titleOverride` is trimmed and truncated to 200 characters and applied to
+    both `doc.title` and the returned `title`; a title derived from the
+    filename is not truncated by the current importer.
+- `exportDocumentReport(doc, format, locale?): { content: string, mime: string, filename: string, warnings: FormatWarning[] }` —
+  report form of the text export facade (`format` defaults to `"txt"` and
+  accepts `txt`/`md`/`html`/`csv`; `locale` defaults to `"en"`). `exportDocument`
+  remains the legacy wrapper returning the same `{ filename, mime, content }`
+  object without `warnings`. Text/Markdown/HTML degradation of Writer page
+  settings emits `E_PAGE_EXPORT_DEGRADED` / `E_PAGE_UNSUPPORTED_FEATURE`
+  warnings (see §4 and §8.1); CSV export currently emits no warnings.
+
+### 2.1 Warning emission and compatibility matrix
+
+- Legacy functions keep their historical signatures and return shapes:
+  `importDocumentFile` → `DocData` (throws on failure),
+  `exportDocument` → `{ filename, mime, content }`,
+  `exportOfficeDocument` → `Uint8Array`,
+  `exportOfficeFile` → `{ filename, mime, bytes }`. Adding an optional trailing
+  `warnings` collector to the office/text exporters is additive and does not
+  change results when omitted.
+- Report functions always return a fresh `warnings` array and never drop the
+  legacy fields: `exportOfficeDocumentReport` yields `{ bytes, warnings }`,
+  `exportOfficeFileReport` yields `{ filename, mime, bytes, warnings }`,
+  `exportDocumentReport` yields `{ filename, mime, content, warnings }`, and
+  `importDocumentFileReport` yields the six-field envelope described above.
+- Current warning emitters in v0:
+  - DOCX import/export (`exportDocx` / `importDocx`) and ODT import/export
+    (`exportOdt` / `importOdfPackage`) populate `FormatWarning` diagnostics for
+    page-format clamping, preset inference, unsupported/raw-only features,
+    degraded exports and section approximations.
+  - Writer `txt`/`md`/`html` export via `exportDocumentReport` emits
+    `E_PAGE_*` page degradation/approximation warnings; Markdown/HTML import
+    reports `E_PAGE_UNSUPPORTED_FEATURE` for ignored page-format
+    comments/metadata and `E_PAGE_VALUE_CLAMPED`/`E_PAGE_PRESET_INFERRED` for
+    invalid HTML page attributes. CSV does not emit warnings.
+  - XLSX/PPTX/ODS/ODP serializers and the PDF helper currently do not
+    populate a warning collector, so they produce `warnings: []` when invoked
+    through the office report APIs. This is a known v0 limitation, not a claim
+    that those formats never have lossy features; future emitters must use the
+    same `FormatWarning` shape and stable `E_*` / `E_PAGE_*` codes.
+- No report-form wrapper exists yet for `exportStandardDocument` or
+  `exportPdfDocument`/`exportPdfFile` (unimplemented in v0; callers needing
+  diagnostics must use the office/text report APIs or wait for a future
+  compatible extension).
 
 ## 3. Packaging and safety
 
@@ -178,11 +305,24 @@ Exports:
   `Math.round(mm * 1440 / 25.4)`; ODT emits cm with 4 decimals. Numeric
   out-of-range import values clamp with `E_PAGE_VALUE_CLAMPED`; commands reject
   invalid values with the command errors in `spec/view-api-v0.md`.
-- **Text formats (txt/md/html):** retain only block text and the legacy
-  default-slot header/footer projections where representable; structured page
-  settings, other slots, columns, multi-section, page numbering and decorations
-  are degraded and reported through `exportDocumentReport().warnings`
-  (`E_PAGE_EXPORT_DEGRADED` / `E_PAGE_UNSUPPORTED_FEATURE`).
+- **Text formats (txt/md/html):**
+  - `txt` keeps block text only; Writer page setup, header/footer content,
+    columns and sections are dropped and reported as `E_PAGE_EXPORT_DEGRADED`
+    by `exportDocumentReport`.
+  - `md` keeps block text and legacy default-slot header/footer comments
+    (`<!-- header: ... -->` / `<!-- footer: ... -->`); other page setup
+    details, variants, columns, sections, page numbering and decorations are
+    degraded with `E_PAGE_EXPORT_DEGRADED`. Importing Markdown recognises
+    header/footer comments and falls back to default page setup; ignored
+    page-format comments report `E_PAGE_UNSUPPORTED_FEATURE`.
+  - `html` keeps block text plus modeled page metadata in `data-*` attributes,
+    CSS `@page` rules, section markup and header/footer markup; unsupported
+    details (complex decorations, unequal CSS columns, hidden slots) are
+    approximated or dropped with `E_PAGE_EXPORT_DEGRADED`. HTML import restores
+    modeled dimensions/orientation/margins/columns/header-footer projections,
+    while field spans, variant metadata and section-break metadata degrade with
+    `E_PAGE_UNSUPPORTED_FEATURE` and invalid numeric attributes clamp or infer
+    with `E_PAGE_VALUE_CLAMPED`/`E_PAGE_PRESET_INFERRED`.
 - **Calc:** sheet name, cell values, formulas (stored and re-evaluated where
   possible), cell formatting (bold, italic, underline, align, color, background,
   font size) and number formats (number, currency, percent, date, text).
@@ -284,7 +424,7 @@ migration; saving them requires a standard target extension.
 | Code | Meaning | Retryable |
 | --- | --- | --- |
 | `E_IMPORT_FAILED` | Corrupt package, missing required part or empty file | no |
-| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.tfo` import, `.doc/.xls/.ppt`) | no |
+| `E_IMPORT_UNSUPPORTED` | Unsupported format (PDF import, `.doc/.xls/.ppt`, Host `.tfo` import, or rejected unsupported type) | no |
 | `E_IMPORT_TOO_LARGE` | File or archive expansion exceeds limits | no |
 | `E_INVALID_ARCHIVE` | Invalid ZIP structure, CRC mismatch or truncated entry | no |
 | `E_UNSUPPORTED_COMPRESSION` | ZIP method other than STORE/DEFLATE or no `DecompressionStream` | no |
@@ -300,10 +440,15 @@ warnings use `import-result.schema.json` with `warnings[].code`/`message`/`path`
 
 ### 8.1 Page-format warning codes
 
-Warnings are non-fatal diagnostics returned by `importDocumentFileReport` and
-`exportDocumentReport`; `warnings[].code` matches `^E_[A-Z0-9_]+$` and codes are
-stable across v0. Commands never silently truncate page fields (except legacy
-`margin` 5..40 mm clamp) and instead fail with `E_INVALID_PAYLOAD`.
+Warnings are non-fatal diagnostics returned by the report APIs
+(`importDocumentFileReport`, `exportDocumentReport`,
+`exportOfficeDocumentReport`, `exportOfficeFileReport`) or appended to the
+optional collector of the legacy-compatible exporters; currently DOCX/ODT
+import/export, Writer txt/md/html export and Markdown/HTML import populate them
+(CSV, XLSX/PPTX/ODS/ODP and PDF helpers currently emit no warnings).
+`warnings[].code` matches `^E_[A-Z0-9_]+$` and codes are stable across v0.
+Commands never silently truncate page fields (except legacy `margin` 5..40 mm
+clamp) and instead fail with `E_INVALID_PAYLOAD`.
 
 | Code | Direction | Meaning |
 | --- | --- | --- |

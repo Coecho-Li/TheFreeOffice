@@ -14,10 +14,12 @@
         "WebSocket",
         "JSON Schema 2020-12",
         "binary frame IDL",
-        "AsyncAPI 3 (planned)"
+        "AsyncAPI 3"
       ],
       "auth": "one-time ticket in first hello frame; Origin allowlist; per-command permission re-check",
       "spec": "spec/view-api-v0.md",
+      "asyncapi": "spec/asyncapi/view-v0.yaml",
+      "idl": "spec/idl/view-frame-v0.md",
       "schemas": [
         "spec/schema/view/v0/snapshot.schema.json",
         "spec/schema/view/v0/hello.schema.json",
@@ -34,7 +36,7 @@
         "spec/schema/view/v0/rev-committed.schema.json"
       ],
       "conformance": "conformance/view-api-v0.cases.json",
-      "notes": "MVP shape implemented incl. AI attribution metadata; v0 message schemas added for handshake/attach/sync/view lifecycle/ack/error/event/snapshot plus existing input-command/rev-committed. Binary IDL/AsyncAPI and executable schema runner pending; a11y message stream still unimplemented."
+      "notes": "MVP shape implemented incl. AI attribution metadata; v0 message schemas added for handshake/attach/sync/view lifecycle/ack/error/event/snapshot plus existing input-command/rev-committed; binary tile frame IDL (spec/idl/view-frame-v0.md) and AsyncAPI 3 discovery document (spec/asyncapi/view-v0.yaml) added. Executable schema/AsyncAPI conformance runner and shared binary golden-vector fixtures pending; a11y message stream still unimplemented (a11y capability is negotiated only). Host local gateway reuses the protocol with local=true/path, omits doc.sync seq, replays without replay.complete and does not implement view.close/session.closed/permission.changed; these differences are documented in the spec."
     },
     {
       "id": "tfo-host-api",
@@ -265,7 +267,7 @@
         "spec/schema/common/v0/error.schema.json"
       ],
       "conformance": "conformance/office-formats-v0.cases.json",
-      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import/export-to-file and a shared PDF 1.4 text-export helper implemented in core, UI, server and Host/local engine. Standard formats are primary persistence; local engine writes by extension (atomic temp+rename) and rejects .tfo/unknown save targets; legacy .tfo is read-only compatibility. Legacy binary Office and PDF import remain unsupported. Format options + import-result/warnings/error schema added as draft contract; warnings are not emitted by current importers yet."
+      "notes": "Clean-room dependency-free DOCX/XLSX/PPTX and ODT/ODS/ODP export/import plus TXT/MD/CSV/HTML import/export-to-file and a shared PDF 1.4 text-export helper implemented in core, UI, server and Host/local engine. Standard formats are primary persistence; local engine writes by extension (atomic temp+rename) and rejects .tfo/unknown save targets; legacy .tfo is read-only compatibility. Legacy binary Office and PDF import remain unsupported. Format options + import-result/warnings/error schema added as draft contract; report APIs (importDocumentFileReport, exportDocumentReport, exportOfficeDocumentReport, exportOfficeFileReport) emit structured warnings for DOCX/ODT import/export, Writer text export and Markdown/HTML import; xlsx/pptx/ods/odp, CSV and PDF warning emission plus an executable schema runner remain pending."
     },
     {
       "id": "tfo-local-doc-v0",

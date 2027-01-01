@@ -246,6 +246,16 @@ for (const [index, entry] of (catalog.protocols ?? []).entries()) {
 
   if (typeof entry.spec === "string") requireFile(entry.spec, `${label}.spec`);
 
+  for (const field of ["asyncapi", "idl"]) {
+    if (field in entry) {
+      if (typeof entry[field] !== "string" || entry[field].trim() === "") {
+        fail(`${label}: "${field}" must be a non-empty string`);
+      } else {
+        requireFile(entry[field], `${label}.${field}`);
+      }
+    }
+  }
+
   const conformance = entry.conformance ?? "";
   if (!conformance.startsWith("planned")) {
     requireFile(conformance, `${label}.conformance`);
