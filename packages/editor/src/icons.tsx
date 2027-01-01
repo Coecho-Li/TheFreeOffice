@@ -301,6 +301,12 @@ export const IconMenu = (p: IconProps) => (
     <path d="M4 7h16M4 12h16M4 17h16" />
   </Svg>
 );
+export const IconSelectAll = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3" />
+    <path d="M8 9h8M8 12h8M8 15h5" />
+  </Svg>
+);
 export const IconA11y = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="12" cy="4.5" r="1.5" fill="currentColor" />

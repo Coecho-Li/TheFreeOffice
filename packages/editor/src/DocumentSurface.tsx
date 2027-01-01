@@ -458,6 +458,8 @@ function WriterBlockView({
                       <CellTag key={c}>
                         <input
                           className="doc-table-cell"
+                          data-table-row={r}
+                          data-table-col={c}
                           value={cell}
                           readOnly={readonly}
                           aria-label={`${t("insertTable")} ${r + 1}:${c + 1}`}

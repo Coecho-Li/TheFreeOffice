@@ -63,6 +63,7 @@ import {
 } from "@tfo/core";
 import { A11yMirror } from "./A11yMirror.tsx";
 import { AiSidebar } from "./AiSidebar.tsx";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu.tsx";
 import { DocumentSurface, colName, paginateWriter } from "./DocumentSurface.tsx";
 import { prefersReducedMotion, useFocusTrap } from "./focus.ts";
 import { useViewConnection } from "./hooks.ts";
@@ -104,6 +105,7 @@ import {
   IconRefresh,
   IconSave,
   IconSearch,
+  IconSelectAll,
   IconSlideAdd,
   IconSparkles,
   IconStrike,
@@ -369,6 +371,85 @@ function blockText(doc: DocData, id: string): string {
   return "";
 }
 
+const LONG_PRESS_DELAY_MS = 550;
+const LONG_PRESS_MOVE_TOLERANCE = 8;
+
+type ContextEditableElement = HTMLInputElement | HTMLTextAreaElement;
+
+interface DocumentContextMenuState {
+  x: number;
+  y: number;
+  previousFocus: HTMLElement | null;
+  editable: ContextEditableElement | null;
+  contentEditable: HTMLElement | null;
+  selectionStart: number;
+  selectionEnd: number;
+  selectedText: string;
+  range: Range | null;
+  writerBlockId: string | null;
+}
+
+function isTextInputElement(element: Element): element is ContextEditableElement {
+  if (element instanceof HTMLTextAreaElement) return true;
+  if (!(element instanceof HTMLInputElement)) return false;
+  const type = (element.type || "text").toLowerCase();
+  return ["text", "search", "email", "url", "tel", "password", "number"].includes(type);
+}
+
+function closestTextInput(element: Element | null): ContextEditableElement | null {
+  if (!element) return null;
+  const candidate = element.closest("textarea, input");
+  if (!candidate || !isTextInputElement(candidate)) return null;
+  return candidate;
+}
+
+function closestContentEditable(element: Element | null): HTMLElement | null {
+  let node: Element | null = element;
+  while (node) {
+    if (node instanceof HTMLElement) {
+      const attr = node.getAttribute("contenteditable");
+      if (node.isContentEditable || (attr !== null && attr.toLowerCase() !== "false")) return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+async function writeClipboardText(text: string): Promise<boolean> {
+  const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the legacy copy path below.
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  let helper: HTMLTextAreaElement | null = null;
+  let previous: HTMLElement | null = null;
+  try {
+    helper = document.createElement("textarea");
+    helper.value = text;
+    helper.setAttribute("readonly", "");
+    helper.setAttribute("aria-hidden", "true");
+    helper.style.position = "fixed";
+    helper.style.top = "0";
+    helper.style.left = "-9999px";
+    helper.style.opacity = "0";
+    document.body.appendChild(helper);
+    previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    helper.focus({ preventScroll: true });
+    helper.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    helper?.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+
 function countWords(text: string, locale: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
@@ -490,6 +571,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [titleDraft, setTitleDraft] = useState(title ?? "");
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<DocumentContextMenuState | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
@@ -512,6 +594,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const commandFeedbackTimer = useRef<number | undefined>(undefined);
   const pendingSync = useRef<Set<string>>(new Set());
   const surfaceRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const openContextMenuRef = useRef<(x: number, y: number, target: EventTarget | null) => void>(() => {});
+  const longPressCancelRef = useRef<() => void>(() => {});
+  const suppressClickRef = useRef(false);
+  const suppressContextMenuRef = useRef(false);
+  const lastPointerTypeRef = useRef("mouse");
   const findReturnRef = useRef<HTMLElement | null>(null);
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
@@ -1021,43 +1111,355 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   /* --------------------------- clipboard actions -------------------------- */
 
+  const applyBlockPaste = (text: string): boolean => {
+    if (!doc || readonly) return false;
+    if (doc.kind === "writer" || doc.kind === "pdf") {
+      if (!selectedId) return false;
+      replaceText(selectedId, blockText(doc, selectedId) + text);
+      return true;
+    }
+    if (doc.kind === "calc") {
+      const [r, c] = selectedId.split(",").map(Number);
+      setCell(r ?? 0, c ?? 0, text, false);
+      return true;
+    }
+    if (doc.kind === "impress" && selectedSlide) {
+      updateSlide(selectedSlide.id, { body: selectedSlide.body + text });
+      return true;
+    }
+    return false;
+  };
+
   const copySelection = async () => {
     const text = selectedText;
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(t("copied"));
-    } catch {
-      showToast(t("copyFailed"));
-    }
+    const copied = await writeClipboardText(text);
+    showToast(t(copied ? "copied" : "copyFailed"));
   };
 
   const cutSelection = async () => {
     if (readonly || !doc) return;
-    await copySelection();
+    const text = selectedText;
+    if (!text) return;
+    const copied = await writeClipboardText(text);
+    if (!copied) {
+      showToast(t("copyFailed"));
+      return;
+    }
     if (doc.kind === "writer" || doc.kind === "pdf") replaceText(selectedId, "");
     else if (doc.kind === "calc") {
       const [r, c] = selectedId.split(",").map(Number);
       setCell(r ?? 0, c ?? 0, "", false);
     }
+    showToast(t("copied"));
   };
 
   const pasteSelection = async () => {
     if (readonly || !doc) return;
     try {
       const text = await navigator.clipboard.readText();
-      if (doc.kind === "writer" || doc.kind === "pdf") replaceText(selectedId, blockText(doc, selectedId) + text);
-      else if (doc.kind === "calc") {
-        const [r, c] = selectedId.split(",").map(Number);
-        setCell(r ?? 0, c ?? 0, text, false);
-      } else if (doc.kind === "impress" && selectedSlide) {
-        updateSlide(selectedSlide.id, { body: selectedSlide.body + text });
+      if (!applyBlockPaste(text)) {
+        showToast(t("pasteFailed"));
+        return;
       }
       showToast(t("pasted"));
     } catch {
-      showToast(t("copyFailed"));
+      showToast(t("pasteFailed"));
     }
   };
+
+  /* ------------------------- document context menu ------------------------ */
+
+  const applyContextValue = (menu: DocumentContextMenuState, nextValue: string): boolean => {
+    if (!doc || readonly) return false;
+    const el = menu.editable;
+    if (!el) return false;
+    if (el.classList.contains("doc-table-cell")) {
+      const blockId = el.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+      const row = Number(el.dataset.tableRow);
+      const col = Number(el.dataset.tableCol);
+      if (blockId && Number.isInteger(row) && Number.isInteger(col)) {
+        setTableCell(blockId, row, col, nextValue);
+        return true;
+      }
+      return false;
+    }
+    if (el.classList.contains("calc-formula-input")) {
+      const [rawRow, rawCol] = selectedId.split(",");
+      const row = Number(rawRow);
+      const col = Number(rawCol);
+      if (Number.isInteger(row) && Number.isInteger(col)) {
+        setCell(row, col, nextValue, false);
+        return true;
+      }
+      return false;
+    }
+    const cellEl = el.closest<HTMLInputElement>("[data-cell]");
+    if (doc.kind === "calc" && cellEl?.dataset.cell) {
+      const [rawRow, rawCol] = cellEl.dataset.cell.split(",");
+      const row = Number(rawRow);
+      const col = Number(rawCol);
+      if (Number.isInteger(row) && Number.isInteger(col)) {
+        setCell(row, col, nextValue, false);
+        return true;
+      }
+      return false;
+    }
+    if (doc.kind === "writer") {
+      const blockId = el.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+      if (blockId) {
+        replaceText(blockId, nextValue);
+        return true;
+      }
+      return false;
+    }
+    if (doc.kind === "pdf") {
+      const pageId = el.closest<HTMLElement>("[data-page-id]")?.dataset.pageId;
+      if (pageId) {
+        replaceText(pageId, nextValue);
+        return true;
+      }
+      return false;
+    }
+    if (doc.kind === "impress") {
+      const classList = el.classList;
+      if (classList.contains("slide-title-input") || classList.contains("slide-body-input")) {
+        const slideId = el.closest<HTMLElement>("[data-slide-id]")?.dataset.slideId ?? selectedSlide?.id;
+        if (!slideId) return false;
+        if (classList.contains("slide-title-input")) updateSlide(slideId, { title: nextValue });
+        else updateSlide(slideId, { body: nextValue });
+        return true;
+      }
+      if (classList.contains("slide-notes-input")) {
+        if (!selectedSlide) return false;
+        updateSlide(selectedSlide.id, { notes: nextValue });
+        return true;
+      }
+      return false;
+    }
+    return false;
+  };
+
+  const replaceContextSelection = (menu: DocumentContextMenuState, replacement: string): boolean => {
+    const el = menu.editable;
+    if (!el) return false;
+    const start = Math.max(0, Math.min(menu.selectionStart, el.value.length));
+    const end = Math.max(start, Math.min(menu.selectionEnd, el.value.length));
+    const nextValue = el.value.slice(0, start) + replacement + el.value.slice(end);
+    if (!applyContextValue(menu, nextValue)) return false;
+    const caret = start + replacement.length;
+    window.requestAnimationFrame(() => {
+      if (!el.isConnected) return;
+      try {
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(caret, caret);
+      } catch {
+        // Some input types do not support text selection.
+      }
+    });
+    return true;
+  };
+
+  const restoreContextRange = (menu: DocumentContextMenuState): Selection | null => {
+    const host = menu.contentEditable;
+    if (!host || !host.isConnected) return null;
+    host.focus({ preventScroll: true });
+    const selection = window.getSelection();
+    if (!selection) return null;
+    const range = menu.range;
+    if (range && range.startContainer.isConnected) {
+      try {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return selection;
+      } catch {
+        // Fall back to a collapsed range at the end of the editable host.
+      }
+    }
+    const fallback = document.createRange();
+    fallback.selectNodeContents(host);
+    fallback.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(fallback);
+    return selection;
+  };
+
+  const replaceContentEditableSelection = (menu: DocumentContextMenuState, replacement: string): boolean => {
+    const host = menu.contentEditable;
+    if (!host) return false;
+    const selection = restoreContextRange(menu);
+    if (!selection) return false;
+    try {
+      if (typeof document.execCommand === "function") {
+        if (replacement === "" && document.execCommand("delete")) return true;
+        if (replacement !== "" && document.execCommand("insertText", false, replacement)) return true;
+      }
+    } catch {
+      // Fall through to manual DOM range editing.
+    }
+    if (selection.rangeCount === 0) return false;
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    if (replacement) {
+      const node = document.createTextNode(replacement);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  };
+
+  const handleContextCopy = async () => {
+    const menu = contextMenu;
+    if (!menu || !menu.selectedText) return;
+    const copied = await writeClipboardText(menu.selectedText);
+    showToast(t(copied ? "copied" : "copyFailed"));
+  };
+
+  const handleContextCut = async () => {
+    const menu = contextMenu;
+    if (!menu || readonly || !menu.selectedText) return;
+    const copied = await writeClipboardText(menu.selectedText);
+    if (!copied) {
+      showToast(t("copyFailed"));
+      return;
+    }
+    if (menu.editable) replaceContextSelection(menu, "");
+    else if (menu.contentEditable) replaceContentEditableSelection(menu, "");
+    showToast(t("copied"));
+  };
+
+  const handleContextPaste = async () => {
+    const menu = contextMenu;
+    if (!menu || readonly) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (menu.editable) {
+        if (!replaceContextSelection(menu, text)) {
+          showToast(t("pasteFailed"));
+          return;
+        }
+      } else if (menu.contentEditable) {
+        if (!replaceContentEditableSelection(menu, text)) {
+          showToast(t("pasteFailed"));
+          return;
+        }
+      } else if (!applyBlockPaste(text)) {
+        showToast(t("pasteFailed"));
+        return;
+      }
+      showToast(t("pasted"));
+    } catch {
+      showToast(t("pasteFailed"));
+    }
+  };
+
+  const handleContextSelectAll = () => {
+    const menu = contextMenu;
+    if (!menu) return;
+    if (menu.editable) {
+      menu.editable.focus({ preventScroll: true });
+      menu.editable.select();
+      return;
+    }
+    if (menu.contentEditable) {
+      const host = menu.contentEditable;
+      host.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      if (!selection) return;
+      const range = document.createRange();
+      range.selectNodeContents(host);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+    const surface = scrollRef.current;
+    if (!surface) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(surface);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  const handleContextFormat = (style: "bold" | "italic" | "underline") => {
+    const menu = contextMenu;
+    if (!menu || readonly || !doc || doc.kind !== "writer") return;
+    const block = menu.writerBlockId ? doc.writer?.blocks.find((b) => b.id === menu.writerBlockId) : undefined;
+    if (!block) return;
+    if (block.type === "table" || block.type === "pageBreak" || block.type === "sectionBreak") return;
+    updateBlock(block.id, { [style]: !block[style] });
+  };
+
+  const closeContextMenu = (options?: { restoreFocus?: boolean }) => {
+    const current = contextMenu;
+    setContextMenu(null);
+    suppressContextMenuRef.current = false;
+    longPressCancelRef.current();
+    if (!options?.restoreFocus) return;
+    const target = current?.previousFocus && current.previousFocus.isConnected ? current.previousFocus : surfaceRef.current;
+    target?.focus({ preventScroll: true });
+  };
+
+  const openContextMenu = (x: number, y: number, eventTarget: EventTarget | null) => {
+    if (!doc) return;
+    const surface = scrollRef.current;
+    const targetEl = eventTarget instanceof Element ? eventTarget : null;
+    const active = document.activeElement;
+    const activeEl = active instanceof Element && surface?.contains(active) ? active : null;
+    const editable = closestTextInput(targetEl) ?? closestTextInput(activeEl);
+    const contentEditable = editable ? null : closestContentEditable(targetEl) ?? closestContentEditable(activeEl);
+    let selectedText = "";
+    let selectionStart = 0;
+    let selectionEnd = 0;
+    let range: Range | null = null;
+    if (editable) {
+      const start = editable.selectionStart ?? 0;
+      const end = editable.selectionEnd ?? start;
+      selectionStart = Math.min(start, end);
+      selectionEnd = Math.max(start, end);
+      selectedText = editable.value.slice(selectionStart, selectionEnd);
+    } else {
+      const selection = window.getSelection();
+      selectedText = selection?.toString() ?? "";
+      if (selection && selection.rangeCount > 0) {
+        const current = selection.getRangeAt(0);
+        if (!current.collapsed) range = current.cloneRange();
+      }
+    }
+    const blockHost = targetEl?.closest<HTMLElement>("[data-block-id]") ?? activeEl?.closest<HTMLElement>("[data-block-id]") ?? null;
+    const blockCandidate = blockHost?.dataset.blockId;
+    let writerBlockId: string | null = null;
+    if (doc.kind === "writer") {
+      const blocks = doc.writer?.blocks ?? [];
+      if (blockCandidate && blocks.some((block) => block.id === blockCandidate)) writerBlockId = blockCandidate;
+      else if (writerBlock && blocks.some((block) => block.id === writerBlock.id)) writerBlockId = writerBlock.id;
+      else if (selectedId && blocks.some((block) => block.id === selectedId)) writerBlockId = selectedId;
+    }
+    const previousActive = document.activeElement;
+    const previousFocus =
+      previousActive instanceof HTMLElement && previousActive !== document.body && previousActive !== document.documentElement ? previousActive : null;
+    setFileMenuOpen(false);
+    setPaletteOpen(false);
+    setShortcutsOpen(false);
+    setContextMenu({
+      x,
+      y,
+      previousFocus,
+      editable,
+      contentEditable,
+      selectionStart,
+      selectionEnd,
+      selectedText,
+      range,
+      writerBlockId
+    });
+  };
+  openContextMenuRef.current = openContextMenu;
 
   const exportAs = (format: ExportFormat) => {
     if (!doc) return;
@@ -1332,13 +1734,189 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   /* --------------------------- zoom & view -------------------------------- */
 
-  const setZoomClamped = (next: number) => setZoom(Math.max(0.5, Math.min(2, Math.round(next * 10) / 10)));
+  const setZoomClamped = useCallback((next: number) => setZoom(Math.max(0.5, Math.min(2, Math.round(next * 10) / 10))), []);
   const zoomIn = () => setZoomClamped(zoom + 0.1);
   const zoomOut = () => setZoomClamped(zoom - 0.1);
   const fitWidth = () => {
     const available = window.innerWidth - (navOpen ? 248 : 0) - (aiOpen ? 340 : 0) - (a11yVisible ? 280 : 0) - 140;
     setZoomClamped(available / 840);
   };
+
+  /* --------------- touch pinch zoom & long-press tracking ----------------- */
+
+  useEffect(() => {
+    const surface = scrollRef.current;
+    if (!surface) return;
+    interface PinchPointer {
+      x: number;
+      y: number;
+    }
+    interface ActivePinch {
+      ids: [number, number];
+      startDistance: number;
+      startZoom: number;
+    }
+    const pointers = new Map<number, PinchPointer>();
+    let pinch: ActivePinch | null = null;
+    let longPressTimer: number | undefined;
+    let longPress: { pointerId: number; startX: number; startY: number; target: EventTarget | null } | null = null;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== undefined) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = undefined;
+      }
+      longPress = null;
+    };
+    longPressCancelRef.current = clearLongPress;
+
+    const endPinch = () => {
+      pinch = null;
+      surface.classList.remove("is-pinching");
+    };
+
+    const beginPinch = (): boolean => {
+      if (pointers.size < 2) {
+        endPinch();
+        return false;
+      }
+      const entries = Array.from(pointers.entries());
+      const first = entries[0];
+      const second = entries[1];
+      if (!first || !second) {
+        endPinch();
+        return false;
+      }
+      const distance = Math.hypot(first[1].x - second[1].x, first[1].y - second[1].y);
+      if (distance < 1) {
+        endPinch();
+        return false;
+      }
+      pinch = { ids: [first[0], second[0]], startDistance: distance, startZoom: zoomRef.current };
+      surface.classList.add("is-pinching");
+      return true;
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") {
+        lastPointerTypeRef.current = event.pointerType || "mouse";
+        if (pointers.size === 0) {
+          suppressClickRef.current = false;
+          suppressContextMenuRef.current = false;
+        }
+        return;
+      }
+      if (pointers.size === 0) {
+        suppressClickRef.current = false;
+        suppressContextMenuRef.current = false;
+        lastPointerTypeRef.current = "touch";
+      }
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 1) {
+        clearLongPress();
+        longPress = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, target: event.target };
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = undefined;
+          const pending = longPress;
+          longPress = null;
+          if (!pending) return;
+          if (pointers.size !== 1 || pinch) return;
+          if (!pointers.has(pending.pointerId)) return;
+          suppressClickRef.current = true;
+          suppressContextMenuRef.current = true;
+          openContextMenuRef.current(pending.startX, pending.startY, pending.target);
+        }, LONG_PRESS_DELAY_MS);
+      } else {
+        clearLongPress();
+        suppressClickRef.current = true;
+        suppressContextMenuRef.current = true;
+        for (const pointerId of pointers.keys()) {
+          try {
+            surface.setPointerCapture(pointerId);
+          } catch {
+            // Pointer capture may be unavailable in synthetic or older environments.
+          }
+        }
+        beginPinch();
+        if (event.cancelable) event.preventDefault();
+      }
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") return;
+      const point = pointers.get(event.pointerId);
+      if (!point) return;
+      point.x = event.clientX;
+      point.y = event.clientY;
+      if (longPress && longPress.pointerId === event.pointerId) {
+        const dx = event.clientX - longPress.startX;
+        const dy = event.clientY - longPress.startY;
+        if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_TOLERANCE) clearLongPress();
+      }
+      if (!pinch) return;
+      if (!pointers.has(pinch.ids[0]) || !pointers.has(pinch.ids[1])) {
+        if (!beginPinch()) return;
+      }
+      const activePinch = pinch;
+      if (!activePinch) return;
+      const first = pointers.get(activePinch.ids[0]);
+      const second = pointers.get(activePinch.ids[1]);
+      if (!first || !second) return;
+      if (event.cancelable) event.preventDefault();
+      const distance = Math.hypot(first.x - second.x, first.y - second.y);
+      if (distance <= 0) return;
+      setZoomClamped(activePinch.startZoom * (distance / activePinch.startDistance));
+    };
+
+    const onPointerEnd = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") return;
+      if (longPress && longPress.pointerId === event.pointerId) clearLongPress();
+      if (!pointers.delete(event.pointerId)) return;
+      if (pointers.size < 2) {
+        endPinch();
+      } else if (pinch) {
+        beginPinch();
+      }
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (pointers.size >= 2 && event.cancelable) event.preventDefault();
+    };
+
+    const onScroll = () => {
+      clearLongPress();
+    };
+
+    surface.addEventListener("pointerdown", onPointerDown, { passive: false });
+    surface.addEventListener("pointermove", onPointerMove, { passive: false });
+    surface.addEventListener("pointerup", onPointerEnd);
+    surface.addEventListener("pointercancel", onPointerEnd);
+    surface.addEventListener("lostpointercapture", onPointerEnd);
+    surface.addEventListener("touchmove", onTouchMove, { passive: false });
+    surface.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      clearLongPress();
+      endPinch();
+      for (const pointerId of pointers.keys()) {
+        try {
+          if (typeof surface.hasPointerCapture === "function" && surface.hasPointerCapture(pointerId)) {
+            surface.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore environments without pointer capture support.
+        }
+      }
+      pointers.clear();
+      longPressCancelRef.current = () => {};
+      surface.removeEventListener("pointerdown", onPointerDown);
+      surface.removeEventListener("pointermove", onPointerMove);
+      surface.removeEventListener("pointerup", onPointerEnd);
+      surface.removeEventListener("pointercancel", onPointerEnd);
+      surface.removeEventListener("lostpointercapture", onPointerEnd);
+      surface.removeEventListener("touchmove", onTouchMove);
+      surface.removeEventListener("scroll", onScroll);
+    };
+  }, [doc?.kind, setZoomClamped]);
 
   /* ---------------------- AI direct document edits ------------------------ */
 
@@ -1576,6 +2154,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         return;
       }
       if (e.key === "Escape") {
+        if (contextMenu) {
+          e.preventDefault();
+          closeContextMenu({ restoreFocus: true });
+          return;
+        }
         setFileMenuOpen(false);
         setPaletteOpen(false);
         setShortcutsOpen(false);
@@ -2861,6 +3444,115 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     return `${t("pageOf", { page: (idx >= 0 ? idx + 1 : 1), total: pages.length })} · ${totalWords} ${t("words")}`;
   })();
 
+  /* --------------------------- context menu ------------------------------- */
+
+  const contextWriterBlock =
+    contextMenu?.writerBlockId && doc.kind === "writer"
+      ? doc.writer?.blocks.find((block) => block.id === contextMenu.writerBlockId)
+      : undefined;
+  const canFormatContextBlock = Boolean(
+    contextWriterBlock &&
+      contextWriterBlock.type !== "table" &&
+      contextWriterBlock.type !== "pageBreak" &&
+      contextWriterBlock.type !== "sectionBreak"
+  );
+  const contextMenuItems: ContextMenuItem[] = [];
+  if (contextMenu) {
+    contextMenuItems.push(
+      {
+        id: "cut",
+        label: t("cut"),
+        icon: <IconCut size={16} />,
+        shortcut: "Ctrl+X",
+        disabled: readonly || !contextMenu.selectedText || (!contextMenu.editable && !contextMenu.contentEditable),
+        onSelect: () => {
+          void handleContextCut();
+        }
+      },
+      {
+        id: "copy",
+        label: t("copy"),
+        icon: <IconCopy size={16} />,
+        shortcut: "Ctrl+C",
+        disabled: !contextMenu.selectedText,
+        onSelect: () => {
+          void handleContextCopy();
+        }
+      },
+      {
+        id: "paste",
+        label: t("paste"),
+        icon: <IconPaste size={16} />,
+        shortcut: "Ctrl+V",
+        disabled: readonly,
+        onSelect: () => {
+          void handleContextPaste();
+        }
+      },
+      {
+        id: "select-all",
+        label: t("selectAll"),
+        icon: <IconSelectAll size={16} />,
+        shortcut: "Ctrl+A",
+        onSelect: handleContextSelectAll
+      },
+      {
+        id: "undo",
+        label: t("undo"),
+        icon: <IconUndo size={16} />,
+        shortcut: "Ctrl+Z",
+        separatorBefore: true,
+        disabled: readonly,
+        onSelect: doUndo
+      },
+      {
+        id: "redo",
+        label: t("redo"),
+        icon: <IconRedo size={16} />,
+        shortcut: "Ctrl+Y",
+        disabled: readonly,
+        onSelect: doRedo
+      }
+    );
+    if (doc.kind === "writer") {
+      contextMenuItems.push(
+        {
+          id: "bold",
+          label: t("bold"),
+          icon: <IconBold size={16} />,
+          shortcut: "Ctrl+B",
+          separatorBefore: true,
+          disabled: readonly || !canFormatContextBlock,
+          onSelect: () => handleContextFormat("bold")
+        },
+        {
+          id: "italic",
+          label: t("italic"),
+          icon: <IconItalic size={16} />,
+          shortcut: "Ctrl+I",
+          disabled: readonly || !canFormatContextBlock,
+          onSelect: () => handleContextFormat("italic")
+        },
+        {
+          id: "underline",
+          label: t("underline"),
+          icon: <IconUnderline size={16} />,
+          shortcut: "Ctrl+U",
+          disabled: readonly || !canFormatContextBlock,
+          onSelect: () => handleContextFormat("underline")
+        }
+      );
+    }
+    contextMenuItems.push({
+      id: "close-menu",
+      label: t("closeMenu"),
+      icon: <IconClose size={16} />,
+      shortcut: "Esc",
+      separatorBefore: true,
+      onSelect: () => {}
+    });
+  }
+
   return (
     <div className={`tfo-editor tfo-editor-${mode}`} data-testid="editor-workspace">
       <a className="tfo-skip-link" href="#tfo-main-content">
@@ -3210,7 +3902,27 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               )}
             </div>
           )}
-          <div className={`surface-scroll surface-${doc.kind}`}>
+          <div
+            ref={scrollRef}
+            className={`surface-scroll surface-${doc.kind}`}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              if (suppressContextMenuRef.current) return;
+              if (lastPointerTypeRef.current === "touch") {
+                longPressCancelRef.current();
+                suppressClickRef.current = true;
+                suppressContextMenuRef.current = true;
+                if (contextMenu) return;
+              }
+              openContextMenu(event.clientX, event.clientY, event.target);
+            }}
+            onClickCapture={(event) => {
+              if (!suppressClickRef.current) return;
+              suppressClickRef.current = false;
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+          >
             <DocumentSurface
               doc={doc}
               permission={permission as Permission}
@@ -3517,6 +4229,16 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           </div>
         );
       })()}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenuItems}
+          label={t("contextMenu")}
+          onClose={closeContextMenu}
+        />
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite" aria-atomic="true">
