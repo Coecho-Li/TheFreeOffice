@@ -1439,7 +1439,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     return commands.filter((c) => c.label.toLowerCase().includes(q) || c.id.includes(q));
   }, [commands, paletteQuery]);
 
-  const runCommand = (cmd: { run: () => void }) => {
+  const runPaletteCommand = (cmd: { run: () => void }) => {
     setPaletteOpen(false);
     setPaletteQuery("");
     cmd.run();
@@ -3211,7 +3211,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                     setPaletteIndex(Math.max(0, filteredCommands.length - 1));
                   } else if (e.key === "Enter" && filteredCommands[paletteIndex]) {
                     e.preventDefault();
-                    runCommand(filteredCommands[paletteIndex]!);
+                    runPaletteCommand(filteredCommands[paletteIndex]!);
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     setPaletteOpen(false);
@@ -3238,7 +3238,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   aria-selected={i === paletteIndex}
                   className={`palette-item${i === paletteIndex ? " is-active" : ""}`}
                   onMouseEnter={() => setPaletteIndex(i)}
-                  onClick={() => runCommand(cmd)}
+                  onClick={() => runPaletteCommand(cmd)}
                 >
                   <span className="palette-item-icon">{cmd.icon}</span>
                   <span className="palette-item-label">{cmd.label}</span>

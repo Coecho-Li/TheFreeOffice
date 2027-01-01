@@ -601,7 +601,8 @@ test("clean-room office formats export and import roundtrip for Writer", async (
   assert.deepEqual(docxBlocks[3]!.rows, [["Name", "Value"], ["A", "1"]]);
   assert.equal(docx.writer!.page!.size, "letter");
   assert.equal(docx.writer!.page!.orientation, "landscape");
-  assert.equal(docx.writer!.page!.margin, 25);
+  const docxMargin = docx.writer!.page!.margin as number;
+  assert.ok(Math.abs(docxMargin - 25) < 0.02, `docx margin should round-trip within twip precision, got ${docxMargin}`);
   assert.equal(docx.writer!.page!.header, "Header");
   assert.equal(docx.writer!.page!.footer, "Footer");
 

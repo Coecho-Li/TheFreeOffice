@@ -320,7 +320,8 @@ test("writer.odt-header-footer-variants-fields round-trips loext slots and warns
   );
   assert.equal(p.headers?.first.paragraphs[0]?.align, "left");
   assert.equal(p.headers?.even.paragraphs[0]?.align, "right");
-  assert.equal(p.footers?.even.paragraphs[0]?.runs[0]?.field, "TIME");
+  assert.equal(p.headers?.even.paragraphs[0]?.runs[0]?.field, "TIME");
+  assert.equal(p.footers?.even.paragraphs[0]?.runs[0]?.text, "Even foot");
   assert.match(p.header ?? "", /\{PAGE\}/);
 
   const hidden = writerDoc(
