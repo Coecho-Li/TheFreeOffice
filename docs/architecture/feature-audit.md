@@ -33,12 +33,12 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 | 文档标题改名 | 可用（参考引擎） | 顶部标题输入；`doc.setTitle` | `core:document applyCommand` | LOK 文档属性保存 |
 | 界面语言与本地化（12 种，含 RTL） | 可用 | 顶部栏/登录页语言选择器；`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt-BR`、`ru`、`it`、`ar` | `core:i18n locales`；`packages/core/src/i18n.ts` | 扩大覆盖包并接入翻译平台 |
 | 主题（浅色/深色/跟随系统）与无障碍语义镜像 | 可用 | 顶部栏主题切换、A11y 面板、隐藏语义 DOM、跳过导航、键盘快捷键帮助、模态焦点陷阱与 `aria-live` 状态；触控目标 ≥44px 与移动端 `visualViewport` 适配 | `core:a11y mirror`、`core:design contrast` | XAccessible/LOK 树、axe 与屏幕阅读器实测 |
-| 移动端与响应式界面（单一自适应 UI） | 可用（参考引擎） | 运行时自动检测桌面/移动 shell（`<OfficeApp shell="auto" />`）；`/m` 与 `/m/*` 在 server/Host/nginx 301 重定向到 `/`；移除 `apps/ui-mobile`，单构建/单 CI 产物 `tfo-ui`；移动端头部宽度统一与 Writer 布局“更多页面设置”折叠 | 提交 `55bd834`（CI run `53086878844` 通过）：单响应式 UI、移除 `apps/ui-mobile`、`npm run build -w @tfo/ui-desktop` 单构建、单 CI 产物 `tfo-ui`、server/Host/nginx `/m` 301 重定向、部署不再写入 `$DEST/m/`；`packages/editor/src/shell.ts`、`OfficeApp.tsx`（`192c46a` CI 通过）；`EditorWorkspace.tsx`/`editor.css`（`8823b39` CI 通过） | 移除 `shell.ts` 旧 `/m` 强制移动壳规则；真实触屏/窄屏设备实测 |
+| 移动端与响应式界面（单一自适应 UI） | 可用（参考引擎） | 运行时自动检测桌面/移动 shell（`<OfficeApp shell="auto" />`）；`/m` 与 `/m/*` 在 server/Host/nginx 301 重定向到 `/`；移除 `apps/ui-mobile`，单构建/单 CI 产物 `tfo-ui`；移动端头部宽度统一与 Writer 布局“更多页面设置”折叠 | 提交 `55bd834`（CI run `53086878844` 通过）：单响应式 UI、移除 `apps/ui-mobile`、`npm run build -w @tfo/ui-desktop` 单构建、单 CI 产物 `tfo-ui`、server/Host/nginx `/m` 301 重定向、部署不再写入 `$DEST/m/`；`packages/editor/src/shell.ts` `6eeae60`（CI run `53095380178` 通过）移除旧 `/m` 强制移动壳检测规则；`OfficeApp.tsx`（`192c46a` CI 通过）；`EditorWorkspace.tsx`/`editor.css`（`8823b39` CI 通过） | 真实触屏/窄屏设备实测 |
 | 触控与指针交互（双指缩放、长按/右键菜单） | 可用（参考引擎） | 文档区双指捏合缩放；长按（触控）/右键（桌面）上下文菜单 | `packages/editor/src/ContextMenu.tsx`、`DocumentSurface.tsx`、`EditorWorkspace.tsx`、`editor.css`；提交 `13a5613`（CI 通过） | 真实触屏设备手势与长按延时实测 |
 | 协作、权限、多 view、冲突处理 | 可用（协议层） | 共享/权限/只读横幅、WebDAV 冲突对话框 | `server:view-api collaboration`、`core:sync conflict` | 真实多端 presence 与 LOK tile 渲染 |
 | 对话式 AI 整篇文档编辑与内容署名 | 可用 | 右侧 AI 侧栏（英雄头部、上下文/字数/署名状态、快捷操作、洞察、消息气泡、设置分段）；`attribution=user/ai` | `core:ai agent`、`core:ai full command catalog`、`server:ai attribution` | 流式响应与更多模型工具 |
 | 扩展、宏、脚本 | 后续版本 | 扩展 manifest/broker 原型 | `ext:broker permission denied`、`core:ext manifest` | Wasmtime/WasmEdge ABI 与 Basic/Python 宏兼容策略 |
-| 账户、安全与管理（注册/登录、邮箱验证、邮箱验证码登录、TOTP+恢复码、Passkey/WebAuthn、头像、会话/PAT、管理员设置/用户/角色/禁用/重置密码/配额/审计） | 进行中 | 后端 `/api/auth/*`、`/api/account/*`、`/api/admin/*`；前端账号/登录/设置/管理 UI 待完成（U-020） | 提交 `57495a0`；CI run `53085205299` 通过（typecheck、含 `auth-features.test.ts` 的测试、UI build、protocol validation）；SQLite 默认 `dataDir/tfo.db`、Argon2id、SMTP/outbox、每用户文档+WebDAV 合计配额（413 `E_QUOTA_EXCEEDED`）、禁用账号拦截、限流、审计；`docs/architecture/security-accounts.md`、`spec/server-api-v0.md`、`spec/openapi/server-v0.yaml`；预发行不迁移旧 `auth.json`/`settings.json` | 前端账号/设置/管理 UI + i18n（进行中）；真实邮件 SMTP 与多实例数据库适配 |
+| 账户、安全与管理（注册/登录、邮箱验证、邮箱验证码登录、TOTP+恢复码、Passkey/WebAuthn、头像、会话/PAT、管理员设置/用户/角色/禁用/重置密码/配额/审计） | 可用（参考实现） | 认证面板（`/api/auth/config` 驱动注册开关/邮箱/验证码/密码/Passkey/OIDC/TOTP 挑战与退避）、顶部栏头像/姓名账户覆盖层（资料/头像/安全/会话/PAT/配额）、管理员设置/用户/审计；host 模式仅退出登录，embed 模式隐藏账户 UI | 提交 `57495a0`（CI run `53085205299` 通过）后端 SQLite 账号/安全/管理/合计配额（413 `E_QUOTA_EXCEEDED`）、禁用拦截、SMTP/outbox、限流、审计；提交 `685c857`（CI run `53094992944` 通过）前端账号/安全/管理 UI（`AccountPanel.tsx`/`AccountProfile.tsx`/`AccountSecurity.tsx`/`AccountTokens.tsx`/`AccountAdmin.tsx`/`account.ts`/`account-ui.tsx`/`UserAvatar.tsx`，i18n `en`/`zh-CN` + 其余 10 语言英文回退，clean-room SVG，11/12/13px、无渐变/发光、`focus-visible`、移动端 44px 触控目标）；规范 `spec/server-api-v0.md`、`spec/openapi/server-v0.yaml`、`docs/architecture/security-accounts.md`；预发行不迁移旧 `auth.json`/`settings.json` | 真实 SMTP 投递链路实测（outbox 仅开发/测试）、真实设备与 axe/屏幕阅读器实测、多实例 PostgreSQL/MySQL 适配、TOTP 重放/最后使用加固、头像公开 GET 评审 |
 | 联机更新、云连接器（Nextcloud/WebDAV/OIDC/WOPI） | 进行中 | Nextcloud/WebDAV 最小实现、OIDC 最小流程；前端入口待接入 | `server:connectors`、`server:webdav lifecycle`、`server:auth dual session`；WebDAV 已接入 PAT/Basic、禁用账号拦截与合计配额（`57495a0`） | 完整 OIDC/真实 IdP、WOPI 端点、Host WebDAV 客户端、联机更新 |
 
 ## 2. Writer
@@ -102,7 +102,7 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
 2. Writer/Calc/Impress/PDF 的常用编辑、格式、结构、查找替换、导出与演示能力已
    在合成参考引擎中端到端可用；但所有「可用（参考引擎）」能力的生产状态仍是
    **可适配**，不得在 capabilities 中标记为真实 LOK「可用」。
-3. 账号/安全/管理后端已由 SQLite 实现并通过 CI（`57495a0`，run `53085205299`）；标准格式主持久化与 `.tfo` 只读 legacy 已落地（`47102a9`/`f19f957`/`b5fd040`）。预发行阶段允许破坏性变更：不读取/迁移旧 `auth.json`/`settings.json`，仅保留 `docs/{id}.json` 文档迁移。单一自适应 UI 合并（U-019）已提交 `55bd834`（CI run `53086878844` 通过）：移除 `apps/ui-mobile` 与双构建、单构建/产物 `tfo-ui`、server/Host/nginx 将旧 `/m`、`/m/*` 301 重定向到 `/`、部署不再写入 `$DEST/m/`；`packages/editor/src/shell.ts` 旧 `/m` 强制移动壳规则清理与真实设备实测待收尾。前端账号/设置/管理 UI（U-020）仍在进行中，尚未完成。
+3. 账号/安全/管理后端与前端 UI 已实现并通过 CI：后端 `57495a0`（run `53085205299`），前端账号/安全/管理 UI `685c857`（run `53094992944`）；标准格式主持久化与 `.tfo` 只读 legacy 已落地（`47102a9`/`f19f957`/`b5fd040`）。预发行阶段允许破坏性变更：不读取/迁移旧 `auth.json`/`settings.json`，仅保留 `docs/{id}.json` 文档迁移。单一自适应 UI 合并（U-019）已提交 `55bd834`（CI run `53086878844` 通过）：移除 `apps/ui-mobile` 与双构建、单构建/产物 `tfo-ui`、server/Host/nginx 将旧 `/m`、`/m/*` 301 重定向到 `/`、部署不再写入 `$DEST/m/`；随后 `6eeae60`（CI run `53095380178` 通过）移除 `packages/editor/src/shell.ts` 旧 `/m` 强制移动壳检测规则。剩余跟进：真实 SMTP 投递链路实测、真实设备与 axe/屏幕阅读器实测、多实例 PostgreSQL/MySQL 适配、TOTP 重放/最后使用加固、头像公开 GET 评审，尚未完成。
 4. 接口协议文档已补齐 View 二进制帧 IDL/AsyncAPI 3 与格式报告 API（`c69b904`，CI 通过）；可执行 schema/AsyncAPI runner 与二进制 golden vectors 仍待补。
 5. 下一步优先级：
    - 在 GitHub Actions 接入 LOK 构建，按 `docs/architecture/engine-adapter.md`
@@ -111,4 +111,4 @@ payload 见 `spec/view-api-v0.md` §3，AI 契约见 `spec/ai-agent-v0.md`。
    - Writer 内联图片/批注/修订、Calc 多工作表/完整公式、Impress 形状/母版、
      PDF 手术层；
    - 扩展插件协议与 Draw/Base/Math 的版本化接口；
-   - 完成前端账号/设置/管理 UI（U-020）；清理 `shell.ts` 旧 `/m` 强制移动规则并完成单 UI 真实触屏/窄屏设备实测。
+   - 完成真实触屏/窄屏设备与 axe/屏幕阅读器实测、真实 SMTP 链路与多实例数据库适配、TOTP 重放/最后使用加固及头像公开 GET 评审。

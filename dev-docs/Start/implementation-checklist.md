@@ -21,7 +21,6 @@
 | U-011 | 用户（设计反馈截图） | 整行都能点；文案说人话；删掉多余说明；弹窗里别再叠弹窗 | UI/文案 | 待处理 | 文档卡片已整行可点（内部按钮不触发）；文案精简与弹窗层级继续检查 |
 | U-013 | 用户 | 保留克隆的参考源码供后续分析 | 调研 | 进行中 | 保留的参考源码位于 `~/Agent/help/core`（LibreOffice/core）与 `~/Agent/help/only/{sdkjs,web-apps,core,server}`（OnlyOffice 10.0.0），不得删除；报告记录路径、提交哈希与占用空间；旧 `~/Agent/tmp/research/` 下载已删除，不得使用 |
 | U-014 | 用户 | 先理解文件基础格式的基础参数，再追求功能 | 格式/数据模型 | 进行中 | 先梳理纸型/方向/页边距/页眉页脚/页面样式/分节/分页/分栏等参数在文档模型与 ODF/OOXML 中的表示与继承，再扩展功能。本增量已把页面格式模型的核心参数、分节/分栏/页码/页眉页脚结构化槽位与分页/分节符接入编辑器 UI 和模型驱动预览；真实 LOK 排版/分页、DATE/TIME 域求值与完整往返验证仍待完成 |
-| U-020 | 用户 | 前端账号/设置/管理 UI（注册/登录/邮箱验证、邮箱验证码登录、TOTP+恢复码、Passkey、资料/头像、配额用量、管理员设置/用户/审计） | UI + 编辑器 + i18n | 进行中 | 正在由子智能体实现于 `packages/editor` + i18n；对应后端已完成（U-016），前端尚未提交/CI，不计完成 |
 
 ## 已完成
 
@@ -36,4 +35,5 @@
 | U-016 | 账号、安全与管理后端：SQLite 账号/设置、注册开关、邮箱验证码与邮件码登录、TOTP+恢复码、Passkey/WebAuthn、头像上传、会话/PAT、管理员设置/用户/角色/禁用/重置密码/配额覆盖/审计、文档+WebDAV 合计配额（413 `E_QUOTA_EXCEEDED`）、禁用账号拦截、SMTP/outbox 与限流 | 提交 `57495a0`；CI run `53085205299` 通过（含 `auth-features.test.ts`、typecheck、UI build、protocol validation）；预发行阶段不读取/迁移旧 `auth.json`/`settings.json`，文档 `docs/{id}.json` 迁移保留；规格 `spec/server-api-v0.md`、`spec/openapi/server-v0.yaml`、架构 `docs/architecture/security-accounts.md`；前端账号/设置/管理 UI 见 U-020 |
 | U-017 | 运行时自动检测桌面/移动 shell | 提交 `192c46a`（CI 通过）：`packages/editor/src/shell.ts` 新增 `detectShell`/`useDetectedShell`/`resolveShell`，两入口改为 `<OfficeApp shell="auto" />`；当时 `/m` 路径强制移动壳；单 UI 合并见 U-019 |
 | U-018 | 触摸双指缩放与长按/右键上下文菜单 | 提交 `13a5613`（CI 通过）：`ContextMenu.tsx`、`DocumentSurface.tsx`、`EditorWorkspace.tsx`、`editor.css`、i18n；真实触屏设备手势待实测 |
-| U-019 | 合并桌面/移动为单一自适应 UI；移除 `/m/` 双入口、双构建与 `apps/ui-mobile` | 提交 `55bd834`；CI run `53086878844` 通过（completed/success）：移除 `apps/ui-mobile`，单构建 `npm run build -w @tfo/ui-desktop`、单 CI 产物 `tfo-ui`，部署不再写入 `$DEST/m/`；server/Host/nginx 提供单一 UI，旧 `/m`、`/m/*` 301 重定向到 `/`；`packages/editor/src/shell.ts` 中旧 `/m` 强制移动壳规则清理待办 |
+| U-019 | 合并桌面/移动为单一自适应 UI；移除 `/m/` 双入口、双构建与 `apps/ui-mobile` | 提交 `55bd834`；CI run `53086878844` 通过（completed/success）：移除 `apps/ui-mobile`，单构建 `npm run build -w @tfo/ui-desktop`、单 CI 产物 `tfo-ui`，部署不再写入 `$DEST/m/`；server/Host/nginx 提供单一 UI，旧 `/m`、`/m/*` 301 重定向到 `/`；提交 `6eeae60`（CI run `53095380178` 通过）移除 `packages/editor/src/shell.ts` 旧 `/m` 强制移动壳检测规则；真实触屏/窄屏设备实测待后续 |
+| U-020 | 前端账号/设置/管理 UI（注册/登录/邮箱验证、邮箱验证码登录、TOTP+恢复码、Passkey、资料/头像、配额用量、管理员设置/用户/审计） | 提交 `685c857`；CI run `53094992944` 通过：`/api/auth/config` 驱动认证面板（注册开关/邮箱字段/待验证邮箱与重发、密码/邮箱码/Passkey/OIDC 登录、TOTP+恢复码挑战、Passkey 不支持/取消处理、退避倒计时）；顶部栏头像/姓名打开账户覆盖层（资料显示名/邮箱增改删验证、头像上传/删除 PNG/JPEG/WebP ≤2 MiB、安全密码/TOTP 设置与恢复码/Passkey 列表增删/会话列表撤销、配额条与文档/WebDAV 分项、PAT 创建/撤销仅显示一次、管理员设置开关/默认配额/用户搜索分页创建编辑角色禁用配额重置密码删除/审计过滤）；host 模式仅保留退出登录，embed 模式隐藏账户 UI；新文件 `AccountPanel.tsx`、`AccountProfile.tsx`、`AccountSecurity.tsx`、`AccountTokens.tsx`、`AccountAdmin.tsx`、`account.ts`、`account-ui.tsx`、`UserAvatar.tsx`；i18n 增加 `en`/`zh-CN` 基础键，其余 10 语言回退英文；SVG 图标 clean-room；字号 11/12/13px、无渐变/发光、`focus-visible`、移动端 44px 触控目标 |
