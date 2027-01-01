@@ -23,7 +23,8 @@ import {
   validatePublicUrl,
   WebFetchError,
   type WebFetchLookup,
-  type WebFetchTransport
+  type WebFetchTransport,
+  type WebFetchTransportResult
 } from "../src/web-fetch.ts";
 
 const PASSWORD = "correct horse battery";
@@ -108,6 +109,14 @@ function errorOf(body: unknown): { code?: string; message?: string; retryable?: 
     retryable?: boolean;
     details?: Record<string, unknown>;
   };
+}
+
+function mockFetchResponse(
+  status: number,
+  headers: Record<string, string> = {},
+  body: Buffer = Buffer.alloc(0)
+): WebFetchTransportResult {
+  return { status, headers, body };
 }
 
 function expectWebFetchError(
@@ -439,7 +448,7 @@ test("DNS validation requires every resolved address to be public and pins the f
   let seenAddress = "";
   const transport: WebFetchTransport = async (req) => {
     seenAddress = req.address;
-    return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("pinned") };
+    return mockFetchResponse(200, { "content-type": "text/plain" }, Buffer.from("pinned"));
   };
   const page = await fetchWebPage("https://example.com/", { lookup: publicLookup, transport });
   assert.equal(page.content, "pinned");
@@ -453,9 +462,9 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
   const redirectTransport: WebFetchTransport = async (req) => {
     hopCalls += 1;
     if (req.url.pathname === "/start") {
-      return { status: 302, headers: { location: "/final" }, body: Buffer.alloc(0) };
+      return mockFetchResponse(302, { location: "/final" });
     }
-    return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("final body") };
+    return mockFetchResponse(200, { "content-type": "text/plain" }, Buffer.from("final body"));
   };
   const redirected = await fetchWebPage("https://example.com/start", { lookup: publicLookup, transport: redirectTransport });
   assert.equal(hopCalls, 2);
@@ -466,7 +475,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
     () =>
       fetchWebPage("https://example.com/start", {
         lookup: publicLookup,
-        transport: async () => ({ status: 302, headers: { location: "http://example.com/insecure" }, body: Buffer.alloc(0) })
+        transport: async () => mockFetchResponse(302, { location: "http://example.com/insecure" })
       }),
     { code: "E_WEB_FETCH_DOWNGRADE", status: 403 }
   );
@@ -479,7 +488,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
         lookup: publicLookup,
         transport: async () => {
           loopCalls += 1;
-          return { status: 302, headers: { location: "/loop" }, body: Buffer.alloc(0) };
+          return mockFetchResponse(302, { location: "/loop" });
         }
       }),
     { code: "E_WEB_FETCH_REDIRECT_LOOP", status: 502 }
@@ -492,7 +501,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
         lookup: publicLookup,
         transport: async (req) => {
           const n = Number(req.url.pathname.slice(1)) || 0;
-          return { status: 302, headers: { location: `/${n + 1}` }, body: Buffer.alloc(0) };
+          return mockFetchResponse(302, { location: `/${n + 1}` });
         }
       }),
     { code: "E_WEB_FETCH_TOO_MANY_REDIRECTS", status: 502 }
@@ -502,7 +511,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
     () =>
       fetchWebPage("https://example.com/", {
         lookup: publicLookup,
-        transport: async () => ({ status: 302, headers: {}, body: Buffer.alloc(0) })
+        transport: async () => mockFetchResponse(302)
       }),
     { code: "E_WEB_FETCH_REDIRECT_INVALID", status: 502 }
   );
@@ -516,7 +525,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
         lookup: splitLookup,
         transport: async () => {
           privateHopCalls += 1;
-          return { status: 302, headers: { location: "https://internal.example/secret" }, body: Buffer.alloc(0) };
+          return mockFetchResponse(302, { location: "https://internal.example/secret" });
         }
       }),
     { code: "E_WEB_FETCH_BLOCKED", status: 403 }
@@ -527,7 +536,7 @@ test("web-fetch follows bounded redirects, revalidates DNS, blocks downgrade/loo
 test("web-fetch enforces content type, compressed/decoded size, timeout, upstream status and truncation", async () => {
   const lookup: WebFetchLookup = async () => [{ address: "93.184.216.34", family: 4 }];
   const textResponse = (body: Buffer | string, headers: Record<string, string> = { "content-type": "text/plain" }): WebFetchTransport => {
-    return async () => ({ status: 200, headers, body: Buffer.isBuffer(body) ? body : Buffer.from(body) });
+    return async () => mockFetchResponse(200, headers, Buffer.isBuffer(body) ? body : Buffer.from(body));
   };
 
   const gzipBody = gzipSync(Buffer.from("hello compressed world"));
@@ -565,7 +574,10 @@ test("web-fetch enforces content type, compressed/decoded size, timeout, upstrea
       () =>
         fetchWebPage("https://example.com/binary", {
           lookup,
-          transport: async () => ({ status: 200, headers: contentType ? { "content-type": contentType } : {}, body: Buffer.from([1, 2, 3]) })
+          transport: async () => {
+            const headers: Record<string, string> = contentType ? { "content-type": contentType } : {};
+            return mockFetchResponse(200, headers, Buffer.from([1, 2, 3]));
+          }
         }),
       { code: "E_WEB_FETCH_UNSUPPORTED_CONTENT", status: 415 }
     );
@@ -576,7 +588,7 @@ test("web-fetch enforces content type, compressed/decoded size, timeout, upstrea
     () =>
       fetchWebPage("https://example.com/missing", {
         lookup,
-        transport: async () => ({ status: 404, headers: { "content-type": "text/plain" }, body: Buffer.alloc(0) })
+        transport: async () => mockFetchResponse(404, { "content-type": "text/plain" })
       }),
     { code: "E_WEB_FETCH_HTTP_ERROR", status: 502 }
   );
@@ -656,7 +668,7 @@ test("HTML web-fetch extracts title/description/markdown and reports metadata", 
   const html = "<html><head><title>Test</title></head><body><main><h1>Title</h1><p>Body text</p></main></body></html>";
   const page = await fetchWebPage("https://example.com/page", {
     lookup,
-    transport: async () => ({ status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body: Buffer.from(html) })
+    transport: async () => mockFetchResponse(200, { "content-type": "text/html; charset=utf-8" }, Buffer.from(html))
   });
   assert.equal(page.format, "markdown");
   assert.equal(page.contentType, "text/html");
@@ -668,7 +680,7 @@ test("HTML web-fetch extracts title/description/markdown and reports metadata", 
 
   const json = await fetchWebPage("https://example.com/data.json", {
     lookup,
-    transport: async () => ({ status: 200, headers: { "content-type": "application/json" }, body: Buffer.from('{"a":1}') })
+    transport: async () => mockFetchResponse(200, { "content-type": "application/json" }, Buffer.from('{"a":1}'))
   });
   assert.equal(json.format, "json");
   assert.equal(json.content, '{"a":1}');

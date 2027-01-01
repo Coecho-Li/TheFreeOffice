@@ -172,7 +172,7 @@ export class ViewApiClient {
     this.teardownSocket();
     this.setState("connecting");
     const gen = this.generation;
-    let promise: Promise<void>;
+    let promise!: Promise<void>;
     promise = (async () => {
       try {
         await this.openSocket(opts.ticket, opts.docId, gen);
@@ -201,7 +201,7 @@ export class ViewApiClient {
     this.manualReconnectInProgress = true;
     this.setState("connecting");
     const gen = this.generation;
-    let promise: Promise<void>;
+    let promise!: Promise<void>;
     promise = (async () => {
       try {
         let ticket = opts.ticket;

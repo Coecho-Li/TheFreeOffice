@@ -373,17 +373,22 @@ export function createHostGateway(input: HostConfig): HostGateway {
             attribution: cmd.attribution,
             username: "local"
           });
-          send(conn.ws, { type: "ack", ...result.ack, ...(result.duplicate ? { duplicate: true } : {}) });
+          // Local engine acks are always ok transactions with rev/seq; keep the wire `type` explicit.
+          const seq = result.ack.seq;
+          const rev = result.ack.rev;
+          if (seq === undefined || rev === undefined) {
+            throw new TfoError("E_INTERNAL", "Local engine ack missing rev/seq");
+          }
+          send(conn.ws, { ...result.ack, type: "ack", ...(result.duplicate ? { duplicate: true } : {}) });
           if (!result.duplicate && result.event) {
-            const seq = result.ack.seq;
             const ev = { ...result.event, seq, changed_ranges: result.event.changed_ranges ?? [] };
-            revByDoc.set(conn.docId, result.ack.rev);
+            revByDoc.set(conn.docId, rev);
             const log = eventLogs.get(conn.docId) ?? [];
             log.push({ seq, event: ev });
             if (log.length > 500) log.shift();
             eventLogs.set(conn.docId, log);
             broadcast(conn.docId, () => ev, seq);
-            broadcast(conn.docId, () => ({ type: "tiles.invalidated", rev: result.ack.rev, seq, rect: (ev as unknown as { changed_ranges?: unknown[] }).changed_ranges?.[0] ?? { x: 0, y: 0, w: 1, h: 1 } }));
+            broadcast(conn.docId, () => ({ type: "tiles.invalidated", rev, seq, rect: (ev as unknown as { changed_ranges?: unknown[] }).changed_ranges?.[0] ?? { x: 0, y: 0, w: 1, h: 1 } }));
           }
         } catch (err) {
           const e = err as { code?: string; message?: string; retryable?: boolean };
