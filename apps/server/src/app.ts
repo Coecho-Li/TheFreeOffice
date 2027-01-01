@@ -786,6 +786,8 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     viewHub,
     server,
     async listen(port = config.port, host = config.host) {
+      // Restore/migrate persisted documents from standard-format files before any HTTP/WS request.
+      await store.ready();
       await new Promise<void>((resolveListen, reject) => {
         server.once("error", reject);
         server.listen(port, host, () => resolveListen());

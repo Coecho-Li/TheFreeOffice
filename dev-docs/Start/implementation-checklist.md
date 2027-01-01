@@ -22,6 +22,7 @@
 | U-010 | 用户（设计反馈截图） | 别让边框套边框；别让 AI 编造数据 | UI/AI | 进行中 | AI 系统提示已加入禁止编造数据/数字/来源/引用的硬规则；嵌套边框继续收敛 |
 | U-011 | 用户（设计反馈截图） | 整行都能点；文案说人话；删掉多余说明；弹窗里别再叠弹窗 | UI/文案 | 待处理 | 文档卡片已整行可点（内部按钮不触发）；文案精简与弹窗层级继续检查 |
 | U-012 | 用户（设计反馈截图） | 测试页报 “Origin not allowed” | 部署/安全 | 待处理 | nginx 代理改为 `Host $http_host` 保留 9076/9077 端口，使 Origin 校验通过；需重载 nginx 后验证 |
+| U-015 | 用户 | 标准格式主文件架构；不要重复代码≠放弃 docx/odt 等主格式；`.tfo` 仅 legacy 只读 | 格式/持久化 | 进行中 | A 已提交 `47102a9`（core 标准格式 helper、local-engine/Host 标准格式主持久化）；B 本次将 embedded server `DocumentStore` 改为标准格式版本文件（`rev-{rev}.docx\|xlsx\|pptx\|pdf`）+ 仅元数据 `meta.json`，`ready()` 恢复、历史/删除清理与旧 `docs/{id}.json` 迁移归档；待 CI 构建/测试验证 |
 
 ## 已完成
 

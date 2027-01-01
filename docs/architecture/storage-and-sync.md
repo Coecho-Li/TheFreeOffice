@@ -5,9 +5,32 @@ Status: proposed abstractions + gap analysis. Related: 0036, P14, F4, F6, 0049.
 ## Server-side ports
 
 The MVP stores users in a single `auth.json` (`apps/server/src/auth.ts`) and
-documents as JSON files under `TFO_DATA_DIR` (`apps/server/src/store.ts`), with
-tickets/locks/WS runtimes in process memory. That is fine for a single-node
-demo but violates multi-instance requirements (0049) and crash-atomicity.
+documents under `TFO_DATA_DIR` (`apps/server/src/store.ts`) as standard-format
+revision files plus metadata-only JSON, with tickets/locks/WS runtimes in process
+memory. That is fine for a single-node demo but violates multi-instance
+requirements (0049) and crash-atomicity.
+
+### Current embedded server document layout (`apps/server/src/store.ts`)
+
+- `TFO_DATA_DIR/docs/{id}/meta.json` stores only internal metadata (`DocMeta`,
+  shares, `historyLimit`, and per-snapshot `rev`/`parentRev`/`hash`/`ts`/
+  `author`/`format`/`file`); it never contains `DocData` bodies.
+- Each revision's authoritative content is
+  `TFO_DATA_DIR/docs/{id}/rev-{rev}.{docx|xlsx|pptx|pdf}`, written with the core
+  `defaultStandardFormatForKind` / `exportStandardDocument` helpers using atomic
+  temp-file + rename. `DocumentStore.ready()` (awaited by `app.listen()` before
+  serving HTTP/WS) restores in-memory snapshots with `importDocumentFile`; PDF-kind
+  documents restore from the exported PDF text layer because core import rejects
+  PDF. Synchronous store methods called before `ready()` fail explicitly with
+  `E_STORE_NOT_READY`. Only revision files are kept (latest revision = highest
+  rev) so there is no duplicate "latest copy" to drift.
+- History pruning removes evicted revision files after the metadata commit. Delete
+  removes the revision files and keeps a metadata-only `deleted` tombstone
+  (`meta.json`) for existing tombstone semantics.
+- Legacy `TFO_DATA_DIR/docs/{id}.json` records (full `DocumentRecord`/`DocData`)
+  are migrated on `ready()` to standard revision files + `meta.json`, then
+  archived under `TFO_DATA_DIR/legacy-backup/docs/`; the legacy JSON is no longer
+  the primary store (archival keeps the original bytes for recovery).
 
 Define ports (interfaces in `packages/core` or a server contract package):
 
@@ -81,10 +104,13 @@ Rules:
 - `apps/server/src/auth.ts` `save()` does tmp + `writeFileSync(file, readFileSync(tmp))`
   (not atomic rename/fsync); session/ticket state partly in memory; no OIDC
   persistence/real IdP tests.
-- `apps/server/src/store.ts` per-document files, no cross-process CAS/locking;
-  history retention/file layout need review. `apps/server/src/locks.ts` memory
-  only. `apps/server/src/webdav.ts` `FileStore` lacks symlink checks and
-  `usedBytes()` walks the whole tree per request.
+- `apps/server/src/store.ts` uses per-document directories with standard-format
+  revision files and metadata-only `meta.json` (legacy JSON migrated/archived),
+  but still has no cross-process CAS/locking; PDF-kind restore parses the simple
+  PDF text layer (lossy for non-ASCII/rich features); multi-instance still needs
+  shared metadata/blob storage. `apps/server/src/locks.ts` memory only.
+  `apps/server/src/webdav.ts` `FileStore` lacks symlink checks and `usedBytes()`
+  walks the whole tree per request.
 - `apps/server/src/view-ws.ts` runtimes/replay buffers memory-only; no shared
   event bus; embed/WS tickets memory-only.
 - `apps/local-engine` no longer writes JSON envelopes: standard/text/PDF

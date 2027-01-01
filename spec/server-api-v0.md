@@ -54,6 +54,10 @@
   `GET /api/docs/:id/history/:rev`、`POST /api/docs/:id/share`、
   `POST /api/docs/:id/view-ticket`、`POST /api/docs/:id/save`、
   `GET /api/docs/:id/export`。导入导出的格式细节见 `spec/office-formats-v0.md`。
+  服务端 `DocumentStore` 以标准格式版本文件为权威正文
+  （`dataDir/docs/{id}/rev-{rev}.{docx|xlsx|pptx|pdf}`），`meta.json` 仅保存内部元数据；
+  API 响应中的 `snapshot.data` 仍由内存快照提供。旧 `docs/{id}.json` 在启动
+  `ready()` 时迁移并归档，详见 `docs/architecture/storage-and-sync.md`。
 - **嵌入**：`POST /api/embed/exchange`、`POST /api/embed/refresh`、`GET /api/embed/me`、
   `GET /api/embed/doc`、`POST /api/embed/ws-ticket`、`POST /api/embed/renew-bearer`
   （当前总是返回 401 `E_REOPEN_REQUIRED`，需从 Nextcloud 重新打开）。

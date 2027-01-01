@@ -6,13 +6,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import { createDocData, exportOfficeDocument, importDocumentFile } from "@tfo/core";
+import { createDocData, docHash, exportOfficeDocument, importDocumentFile } from "@tfo/core";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
+import { DocumentStore } from "../src/store.ts";
 
 interface TestClient {
   cookie: string;
@@ -33,6 +34,18 @@ async function register(base: string, username: string, password = "correct hors
   });
   const raw = await res.text();
   assert.equal(res.status, 201, raw);
+  const body = JSON.parse(raw) as { user: TestClient["user"]; csrfToken: string };
+  return { cookie: cookieOf(res), csrf: body.csrfToken, user: body.user };
+}
+
+async function login(base: string, username: string, password = "correct horse battery"): Promise<TestClient> {
+  const res = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password })
+  });
+  const raw = await res.text();
+  assert.equal(res.status, 200, raw);
   const body = JSON.parse(raw) as { user: TestClient["user"]; csrfToken: string };
   return { cookie: cookieOf(res), csrf: body.csrfToken, user: body.user };
 }
@@ -443,6 +456,291 @@ test("server standard office format import/export roundtrip", async () => {
     assert.match(await mdRes.text(), /Line 1/);
   } finally {
     await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server document store persists standard-format revision files and reloads after restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-server-store-test-"));
+  const makeConfig = () => {
+    const config = loadConfig({ TFO_DATA_DIR: dir, PORT: "0", TFO_PUBLIC_URL: "http://127.0.0.1:0", TFO_CONNECTOR_SECRET: "test-admin-secret" });
+    config.host = "127.0.0.1";
+    config.port = 0;
+    return config;
+  };
+  try {
+    let docId = "";
+    const otherIds: Record<string, string> = {};
+    const app1 = createApp(makeConfig());
+    const base1 = (await app1.listen(0, "127.0.0.1")).url;
+    try {
+      const alice = await register(base1, "alice");
+      const createRes = await fetch(`${base1}/api/docs`, {
+        method: "POST",
+        headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/json" },
+        body: JSON.stringify({ title: "Storage Plan", kind: "writer" })
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as { doc: { id: string }; snapshot: { data: { writer: { blocks: { id: string }[] } } } };
+      docId = created.doc.id;
+      const blockId = created.snapshot.data.writer.blocks[0]!.id;
+      const docDir = join(dir, "docs", docId);
+      assert.equal(existsSync(join(docDir, "meta.json")), true);
+      const rev0 = readFileSync(join(docDir, "rev-0.docx"));
+      assert.deepEqual([...rev0.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+
+      const ticketRes = await fetch(`${base1}/api/docs/${docId}/view-ticket`, {
+        method: "POST",
+        headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, origin: base1, "content-type": "application/json" },
+        body: "{}"
+      });
+      assert.equal(ticketRes.status, 200);
+      const ticket = ((await ticketRes.json()) as { ticket: string }).ticket;
+      const ws = await WsClient.connect(base1);
+      const session = await ws.openSession(base1, ticket, docId);
+      const viewId = String(session.view.view_id);
+      ws.send({ type: "input.command", view_id: viewId, txn_id: "s1", seq: 1, kind: "text.insert", payload: { targetId: blockId, offset: 0, text: "Stored body token TOKEN-STORAGE-123 " } });
+      const ack = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "s1");
+      assert.equal(ack.status, "ok");
+      const save = await ws.request("save.request", { view_id: viewId });
+      assert.equal(save.status, "saved");
+      assert.equal(save.rev, 1);
+      ws.close();
+
+      const metaRaw = readFileSync(join(docDir, "meta.json"), "utf8");
+      assert.equal(metaRaw.includes("TOKEN-STORAGE-123"), false);
+      assert.equal(metaRaw.includes('"data"'), false);
+      const persisted = JSON.parse(metaRaw) as {
+        meta: { rev: number };
+        snapshots: { rev: number; data?: unknown; format?: string; file?: string }[];
+      };
+      assert.equal(persisted.meta.rev, 1);
+      assert.equal(persisted.snapshots.length, 2);
+      for (const snap of persisted.snapshots) {
+        assert.equal("data" in snap, false);
+        assert.equal(snap.format, "docx");
+        assert.match(snap.file ?? "", /^rev-\d+\.docx$/);
+      }
+      const rev1 = readFileSync(join(docDir, "rev-1.docx"));
+      assert.deepEqual([...rev1.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+      const importedRev1 = await importDocumentFile("rev-1.docx", new Uint8Array(rev1));
+      assert.ok(importedRev1.writer!.blocks.some((block) => block.text.includes("TOKEN-STORAGE-123")));
+
+      for (const [kind, title, ext] of [
+        ["calc", "Storage Sheet", "xlsx"],
+        ["impress", "Storage Deck", "pptx"],
+        ["pdf", "Storage PDF", "pdf"]
+      ] as const) {
+        const res = await fetch(`${base1}/api/docs`, {
+          method: "POST",
+          headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, "content-type": "application/json" },
+          body: JSON.stringify({ title, kind })
+        });
+        assert.equal(res.status, 201);
+        const body = (await res.json()) as { doc: { id: string } };
+        otherIds[kind] = body.doc.id;
+        const mainFile = join(dir, "docs", body.doc.id, `rev-0.${ext}`);
+        assert.equal(existsSync(mainFile), true);
+        const bytes = readFileSync(mainFile);
+        if (ext === "pdf") {
+          assert.equal(bytes.subarray(0, 5).toString("latin1"), "%PDF-");
+        } else {
+          assert.deepEqual([...bytes.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+          const reparsed = await importDocumentFile(`rev-0.${ext}`, new Uint8Array(bytes));
+          assert.equal(reparsed.kind, kind);
+        }
+      }
+    } finally {
+      await app1.close();
+    }
+
+    const app2 = createApp(makeConfig());
+    const base2 = (await app2.listen(0, "127.0.0.1")).url;
+    try {
+      const alice = await login(base2, "alice");
+      const listRes = await fetch(`${base2}/api/docs`, { headers: { cookie: alice.cookie } });
+      assert.equal(listRes.status, 200);
+      const listed = (await listRes.json()) as { docs: { id: string }[] };
+      assert.ok(listed.docs.some((doc) => doc.id === docId));
+      for (const id of Object.values(otherIds)) assert.ok(listed.docs.some((doc) => doc.id === id));
+
+      const getRes = await fetch(`${base2}/api/docs/${docId}`, { headers: { cookie: alice.cookie } });
+      assert.equal(getRes.status, 200);
+      const got = (await getRes.json()) as {
+        meta: { rev: number; etag: string };
+        snapshot: { data: { writer: { blocks: { id: string; text: string }[] } } };
+      };
+      assert.equal(got.meta.rev, 1);
+      assert.match(got.meta.etag, /^"doc-1-/);
+      assert.ok(got.snapshot.data.writer.blocks.some((block) => block.text.includes("TOKEN-STORAGE-123")));
+
+      const pdfId = otherIds["pdf"]!;
+      const pdfRes = await fetch(`${base2}/api/docs/${pdfId}`, { headers: { cookie: alice.cookie } });
+      assert.equal(pdfRes.status, 200);
+      const pdfGot = (await pdfRes.json()) as { snapshot: { data: { kind: string; pdf?: { pages: { text: string }[] } } } };
+      assert.equal(pdfGot.snapshot.data.kind, "pdf");
+      assert.ok(pdfGot.snapshot.data.pdf?.pages.some((page) => page.text.includes("Storage PDF")));
+
+      // Continue editing the restored Writer document and persist another standard revision.
+      const targetId = got.snapshot.data.writer.blocks[0]!.id;
+      const ticketRes = await fetch(`${base2}/api/docs/${docId}/view-ticket`, {
+        method: "POST",
+        headers: { cookie: alice.cookie, "x-csrf-token": alice.csrf, origin: base2, "content-type": "application/json" },
+        body: "{}"
+      });
+      assert.equal(ticketRes.status, 200);
+      const ticket = ((await ticketRes.json()) as { ticket: string }).ticket;
+      const ws = await WsClient.connect(base2);
+      const session = await ws.openSession(base2, ticket, docId);
+      const viewId = String(session.view.view_id);
+      ws.send({ type: "input.command", view_id: viewId, txn_id: "s2", seq: 1, kind: "text.insert", payload: { targetId, offset: 0, text: "Restarted " } });
+      const ack = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "s2");
+      assert.equal(ack.status, "ok");
+      const save = await ws.request("save.request", { view_id: viewId });
+      assert.equal(save.status, "saved");
+      assert.equal(save.rev, 2);
+      ws.close();
+      assert.equal(existsSync(join(dir, "docs", docId, "rev-2.docx")), true);
+      const afterEdit = await fetch(`${base2}/api/docs/${docId}`, { headers: { cookie: alice.cookie } });
+      const edited = (await afterEdit.json()) as { snapshot: { data: { writer: { blocks: { text: string }[] } } } };
+      assert.ok(edited.snapshot.data.writer.blocks.some((block) => block.text.includes("Restarted")));
+      const metaAfter = readFileSync(join(dir, "docs", docId, "meta.json"), "utf8");
+      assert.equal(metaAfter.includes("Restarted"), false);
+    } finally {
+      await app2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server document store migrates legacy JSON documents to standard format files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-server-migrate-test-"));
+  const makeConfig = () => {
+    const config = loadConfig({ TFO_DATA_DIR: dir, PORT: "0", TFO_PUBLIC_URL: "http://127.0.0.1:0", TFO_CONNECTOR_SECRET: "test-admin-secret" });
+    config.host = "127.0.0.1";
+    config.port = 0;
+    return config;
+  };
+  const legacyId = "legacy-doc-1";
+  try {
+    let aliceId = "";
+    const app1 = createApp(makeConfig());
+    const base1 = (await app1.listen(0, "127.0.0.1")).url;
+    try {
+      const alice = await register(base1, "alice");
+      aliceId = alice.user.id;
+    } finally {
+      await app1.close();
+    }
+
+    const source = createDocData("writer", "Legacy Plan");
+    source.writer!.blocks = [
+      { id: "legacy-b1", type: "heading", level: 1, text: "Legacy Heading" },
+      { id: "legacy-b2", type: "paragraph", text: "LEGACY-BODY-TOKEN" }
+    ];
+    const hash = docHash(source);
+    const now = Date.now();
+    mkdirSync(join(dir, "docs"), { recursive: true });
+    writeFileSync(
+      join(dir, "docs", `${legacyId}.json`),
+      JSON.stringify(
+        {
+          meta: { id: legacyId, ownerId: aliceId, title: "Legacy Plan", kind: "writer", rev: 0, createdAt: now, updatedAt: now, etag: `"doc-0-${hash}"`, mtimeMs: now },
+          shares: {},
+          snapshots: [{ rev: 0, parentRev: null, hash, ts: now, author: aliceId, data: source }],
+          historyLimit: 20
+        },
+        null,
+        2
+      )
+    );
+
+    const app2 = createApp(makeConfig());
+    const base2 = (await app2.listen(0, "127.0.0.1")).url;
+    try {
+      const alice = await login(base2, "alice");
+      const listRes = await fetch(`${base2}/api/docs`, { headers: { cookie: alice.cookie } });
+      assert.equal(listRes.status, 200);
+      const listed = (await listRes.json()) as { docs: { id: string }[] };
+      assert.ok(listed.docs.some((doc) => doc.id === legacyId));
+      const getRes = await fetch(`${base2}/api/docs/${legacyId}`, { headers: { cookie: alice.cookie } });
+      assert.equal(getRes.status, 200);
+      const got = (await getRes.json()) as {
+        meta: { etag: string };
+        snapshot: { data: { writer: { blocks: { text: string }[] } } };
+      };
+      assert.equal(got.meta.etag, `"doc-0-${hash}"`);
+      assert.ok(got.snapshot.data.writer.blocks.some((block) => block.text.includes("LEGACY-BODY-TOKEN")));
+
+      assert.equal(existsSync(join(dir, "docs", `${legacyId}.json`)), false);
+      assert.equal(existsSync(join(dir, "legacy-backup", "docs", `${legacyId}.json`)), true);
+      const docDir = join(dir, "docs", legacyId);
+      assert.equal(existsSync(join(docDir, "meta.json")), true);
+      const rev0 = readFileSync(join(docDir, "rev-0.docx"));
+      assert.deepEqual([...rev0.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+      const metaRaw = readFileSync(join(docDir, "meta.json"), "utf8");
+      assert.equal(metaRaw.includes("LEGACY-BODY-TOKEN"), false);
+      assert.equal(metaRaw.includes('"data"'), false);
+      const persisted = JSON.parse(metaRaw) as { snapshots: { data?: unknown; format?: string; file?: string }[] };
+      assert.equal(persisted.snapshots.length, 1);
+      assert.equal("data" in persisted.snapshots[0]!, false);
+      assert.equal(persisted.snapshots[0]!.format, "docx");
+      assert.equal(persisted.snapshots[0]!.file, "rev-0.docx");
+      const imported = await importDocumentFile("rev-0.docx", new Uint8Array(rev0));
+      assert.ok(imported.writer!.blocks.some((block) => block.text.includes("LEGACY-BODY-TOKEN")));
+    } finally {
+      await app2.close();
+    }
+
+    const app3 = createApp(makeConfig());
+    const base3 = (await app3.listen(0, "127.0.0.1")).url;
+    try {
+      const alice = await login(base3, "alice");
+      const getRes = await fetch(`${base3}/api/docs/${legacyId}`, { headers: { cookie: alice.cookie } });
+      assert.equal(getRes.status, 200);
+      const got = (await getRes.json()) as { snapshot: { data: { writer: { blocks: { text: string }[] } } } };
+      assert.ok(got.snapshot.data.writer.blocks.some((block) => block.text.includes("LEGACY-BODY-TOKEN")));
+    } finally {
+      await app3.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("document store prunes evicted standard revision files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-server-history-test-"));
+  try {
+    const store = new DocumentStore(dir);
+    await store.ready();
+    const rec = store.create("owner-1", "History Plan", "writer");
+    const docId = rec.meta.id;
+    rec.historyLimit = 2;
+    const base = createDocData("writer", "History Plan");
+    base.writer!.blocks = [{ id: "b1", type: "paragraph", text: "version 0" }];
+    for (let rev = 1; rev <= 3; rev++) {
+      const data = structuredClone(base);
+      data.writer!.blocks[0]!.text = `version ${rev}`;
+      store.saveSnapshot(docId, { rev, parentRev: rev - 1, hash: `hash-${rev}`, ts: Date.now() + rev, author: "owner-1", data });
+    }
+    const docDir = join(dir, "docs", docId);
+    assert.equal(existsSync(join(docDir, "rev-0.docx")), false);
+    assert.equal(existsSync(join(docDir, "rev-1.docx")), false);
+    assert.equal(existsSync(join(docDir, "rev-2.docx")), true);
+    assert.equal(existsSync(join(docDir, "rev-3.docx")), true);
+    assert.equal(store.snapshotAt(docId, 0), undefined);
+    assert.equal(store.snapshotAt(docId, 3)?.data.writer!.blocks[0]!.text, "version 3");
+    const meta = JSON.parse(readFileSync(join(docDir, "meta.json"), "utf8")) as { snapshots: { rev: number; data?: unknown }[] };
+    assert.deepEqual(meta.snapshots.map((snap) => snap.rev), [2, 3]);
+    assert.equal(meta.snapshots.every((snap) => !("data" in snap)), true);
+    const reloaded = new DocumentStore(dir);
+    await reloaded.ready();
+    const loaded = reloaded.require(docId);
+    assert.equal(loaded.meta.rev, 3);
+    assert.equal(loaded.snapshots.length, 2);
+    assert.equal(loaded.snapshots[1]!.data.writer!.blocks[0]!.text, "version 3");
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
