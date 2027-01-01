@@ -6,14 +6,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LOCALE_OPTIONS, officeFormatsForKind, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
+import {
+  apiErrorMessage,
+  b64urlToBuf,
+  bufToB64url,
+  formatDateTime,
+  isPasskeyCancellation,
+  jsonFetch,
+  passkeyLoginSupported,
+  retryAfterSeconds,
+  type AuthConfig,
+  type PublicUser,
+  type Translate
+} from "./account.ts";
+import { AccountPanel } from "./AccountPanel.tsx";
 import { useFocusTrap } from "./focus.ts";
-import { useT, useTheme } from "./hooks.ts";
+import { useCountdown, useT, useTheme } from "./hooks.ts";
 import { useDetectedShell, type ShellPreference } from "./shell.ts";
+import { UserAvatar } from "./UserAvatar.tsx";
 import {
   IconCalc,
   IconCheck,
   IconClose,
-  IconDownload,
   IconFolder,
   IconGlobe,
   IconImpress,
@@ -29,14 +43,6 @@ import {
   IconUser,
   IconWriter
 } from "./icons.tsx";
-
-interface PublicUser {
-  id: string;
-  username: string;
-  displayName: string;
-  role: string;
-  createdAt?: number;
-}
 
 interface DocSummary {
   id: string;
@@ -92,29 +98,6 @@ function baseUrl(): string {
   return window.location.origin;
 }
 
-async function jsonFetch<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "same-origin",
-    ...init,
-    headers: { ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers ?? {}) }
-  });
-  const text = await res.text();
-  let data: unknown = undefined;
-  try {
-    data = text ? JSON.parse(text) : undefined;
-  } catch {
-    data = undefined;
-  }
-  if (!res.ok) {
-    const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
-    const e = new Error(err?.message ?? `HTTP ${res.status}`) as Error & { status?: number; code?: string };
-    e.status = res.status;
-    e.code = err?.code;
-    throw e;
-  }
-  return data as T;
-}
-
 function checkBrowserSupport(): boolean {
   if (typeof window === "undefined") return false;
   const c = document.createElement("canvas");
@@ -128,11 +111,6 @@ function KindIcon({ kind, size = 20 }: { kind: DocKind; size?: number }) {
   return <IconWriter size={size} />;
 }
 
-function userInitials(user: PublicUser): string {
-  const source = (user.displayName || user.username || "?").trim();
-  return source.slice(0, 2).toUpperCase();
-}
-
 export interface OfficeAppProps {
   shell?: ShellPreference;
 }
@@ -144,6 +122,8 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
   const [mode, setMode] = useState<Mode>({ kind: "loading" });
   const [openDoc, setOpenDoc] = useState<OpenState | null>(null);
   const [error, setError] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
   // Embedded ticket comes from the URL fragment and is exchanged once for a memory-only bearer.
   const embedTicketRef = useRef<string | null>(null);
 
@@ -263,13 +243,30 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
 
   const logout = async () => {
     setOpenDoc(null);
+    setAccountOpen(false);
     try {
       if (mode.kind === "server") await jsonFetch("/api/auth/logout", { method: "POST", headers: { "x-csrf-token": mode.csrf } });
       if (mode.kind === "host") await jsonFetch("/host/logout", { method: "POST", headers: { "x-csrf-token": mode.csrf } });
     } catch {
       /* ignore */
     }
+    setAuthNotice("");
     setMode({ kind: "auth" });
+  };
+
+  const reloginRequired = () => {
+    setAccountOpen(false);
+    setOpenDoc(null);
+    setAuthNotice(t("authPasswordChangedRelogin"));
+    setMode({ kind: "auth" });
+  };
+
+  const updateServerUser = (next: PublicUser) => {
+    setMode((current) => (current.kind === "server" ? { ...current, user: next } : current));
+  };
+
+  const updateServerCsrf = (next: string) => {
+    setMode((current) => (current.kind === "server" ? { ...current, csrf: next } : current));
   };
 
   const shellClass = `tfo-shell tfo-shell-${shell}`;
@@ -309,7 +306,11 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           locale={locale}
           setLocale={setLocale}
           error={error}
-          onAuthed={(user, csrf) => setMode({ kind: "server", user, csrf })}
+          notice={authNotice}
+          onAuthed={(user, csrf) => {
+            setAuthNotice("");
+            setMode({ kind: "server", user, csrf });
+          }}
         />
       </div>
     );
@@ -335,13 +336,26 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
       </div>
       <div className="tfo-topbar-spacer" />
       {mode.kind !== "embed" && (
-        <div className="user-chip" title={mode.user.displayName || mode.user.username}>
-          <span className="avatar" aria-hidden="true">
-            {userInitials(mode.user)}
-          </span>
-          <span className="user-name">{mode.user.displayName || mode.user.username}</span>
-          {mode.user.role === "admin" && <span className="role-chip">Admin</span>}
-        </div>
+        mode.kind === "server" ? (
+          <button
+            type="button"
+            className="user-chip user-chip-button"
+            title={mode.user.displayName || mode.user.username}
+            aria-haspopup="dialog"
+            aria-expanded={accountOpen}
+            onClick={() => setAccountOpen(true)}
+          >
+            <UserAvatar user={mode.user} alt="" />
+            <span className="user-name">{mode.user.displayName || mode.user.username}</span>
+            {mode.user.role === "admin" && <span className="role-chip">{t("roleAdmin")}</span>}
+          </button>
+        ) : (
+          <div className="user-chip" title={mode.user.displayName || mode.user.username}>
+            <UserAvatar user={mode.user} />
+            <span className="user-name">{mode.user.displayName || mode.user.username}</span>
+            {mode.user.role === "admin" && <span className="role-chip">{t("roleAdmin")}</span>}
+          </div>
+        )
       )}
       <div className="topbar-controls">
         <button
@@ -424,6 +438,19 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           onClose={() => setOpenDoc(null)}
           onSave={openDoc.save}
         />
+        {mode.kind === "server" && accountOpen && (
+          <AccountPanel
+            user={mode.user}
+            t={t}
+            locale={locale}
+            csrf={mode.csrf}
+            onClose={() => setAccountOpen(false)}
+            onLogout={() => void logout()}
+            onUserChange={updateServerUser}
+            onCsrfToken={updateServerCsrf}
+            onReloginRequired={reloginRequired}
+          />
+        )}
       </div>
     );
   }
@@ -453,6 +480,19 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           error={error}
         />
       )}
+      {mode.kind === "server" && accountOpen && (
+        <AccountPanel
+          user={mode.user}
+          t={t}
+          locale={locale}
+          csrf={mode.csrf}
+          onClose={() => setAccountOpen(false)}
+          onLogout={() => void logout()}
+          onUserChange={updateServerUser}
+          onCsrfToken={updateServerCsrf}
+          onReloginRequired={reloginRequired}
+        />
+      )}
     </div>
   );
 }
@@ -460,42 +500,413 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
 /* ------------------------------------------------------------------ */
 /* Authentication panel (server mode only)                             */
 /* ------------------------------------------------------------------ */
+type AuthTab = "login" | "register";
+type LoginMethod = "password" | "email" | "passkey";
+type TotpVerifyMethod = "code" | "recoveryCode";
+
+interface AuthSuccessResponse {
+  user: PublicUser;
+  csrfToken: string;
+}
+
+interface TotpChallengeResponse {
+  totpRequired?: boolean;
+  requiresTotp?: boolean;
+  challengeId: string;
+  expiresAt?: number;
+}
+
+type AuthStepResponse = AuthSuccessResponse | TotpChallengeResponse;
+
+interface RegisterResponse {
+  user?: PublicUser;
+  csrfToken?: string;
+  pending?: boolean;
+  verificationRequired?: boolean;
+  email?: string;
+  expiresAt?: number;
+}
+
+interface PasskeyLoginOptions {
+  challenge: string;
+  rpId: string;
+  timeout?: number;
+  userVerification?: string;
+  allowCredentials: { type: string; id: string; transports?: string[] }[];
+}
+
+function isTotpChallenge(res: AuthStepResponse): res is TotpChallengeResponse {
+  return Boolean((res as TotpChallengeResponse).totpRequired || (res as TotpChallengeResponse).requiresTotp);
+}
+
 function AuthPanel({
   t,
   locale,
   setLocale,
   error,
+  notice,
   onAuthed
 }: {
-  t: (k: string, v?: Record<string, string | number>) => string;
+  t: Translate;
   locale: Locale;
   setLocale: (l: Locale) => void;
   error: string;
+  notice?: string;
   onAuthed: (user: PublicUser, csrf: string) => void;
 }) {
-  const [tab, setTab] = useState<"login" | "register">("login");
+  const [config, setConfig] = useState<AuthConfig | null>(null);
+  const [configLoading, setConfigLoading] = useState(true);
+  const [configError, setConfigError] = useState("");
+  const [tab, setTab] = useState<AuthTab>("login");
+  const [method, setMethod] = useState<LoginMethod>("password");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailCode, setEmailCode] = useState("");
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
+  const [passkeyIdentifier, setPasskeyIdentifier] = useState("");
+  const [pendingEmail, setPendingEmail] = useState("");
+  const [pendingExpiresAt, setPendingExpiresAt] = useState<number | undefined>(undefined);
+  const [verifyCode, setVerifyCode] = useState("");
+  const [totpChallenge, setTotpChallenge] = useState<{ challengeId: string; expiresAt?: number } | null>(null);
+  const [totpMethod, setTotpMethod] = useState<TotpVerifyMethod>("code");
+  const [totpInput, setTotpInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [localNotice, setLocalNotice] = useState("");
+  const [retryCooldown, setRetryCooldown] = useCountdown();
+  const [resendCooldown, setResendCooldown] = useCountdown();
+  const tRef = useRef(t);
+  tRef.current = t;
 
-  const submit = async (e: React.FormEvent) => {
+  const loadConfig = useCallback(async () => {
+    setConfigLoading(true);
+    setConfigError("");
+    try {
+      const res = await jsonFetch<AuthConfig>("/api/auth/config");
+      setConfig(res);
+    } catch (err) {
+      setConfigError(apiErrorMessage(err, tRef.current));
+    } finally {
+      setConfigLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadConfig();
+  }, [loadConfig]);
+
+  useEffect(() => {
+    if (!config) return;
+    if (!config.registration.enabled && tab === "register") {
+      setTab("login");
+    }
+    const hasPassword = config.methods.password;
+    const hasEmail = config.methods.emailCode;
+    const hasPasskey = config.methods.passkey;
+    setMethod((current) => {
+      if (current === "password" && hasPassword) return current;
+      if (current === "email" && hasEmail) return current;
+      if (current === "passkey" && hasPasskey) return current;
+      if (hasPassword) return "password";
+      if (hasEmail) return "email";
+      if (hasPasskey) return "passkey";
+      return current;
+    });
+  }, [config, tab]);
+
+  const reportError = (err: unknown) => {
+    const seconds = retryAfterSeconds(err);
+    if (seconds > 0) setRetryCooldown(seconds);
+    setLocalError(apiErrorMessage(err, t));
+  };
+
+  const handleAuthResponse = (res: AuthStepResponse) => {
+    if (isTotpChallenge(res)) {
+      setTotpChallenge({ challengeId: res.challengeId, expiresAt: res.expiresAt });
+      setTotpInput("");
+      setTotpMethod("code");
+      setLocalError("");
+      setLocalNotice("");
+      return;
+    }
+    if (res.user) onAuthed(res.user, res.csrfToken ?? "");
+  };
+
+  const submitPassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy || retryCooldown > 0) return;
     setBusy(true);
     setLocalError("");
+    setLocalNotice("");
     try {
-      const body = tab === "login" ? { username, password } : { username, password, displayName: displayName || undefined };
-      const res = await jsonFetch<{ user: PublicUser; csrfToken: string }>(`/api/auth/${tab}`, { method: "POST", body: JSON.stringify(body) });
-      onAuthed(res.user, res.csrfToken);
+      const res = await jsonFetch<AuthStepResponse>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username: username.trim(), password })
+      });
+      handleAuthResponse(res);
     } catch (err) {
-      setLocalError((err as Error).message);
+      reportError(err);
     } finally {
       setBusy(false);
     }
   };
 
+  const submitRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || retryCooldown > 0) return;
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      const body = {
+        username: username.trim(),
+        password,
+        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+        ...(email.trim() ? { email: email.trim() } : {})
+      };
+      const res = await jsonFetch<RegisterResponse>("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+      if (res.pending || res.verificationRequired) {
+        const target = res.email ?? email.trim();
+        setPendingEmail(target);
+        setPendingExpiresAt(res.expiresAt);
+        setVerifyCode("");
+        setLocalNotice("");
+        setResendCooldown(30);
+        setTab("login");
+      } else if (res.user) {
+        onAuthed(res.user, res.csrfToken ?? "");
+      }
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitRegisterVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || retryCooldown > 0) return;
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      const res = await jsonFetch<AuthSuccessResponse>("/api/auth/register/verify", {
+        method: "POST",
+        body: JSON.stringify({ email: pendingEmail, code: verifyCode.trim() })
+      });
+      onAuthed(res.user, res.csrfToken);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resendRegisterCode = async () => {
+    if (busy || resendCooldown > 0 || retryCooldown > 0) return;
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      await jsonFetch("/api/auth/register/resend", {
+        method: "POST",
+        body: JSON.stringify({ email: pendingEmail })
+      });
+      setLocalNotice(t("authRegisterCodeResent"));
+      setResendCooldown(30);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestEmailCode = async () => {
+    if (busy || retryCooldown > 0) return;
+    const target = email.trim();
+    if (!target) {
+      setLocalError(t("authErrorEmailInvalid"));
+      return;
+    }
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      await jsonFetch("/api/auth/email-code/request", {
+        method: "POST",
+        body: JSON.stringify({ email: target })
+      });
+      setEmailCodeSent(true);
+      setEmailCode("");
+      setLocalNotice(t("authEmailCodeSent", { email: target }));
+      setResendCooldown(30);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitEmailCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || retryCooldown > 0) return;
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      const res = await jsonFetch<AuthStepResponse>("/api/auth/email-code/login", {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim(), code: emailCode.trim() })
+      });
+      handleAuthResponse(res);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpChallenge || busy || retryCooldown > 0) return;
+    const value = totpInput.trim();
+    if (!value) {
+      setLocalError(t("enterCodeRequired"));
+      return;
+    }
+    setBusy(true);
+    setLocalError("");
+    setLocalNotice("");
+    try {
+      const payload =
+        totpMethod === "code"
+          ? { challengeId: totpChallenge.challengeId, code: value }
+          : { challengeId: totpChallenge.challengeId, recoveryCode: value };
+      const res = await jsonFetch<AuthSuccessResponse>("/api/auth/login/totp", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      onAuthed(res.user, res.csrfToken);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loginWithPasskey = async () => {
+    if (busy || retryCooldown > 0) return;
+    setLocalError("");
+    setLocalNotice("");
+    if (!passkeyLoginSupported()) {
+      setLocalError(t("authPasskeyUnsupported"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const identifier = passkeyIdentifier.trim();
+      const body = identifier
+        ? identifier.includes("@")
+          ? { email: identifier }
+          : { username: identifier }
+        : {};
+      const options = await jsonFetch<PasskeyLoginOptions>("/api/auth/passkey/options", {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+      const publicKey: PublicKeyCredentialRequestOptions = {
+        challenge: b64urlToBuf(options.challenge),
+        rpId: options.rpId,
+        timeout: options.timeout,
+        userVerification: (options.userVerification ?? "preferred") as UserVerificationRequirement,
+        allowCredentials: options.allowCredentials.map((cred) => ({
+          type: "public-key" as const,
+          id: b64urlToBuf(cred.id),
+          ...(cred.transports && cred.transports.length > 0
+            ? { transports: cred.transports as AuthenticatorTransport[] }
+            : {})
+        }))
+      };
+      const credential = await navigator.credentials.get({ publicKey });
+      if (!credential) {
+        setLocalError(t("authErrorPasskeyFailed"));
+        return;
+      }
+      const pk = credential as PublicKeyCredential;
+      const response = pk.response as AuthenticatorAssertionResponse;
+      const res = await jsonFetch<AuthStepResponse>("/api/auth/passkey/login", {
+        method: "POST",
+        body: JSON.stringify({
+          challenge: options.challenge,
+          credentialId: bufToB64url(pk.rawId),
+          response: {
+            clientDataJSON: bufToB64url(response.clientDataJSON),
+            authenticatorData: bufToB64url(response.authenticatorData),
+            signature: bufToB64url(response.signature),
+            ...(response.userHandle ? { userHandle: bufToB64url(response.userHandle) } : {})
+          }
+        })
+      });
+      handleAuthResponse(res);
+    } catch (err) {
+      if (isPasskeyCancellation(err)) setLocalError(t("passkeyCancelled"));
+      else reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetToLogin = () => {
+    setPendingEmail("");
+    setPendingExpiresAt(undefined);
+    setVerifyCode("");
+    setTotpChallenge(null);
+    setTotpInput("");
+    setTotpMethod("code");
+    setEmailCode("");
+    setEmailCodeSent(false);
+    setLocalError("");
+    setLocalNotice("");
+    setRetryCooldown(0);
+    setResendCooldown(0);
+    setTab("login");
+  };
+
   const features = [t("featureFree"), t("featureOffline"), t("featureCollab"), t("featureAi")];
+  const showEmailLogin = Boolean(config?.methods.emailCode);
+  const emailConfigured = Boolean(config?.emailConfigured);
+  const registrationNeedsEmail = Boolean(config?.registration.requireEmailVerification);
+  const registrationBlockedByEmail = registrationNeedsEmail && !emailConfigured;
+  const methodsAvailable: LoginMethod[] = [];
+  if (config?.methods.password) methodsAvailable.push("password");
+  if (showEmailLogin) methodsAvailable.push("email");
+  if (config?.methods.passkey) methodsAvailable.push("passkey");
+  const activeMethod: LoginMethod | null = methodsAvailable.includes(method) ? method : methodsAvailable[0] ?? null;
+  const passkeySupported = passkeyLoginSupported();
+
+  const feedback = localError || error ? (
+    <p className="tfo-error auth-error" role="alert" aria-live="assertive">
+      {localError || error}
+      {retryCooldown > 0 && localError ? ` ${t("authRetryIn", { seconds: retryCooldown })}` : ""}
+    </p>
+  ) : retryCooldown > 0 ? (
+    <p className="auth-hint" role="status" aria-live="polite">
+      {t("authRetryIn", { seconds: retryCooldown })}
+    </p>
+  ) : null;
+  const noticeEl = (localNotice || notice) && (
+    <p className="auth-notice" role="status" aria-live="polite">
+      {localNotice || notice}
+    </p>
+  );
+
+  const methodLabel = (m: LoginMethod) =>
+    m === "password" ? t("authMethodPassword") : m === "email" ? t("authMethodEmail") : t("authMethodPasskey");
 
   return (
     <>
@@ -503,114 +914,462 @@ function AuthPanel({
         {t("skipToContent")}
       </a>
       <main className="auth-page">
-      <section className="auth-hero" aria-label={t("appName")}>
-        <div className="auth-hero-top">
-          <span className="auth-hero-logo" aria-hidden="true">
-            <IconLogo size={34} />
-          </span>
-          <span className="auth-hero-name">{t("appName")}</span>
-        </div>
-        <h1>{t("tagline")}</h1>
-        <p className="auth-hero-sub">{t("authHeroSubtitle")}</p>
-        <ul className="auth-feature-list">
-          {features.map((f) => (
-            <li key={f}>
-              <span className="auth-check" aria-hidden="true">
-                <IconCheck size={14} />
-              </span>
-              {f}
-            </li>
-          ))}
-        </ul>
-        <div className="auth-hero-art" aria-hidden="true">
-          <div className="art-sheet art-sheet-a">
-            <div className="art-line art-line-title" />
-            <div className="art-line" />
-            <div className="art-line short" />
-            <div className="art-line" />
-            <div className="art-line mid" />
+        <section className="auth-hero" aria-label={t("appName")}>
+          <div className="auth-hero-top">
+            <span className="auth-hero-logo" aria-hidden="true">
+              <IconLogo size={34} />
+            </span>
+            <span className="auth-hero-name">{t("appName")}</span>
           </div>
-          <div className="art-sheet art-sheet-b">
-            <div className="art-line art-line-title" />
-            <div className="art-line" />
-            <div className="art-line short" />
-          </div>
-          <div className="art-badge">
-            <IconCheck size={16} />
-          </div>
-        </div>
-      </section>
-
-      <section className="auth-panel">
-        <div className="auth-card" id="tfo-auth-main" tabIndex={-1}>
-          <div className="auth-card-head">
-            <div>
-              <h2 id="tfo-auth-title">{tab === "login" ? t("welcomeBack") : t("createAccount")}</h2>
-              <p className="tfo-muted">{tab === "login" ? t("signInSubtitle") : t("registerSubtitle")}</p>
+          <h1>{t("tagline")}</h1>
+          <p className="auth-hero-sub">{t("authHeroSubtitle")}</p>
+          <ul className="auth-feature-list">
+            {features.map((f) => (
+              <li key={f}>
+                <span className="auth-check" aria-hidden="true">
+                  <IconCheck size={14} />
+                </span>
+                {f}
+              </li>
+            ))}
+          </ul>
+          <div className="auth-hero-art" aria-hidden="true">
+            <div className="art-sheet art-sheet-a">
+              <div className="art-line art-line-title" />
+              <div className="art-line" />
+              <div className="art-line short" />
+              <div className="art-line" />
+              <div className="art-line mid" />
             </div>
-            <label className="locale-control topbar-button compact" title={t("language")}>
-              <IconGlobe size={15} />
-              <select
-                className="locale-select"
-                value={locale}
-                onChange={(e) => setLocale(e.target.value as Locale)}
-                aria-label={t("language")}
-              >
-                {LOCALE_OPTIONS.map((option) => (
-                  <option key={option.code} value={option.code}>
-                    {option.nativeName}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="art-sheet art-sheet-b">
+              <div className="art-line art-line-title" />
+              <div className="art-line" />
+              <div className="art-line short" />
+            </div>
+            <div className="art-badge">
+              <IconCheck size={16} />
+            </div>
           </div>
-          <div className="tfo-auth-tabs" role="group" aria-label={t("authMode")}>
-            <button type="button" aria-pressed={tab === "login"} onClick={() => { setTab("login"); setLocalError(""); }}>
-              {t("signIn")}
-            </button>
-            <button type="button" aria-pressed={tab === "register"} onClick={() => { setTab("register"); setLocalError(""); }}>
-              {t("register")}
-            </button>
-          </div>
-          <form onSubmit={submit} className="auth-form" aria-labelledby="tfo-auth-title">
-            <label>
-              {t("username")}
-              <input autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} placeholder={t("username")} />
-            </label>
-            {tab === "register" && (
-              <label>
-                {t("displayName")}
-                <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t("displayName")} />
+        </section>
+
+        <section className="auth-panel">
+          <div className="auth-card" id="tfo-auth-main" tabIndex={-1}>
+            <div className="auth-card-head">
+              <div>
+                <h2 id="tfo-auth-title">
+                  {totpChallenge
+                    ? t("authTotpTitle")
+                    : pendingEmail
+                      ? t("authVerifyEmailTitle")
+                      : tab === "login"
+                        ? t("welcomeBack")
+                        : t("createAccount")}
+                </h2>
+                <p className="tfo-muted">
+                  {totpChallenge
+                    ? t("authTotpSubtitle")
+                    : pendingEmail
+                      ? t("authVerifyEmailSubtitle")
+                      : tab === "login"
+                        ? t("signInSubtitle")
+                        : t("registerSubtitle")}
+                </p>
+              </div>
+              <label className="locale-control topbar-button compact" title={t("language")}>
+                <IconGlobe size={15} />
+                <select
+                  className="locale-select"
+                  value={locale}
+                  onChange={(e) => setLocale(e.target.value as Locale)}
+                  aria-label={t("language")}
+                >
+                  {LOCALE_OPTIONS.map((option) => (
+                    <option key={option.code} value={option.code}>
+                      {option.nativeName}
+                    </option>
+                  ))}
+                </select>
               </label>
-            )}
-            <label>
-              {t("password")}
-              <input
-                type="password"
-                autoComplete={tab === "login" ? "current-password" : "new-password"}
-                required
-                minLength={tab === "register" ? 8 : 1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={t("password")}
-              />
-            </label>
-            {tab === "register" && <p className="auth-hint">{t("firstUserAdminHint")}</p>}
-            {(localError || error) && (
-              <p className="tfo-error auth-error" role="alert">
-                {localError || error}
-              </p>
-            )}
-            <button type="submit" className="primary auth-submit" disabled={busy} aria-busy={busy}>
-              {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
-              {busy ? "…" : tab === "login" ? t("signIn") : t("createAccount")}
-            </button>
-            <a href="/api/auth/oidc/start" className="auth-oidc-link">
-              <IconGlobe size={14} /> Continue with OIDC
-            </a>
-          </form>
-        </div>
-      </section>
+            </div>
+
+            {configLoading ? (
+              <div className="auth-loading" role="status">
+                <span className="loading-spinner small" aria-hidden="true" />
+                <span>{t("loading")}</span>
+              </div>
+            ) : configError && !config ? (
+              <div className="auth-form">
+                <p className="tfo-error auth-error" role="alert">
+                  {configError}
+                </p>
+                <button type="button" className="primary auth-submit" onClick={() => void loadConfig()}>
+                  <IconRefresh size={14} /> {t("retry")}
+                </button>
+              </div>
+            ) : config ? (
+              totpChallenge ? (
+                <form className="auth-form" onSubmit={submitTotp} aria-labelledby="tfo-auth-title">
+                  {totpChallenge.expiresAt && (
+                    <p className="auth-hint">{t("authCodeExpiresAt", { time: formatDateTime(totpChallenge.expiresAt, locale) })}</p>
+                  )}
+                  <div className="auth-methods" role="group" aria-label={t("authTotpMethodLabel")}>
+                    <button
+                      type="button"
+                      aria-pressed={totpMethod === "code"}
+                      onClick={() => {
+                        setTotpMethod("code");
+                        setTotpInput("");
+                        setLocalError("");
+                        setRetryCooldown(0);
+                      }}
+                    >
+                      {t("authTotpMethodCode")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={totpMethod === "recoveryCode"}
+                      onClick={() => {
+                        setTotpMethod("recoveryCode");
+                        setTotpInput("");
+                        setLocalError("");
+                        setRetryCooldown(0);
+                      }}
+                    >
+                      {t("authTotpMethodRecovery")}
+                    </button>
+                  </div>
+                  <label>
+                    {totpMethod === "code" ? t("totpCodeLabel") : t("recoveryCodeLabel")}
+                    <input
+                      value={totpInput}
+                      onChange={(e) => setTotpInput(e.target.value)}
+                      inputMode={totpMethod === "code" ? "numeric" : undefined}
+                      autoComplete="one-time-code"
+                      placeholder={totpMethod === "code" ? t("codePlaceholder") : t("recoveryCodePlaceholder")}
+                      required
+                    />
+                  </label>
+                  {noticeEl}
+                  {feedback}
+                  <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
+                    {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                    {busy ? t("working") : t("authVerify")}
+                  </button>
+                  <button type="button" className="auth-link-button" onClick={resetToLogin} disabled={busy}>
+                    {t("authBackToSignIn")}
+                  </button>
+                </form>
+              ) : pendingEmail ? (
+                <form className="auth-form" onSubmit={submitRegisterVerify} aria-labelledby="tfo-auth-title">
+                  <p className="auth-hint">{t("authVerifyEmailBody", { email: pendingEmail })}</p>
+                  {pendingExpiresAt && (
+                    <p className="auth-hint">{t("authCodeExpiresAt", { time: formatDateTime(pendingExpiresAt, locale) })}</p>
+                  )}
+                  <label>
+                    {t("verificationCode")}
+                    <input
+                      value={verifyCode}
+                      onChange={(e) => setVerifyCode(e.target.value)}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      placeholder={t("codePlaceholder")}
+                      required
+                    />
+                  </label>
+                  {noticeEl}
+                  {feedback}
+                  <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
+                    {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                    {busy ? t("working") : t("verifyEmail")}
+                  </button>
+                  <div className="auth-secondary-actions">
+                    <button
+                      type="button"
+                      className="small"
+                      onClick={() => void resendRegisterCode()}
+                      disabled={busy || resendCooldown > 0 || retryCooldown > 0}
+                    >
+                      {resendCooldown > 0 ? t("resendIn", { seconds: resendCooldown }) : t("resendCode")}
+                    </button>
+                    <button type="button" className="small" onClick={resetToLogin} disabled={busy}>
+                      {t("authBackToSignIn")}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <div className="tfo-auth-tabs" role="group" aria-label={t("authMode")}>
+                    <button
+                      type="button"
+                      aria-pressed={tab === "login"}
+                      onClick={() => {
+                        setTab("login");
+                        setLocalError("");
+                        setLocalNotice("");
+                        setRetryCooldown(0);
+                      }}
+                    >
+                      {t("signIn")}
+                    </button>
+                    {config.registration.enabled && (
+                      <button
+                        type="button"
+                        aria-pressed={tab === "register"}
+                        onClick={() => {
+                          setTab("register");
+                          setLocalError("");
+                          setLocalNotice("");
+                          setRetryCooldown(0);
+                          setResendCooldown(0);
+                        }}
+                      >
+                        {t("register")}
+                      </button>
+                    )}
+                  </div>
+
+                  {tab === "register" && config.registration.enabled ? (
+                    <form onSubmit={submitRegister} className="auth-form" aria-labelledby="tfo-auth-title">
+                      {!config.emailConfigured && config.registration.requireEmailVerification && (
+                        <p className="auth-hint auth-warning">{t("authErrorEmailNotConfigured")}</p>
+                      )}
+                      <label>
+                        {t("username")}
+                        <input
+                          autoComplete="username"
+                          required
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder={t("username")}
+                        />
+                      </label>
+                      <label>
+                        {t("displayName")}
+                        <input
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder={t("displayName")}
+                          autoComplete="name"
+                        />
+                      </label>
+                      {(registrationNeedsEmail || config.emailConfigured) && (
+                        <label>
+                          {registrationNeedsEmail ? t("email") : t("emailOptional")}
+                          <input
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder={t("emailPlaceholder")}
+                            autoComplete="email"
+                            required={registrationNeedsEmail}
+                          />
+                        </label>
+                      )}
+                      <label>
+                        {t("password")}
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          required
+                          minLength={8}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={t("password")}
+                        />
+                      </label>
+                      {registrationNeedsEmail && config.emailConfigured && (
+                        <p className="auth-hint">{t("authRegisterEmailHint")}</p>
+                      )}
+                      {!registrationNeedsEmail && <p className="auth-hint">{t("firstUserAdminHint")}</p>}
+                      {noticeEl}
+                      {feedback}
+                      <button
+                        type="submit"
+                        className="primary auth-submit"
+                        disabled={busy || retryCooldown > 0 || registrationBlockedByEmail}
+                        aria-busy={busy}
+                      >
+                        {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                        {busy ? t("working") : t("createAccount")}
+                      </button>
+                      {config.methods.oidc && (
+                        <a href="/api/auth/oidc/start" className="auth-oidc-link">
+                          <IconGlobe size={14} /> {t("authContinueOidc")}
+                        </a>
+                      )}
+                    </form>
+                  ) : (
+                    <>
+                      {methodsAvailable.length > 1 && (
+                        <div className="auth-methods" role="group" aria-label={t("authMethodLabel")}>
+                          {methodsAvailable.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              aria-pressed={activeMethod === m}
+                              onClick={() => {
+                                setMethod(m);
+                                setLocalError("");
+                                setLocalNotice("");
+                                setRetryCooldown(0);
+                              }}
+                            >
+                              {methodLabel(m)}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {methodsAvailable.length === 0 ? (
+                        config.methods.oidc ? null : <p className="auth-hint">{t("authNoMethods")}</p>
+                      ) : activeMethod === "password" ? (
+                        <form onSubmit={submitPassword} className="auth-form" aria-labelledby="tfo-auth-title">
+                          <label>
+                            {t("username")}
+                            <input
+                              autoComplete="username"
+                              required
+                              value={username}
+                              onChange={(e) => setUsername(e.target.value)}
+                              placeholder={t("username")}
+                            />
+                          </label>
+                          <label>
+                            {t("password")}
+                            <input
+                              type="password"
+                              autoComplete="current-password"
+                              required
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder={t("password")}
+                            />
+                          </label>
+                          {noticeEl}
+                          {feedback}
+                          <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
+                            {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                            {busy ? t("working") : t("signIn")}
+                          </button>
+                        </form>
+                      ) : activeMethod === "email" ? (
+                        !emailConfigured ? (
+                          <>
+                            <p className="auth-hint auth-warning">{t("authErrorEmailNotConfigured")}</p>
+                            {feedback}
+                          </>
+                        ) : !emailCodeSent ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void requestEmailCode();
+                            }}
+                            className="auth-form"
+                            aria-labelledby="tfo-auth-title"
+                          >
+                            <label>
+                              {t("email")}
+                              <input
+                                type="email"
+                                autoComplete="email"
+                                required
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder={t("emailPlaceholder")}
+                              />
+                            </label>
+                            <p className="auth-hint">{t("authEmailCodeRequestHint")}</p>
+                            {noticeEl}
+                            {feedback}
+                            <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
+                              {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                              {busy ? t("working") : t("authSendEmailCode")}
+                            </button>
+                          </form>
+                        ) : (
+                          <form onSubmit={submitEmailCode} className="auth-form" aria-labelledby="tfo-auth-title">
+                            <label>
+                              {t("verificationCode")}
+                              <input
+                                value={emailCode}
+                                onChange={(e) => setEmailCode(e.target.value)}
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                placeholder={t("codePlaceholder")}
+                                required
+                              />
+                            </label>
+                            {noticeEl}
+                            {feedback}
+                            <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
+                              {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                              {busy ? t("working") : t("signIn")}
+                            </button>
+                            <div className="auth-secondary-actions">
+                              <button
+                                type="button"
+                                className="small"
+                                onClick={() => void requestEmailCode()}
+                                disabled={busy || resendCooldown > 0 || retryCooldown > 0}
+                              >
+                                {resendCooldown > 0 ? t("resendIn", { seconds: resendCooldown }) : t("resendCode")}
+                              </button>
+                              <button
+                                type="button"
+                                className="small"
+                                onClick={() => {
+                                  setEmailCodeSent(false);
+                                  setEmailCode("");
+                                  setLocalError("");
+                                  setLocalNotice("");
+                                  setRetryCooldown(0);
+                                  setResendCooldown(0);
+                                }}
+                                disabled={busy}
+                              >
+                                {t("authChangeEmail")}
+                              </button>
+                            </div>
+                          </form>
+                        )
+                      ) : activeMethod === "passkey" ? (
+                        <div className="auth-form">
+                          {!passkeySupported && <p className="auth-hint auth-warning">{t("authPasskeyUnsupported")}</p>}
+                          <label>
+                            {t("authPasskeyIdentifierLabel")}
+                            <input
+                              value={passkeyIdentifier}
+                              onChange={(e) => setPasskeyIdentifier(e.target.value)}
+                              placeholder={t("authPasskeyIdentifierPlaceholder")}
+                              autoComplete="username"
+                            />
+                          </label>
+                          <p className="auth-hint">{t("authPasskeyLoginHint")}</p>
+                          {noticeEl}
+                          {feedback}
+                          <button
+                            type="button"
+                            className="primary auth-submit"
+                            onClick={() => void loginWithPasskey()}
+                            disabled={busy || retryCooldown > 0 || !passkeySupported}
+                            aria-busy={busy}
+                          >
+                            {busy ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                            {busy ? t("working") : t("authPasskeyButton")}
+                          </button>
+                        </div>
+                      ) : null}
+                      {config.methods.oidc && (
+                        <a href="/api/auth/oidc/start" className="auth-oidc-link">
+                          <IconGlobe size={14} /> {t("authContinueOidc")}
+                        </a>
+                      )}
+                    </>
+                  )}
+                </>
+              )
+            ) : null}
+          </div>
+        </section>
       </main>
     </>
   );
@@ -1296,4 +2055,3 @@ function HostHub({
 }
 
 /* unused icon references kept for future hub features */
-void IconDownload;

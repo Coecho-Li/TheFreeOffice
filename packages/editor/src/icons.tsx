@@ -387,3 +387,36 @@ export const IconText = (p: IconProps) => (
     <path d="M5 5h14M12 5v14M8 19h8" />
   </Svg>
 );
+export const IconShield = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
+    <path d="M9 12l2 2 4-4" />
+  </Svg>
+);
+export const IconKey = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M11 12l8-8M16 7l3 3M14 9l2 2" />
+  </Svg>
+);
+export const IconUsage = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 20V4M4 20h16" />
+    <rect x="7" y="12" width="3" height="5" rx="0.5" />
+    <rect x="12" y="8" width="3" height="9" rx="0.5" />
+    <rect x="17" y="5" width="3" height="12" rx="0.5" />
+  </Svg>
+);
+export const IconUsers = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0113 0" />
+    <path d="M16 5.2a3.5 3.5 0 010 5.6M17.5 14.2A5.5 5.5 0 0121.5 20" />
+  </Svg>
+);
+export const IconHistory = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 12a8 8 0 101.8-5L4 9" />
+    <path d="M4 4v5h5M12 8v4l3 2" />
+  </Svg>
+);

@@ -115,3 +115,14 @@ export function useViewConnection(
   }, [client]);
   return { state, permission, setPermission, rev };
 }
+
+/** Simple second-resolution countdown used for resend and login-backoff controls. */
+export function useCountdown(): [number, (seconds: number) => void] {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (seconds <= 0) return;
+    const timer = window.setTimeout(() => setSeconds((current) => Math.max(0, current - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [seconds]);
+  return [seconds, setSeconds];
+}
