@@ -8,6 +8,7 @@ import { LOCALE_OPTIONS, officeFormatsForKind, ViewApiClient, type DocKind, type
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
 import { useFocusTrap } from "./focus.ts";
 import { useT, useTheme } from "./hooks.ts";
+import { useDetectedShell, type ShellPreference } from "./shell.ts";
 import {
   IconCalc,
   IconCheck,
@@ -133,10 +134,11 @@ function userInitials(user: PublicUser): string {
 }
 
 export interface OfficeAppProps {
-  shell: "desktop" | "mobile";
+  shell?: ShellPreference;
 }
 
-export function OfficeApp({ shell }: OfficeAppProps) {
+export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
+  const shell = useDetectedShell(shellPreference);
   const { t, locale, setLocale } = useT();
   const { theme, setTheme } = useTheme();
   const [mode, setMode] = useState<Mode>({ kind: "loading" });

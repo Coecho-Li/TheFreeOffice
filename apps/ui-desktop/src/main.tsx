@@ -7,6 +7,6 @@ import { OfficeApp } from "@tfo/editor";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <OfficeApp shell="desktop" />
+    <OfficeApp shell="auto" />
   </React.StrictMode>
 );
