@@ -190,6 +190,41 @@ function formatNumberValue(value: number | null | undefined): string {
   return String(Math.round(value * 1000) / 1000);
 }
 
+const COMPACT_RIBBON_QUERY = "(max-width: 760px)";
+const COMPACT_RIBBON_MAX_WIDTH = 760;
+
+/** Match the responsive breakpoint used by editor.css to switch the layout ribbon to its compact menu. */
+function useCompactRibbon(): boolean {
+  const [compact, setCompact] = useState(() => {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia === "function") return window.matchMedia(COMPACT_RIBBON_QUERY).matches;
+    return window.innerWidth <= COMPACT_RIBBON_MAX_WIDTH;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (typeof window.matchMedia !== "function") {
+      const update = () => setCompact(window.innerWidth <= COMPACT_RIBBON_MAX_WIDTH);
+      update();
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    const mql = window.matchMedia(COMPACT_RIBBON_QUERY);
+    const update = () => setCompact(mql.matches);
+    update();
+    const legacy = mql as MediaQueryList & {
+      addListener?: (listener: (event: MediaQueryListEvent) => void) => void;
+      removeListener?: (listener: (event: MediaQueryListEvent) => void) => void;
+    };
+    if (typeof legacy.addEventListener === "function") {
+      legacy.addEventListener("change", update);
+      return () => legacy.removeEventListener("change", update);
+    }
+    legacy.addListener?.(update);
+    return () => legacy.removeListener?.(update);
+  }, []);
+  return compact;
+}
+
 function RibbonNumber({
   label,
   value,
@@ -470,6 +505,9 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [selectedSectionId, setSelectedSectionId] = useState<string>(FIRST_SECTION_ID);
   const [newSectionStartType, setNewSectionStartType] = useState<WriterSectionStartType>("nextPage");
   const [commandFeedback, setCommandFeedback] = useState<{ tone: "error" | "status"; message: string } | null>(null);
+  const isCompactRibbon = useCompactRibbon();
+  const [pageSettingsOpen, setPageSettingsOpen] = useState(false);
+  const pageSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const commandFeedbackTimer = useRef<number | undefined>(undefined);
   const pendingSync = useRef<Set<string>>(new Set());
@@ -505,6 +543,10 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     const sections = doc?.writer?.sections ?? [];
     if (!sections.some((section) => section.id === selectedSectionId)) setSelectedSectionId(FIRST_SECTION_ID);
   }, [doc, selectedSectionId]);
+
+  useEffect(() => {
+    if (!isCompactRibbon || activeTab !== "layout" || doc?.kind !== "writer") setPageSettingsOpen(false);
+  }, [isCompactRibbon, activeTab, doc?.kind]);
 
   const { state, permission, rev } = useViewConnection(client, connect, (d) => {
     setDoc(d);
@@ -2141,335 +2183,473 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     );
   };
 
-  const renderLayoutRibbon = () => (
-    <>
-      {doc.kind === "writer" && (
+  const renderLayoutRibbon = () => {
+    const renderSectionSelect = () => (
+      <label className="ribbon-field">
+        <span>{t("sectionLabel")}</span>
+        <select
+          className="ribbon-select ribbon-select-compact"
+          aria-label={t("sectionLabel")}
+          value={selectedSectionId}
+          onChange={(e) => setSelectedSectionId(e.target.value)}
+        >
+          <option value={FIRST_SECTION_ID}>{t("sectionNumber", { number: 1 })}</option>
+          {writerSections.map((section, index) => (
+            <option key={section.id} value={section.id}>
+              {t("sectionNumber", { number: index + 2 })}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+
+    const renderSectionSettings = () => {
+      if (!selectedSection) return null;
+      return (
         <>
-          <RibbonGroup label={t("pageSetup")}>
-            <div className="ribbon-stack ribbon-stack-wide ribbon-page-setup">
-              <div className="ribbon-row">
-                <label className="ribbon-field">
-                  <span>{t("sectionLabel")}</span>
-                  <select
-                    className="ribbon-select ribbon-select-compact"
-                    aria-label={t("sectionLabel")}
-                    value={selectedSectionId}
-                    onChange={(e) => setSelectedSectionId(e.target.value)}
-                  >
-                    <option value={FIRST_SECTION_ID}>{t("sectionNumber", { number: 1 })}</option>
-                    {writerSections.map((section, index) => (
-                      <option key={section.id} value={section.id}>
-                        {t("sectionNumber", { number: index + 2 })}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {selectedSection && (
-                  <>
-                    <label className="ribbon-field">
-                      <span>{t("sectionStartType")}</span>
-                      <select
-                        className="ribbon-select ribbon-select-compact"
-                        aria-label={t("sectionStartType")}
-                        disabled={readonly}
-                        value={selectedSection.startType}
-                        onChange={(e) => updateSectionStartType(e.target.value as WriterSectionStartType)}
-                      >
-                        {WRITER_SECTION_START_TYPES.map((startType) => (
-                          <option key={startType} value={startType}>
-                            {t(SECTION_START_LABEL_KEYS[startType])}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      className="ribbon-chip-btn"
-                      disabled={readonly || !selectedSectionBreak}
-                      onClick={() => selectedSectionBreak && deleteBlock(selectedSectionBreak.id)}
-                    >
-                      {t("sectionDeleteBreak")}
-                    </button>
-                  </>
-                )}
-              </div>
-              <div className="ribbon-row">
-                <label className="ribbon-field">
-                  <span>{t("pageSize")}</span>
-                  <select
-                    className="ribbon-select ribbon-select-compact"
-                    aria-label={t("pageSize")}
-                    disabled={readonly}
-                    value={writerPage.size}
-                    onChange={(e) => {
-                      const next = e.target.value as PaperPreset;
-                      if (next === "custom") {
-                        applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: writerPage.heightMm });
-                      } else {
-                        applyWriterPagePatch({ size: next });
-                      }
-                    }}
-                  >
-                    {PAPER_PRESETS.map((preset) => (
-                      <option key={preset} value={preset}>
-                        {t(PAPER_PRESET_LABEL_KEYS[preset])}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="ribbon-field">
-                  <span>{t("orientation")}</span>
-                  <select
-                    className="ribbon-select ribbon-select-compact"
-                    aria-label={t("orientation")}
-                    disabled={readonly}
-                    value={writerPage.orientation}
-                    onChange={(e) => applyWriterPagePatch({ orientation: e.target.value === "landscape" ? "landscape" : "portrait" })}
-                  >
-                    <option value="portrait">{t("portrait")}</option>
-                    <option value="landscape">{t("landscape")}</option>
-                  </select>
-                </label>
-                <RibbonNumber
-                  label={t("pageWidth")}
-                  value={writerPage.widthMm}
-                  min={PAGE_SIZE_MIN_MM}
-                  max={PAGE_SIZE_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: value, heightMm: writerPage.heightMm });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("pageHeight")}
-                  value={writerPage.heightMm}
-                  min={PAGE_SIZE_MIN_MM}
-                  max={PAGE_SIZE_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: value });
-                  }}
-                />
-              </div>
-              <div className="ribbon-row">
-                <RibbonNumber
-                  label={t("marginTop")}
-                  value={writerPage.margins.top}
-                  min={PAGE_MARGIN_MIN_MM}
-                  max={PAGE_MARGIN_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, top: value } });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("marginRight")}
-                  value={writerPage.margins.right}
-                  min={PAGE_MARGIN_MIN_MM}
-                  max={PAGE_MARGIN_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, right: value } });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("marginBottom")}
-                  value={writerPage.margins.bottom}
-                  min={PAGE_MARGIN_MIN_MM}
-                  max={PAGE_MARGIN_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, bottom: value } });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("marginLeft")}
-                  value={writerPage.margins.left}
-                  min={PAGE_MARGIN_MIN_MM}
-                  max={PAGE_MARGIN_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, left: value } });
-                  }}
-                />
-              </div>
-              <div className="ribbon-row">
-                <RibbonNumber
-                  label={t("gutter")}
-                  value={writerPage.gutter}
-                  min={GUTTER_MIN_MM}
-                  max={GUTTER_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ gutter: value });
-                  }}
-                />
-                <label className="ribbon-field">
-                  <span>{t("gutterPosition")}</span>
-                  <select
-                    className="ribbon-select ribbon-select-compact"
-                    aria-label={t("gutterPosition")}
-                    disabled={readonly}
-                    value={writerPage.gutterPosition}
-                    onChange={(e) => {
-                      const next: GutterPosition = e.target.value === "right" ? "right" : e.target.value === "top" ? "top" : "left";
-                      applyWriterPagePatch({ gutterPosition: next });
-                    }}
-                  >
-                    <option value="left">{t("gutterLeft")}</option>
-                    <option value="right">{t("gutterRight")}</option>
-                    <option value="top">{t("gutterTop")}</option>
-                  </select>
-                </label>
-                <RibbonNumber
-                  label={t("headerDistance")}
-                  value={writerPage.headerDistance}
-                  min={HEADER_DISTANCE_MIN_MM}
-                  max={HEADER_DISTANCE_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ headerDistance: value });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("footerDistance")}
-                  value={writerPage.footerDistance}
-                  min={FOOTER_DISTANCE_MIN_MM}
-                  max={FOOTER_DISTANCE_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) applyWriterPagePatch({ footerDistance: value });
-                  }}
-                />
-              </div>
-              <div className="ribbon-row">
-                <label className="ribbon-check">
-                  <input
-                    type="checkbox"
-                    checked={writerPage.differentFirstPage}
-                    disabled={readonly}
-                    onChange={(e) => applyWriterPagePatch({ differentFirstPage: e.target.checked })}
-                  />
-                  <span>{t("differentFirstPage")}</span>
-                </label>
-                <label className="ribbon-check">
-                  <input
-                    type="checkbox"
-                    checked={writerPage.oddEven}
-                    disabled={readonly}
-                    onChange={(e) => applyWriterPagePatch({ oddEven: e.target.checked })}
-                  />
-                  <span>{t("oddEvenPages")}</span>
-                </label>
-              </div>
-            </div>
-          </RibbonGroup>
-          <RibbonGroup label={t("columnsGroup")}>
-            <div className="ribbon-stack">
-              <div className="ribbon-row">
-                <RibbonNumber
-                  label={t("columnCount")}
-                  value={writerPage.columns.count}
-                  min={COLUMN_COUNT_MIN}
-                  max={COLUMN_COUNT_MAX}
-                  step={1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) updateWriterColumns({ count: value });
-                  }}
-                />
-                <RibbonNumber
-                  label={t("columnGap")}
-                  value={writerPage.columns.gapMm}
-                  min={COLUMN_GAP_MIN_MM}
-                  max={COLUMN_GAP_MAX_MM}
-                  step={0.1}
-                  disabled={readonly}
-                  onCommit={(value) => {
-                    if (value !== null) updateWriterColumns({ gapMm: value });
-                  }}
-                />
-              </div>
-              <div className="ribbon-row">
-                <label className="ribbon-check">
-                  <input
-                    type="checkbox"
-                    checked={writerPage.columns.separator}
-                    disabled={readonly}
-                    onChange={(e) => updateWriterColumns({ separator: e.target.checked })}
-                  />
-                  <span>{t("columnSeparator")}</span>
-                </label>
-              </div>
-            </div>
-          </RibbonGroup>
-          <RibbonGroup label={t("pageNumbering")}>
-            <div className="ribbon-stack">
-              <label className="ribbon-field">
-                <span>{t("pageNumberFormat")}</span>
-                <select
-                  className="ribbon-select ribbon-select-compact"
-                  aria-label={t("pageNumberFormat")}
-                  disabled={readonly}
-                  value={writerPage.pageNumbering.format}
-                  onChange={(e) => applyWriterPagePatch({ pageNumbering: { format: e.target.value as PageNumberFormat } })}
-                >
-                  {PAGE_NUMBER_FORMATS.map((format) => (
-                    <option key={format} value={format}>
-                      {t(PAGE_NUMBER_FORMAT_LABEL_KEYS[format])}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <RibbonNumber
-                label={t("pageNumberStart")}
-                value={writerPage.pageNumbering.start ?? null}
-                min={PAGE_NUMBER_START_MIN}
-                max={PAGE_NUMBER_START_MAX}
-                step={1}
-                disabled={readonly}
-                allowEmpty
-                placeholder={t("pageNumberStartAuto")}
-                onCommit={(value) => applyWriterPagePatch({ pageNumbering: { start: value } })}
-              />
-            </div>
-          </RibbonGroup>
-          <RibbonGroup label={t("headerText")}>{renderHeaderFooterControls("header")}</RibbonGroup>
-          <RibbonGroup label={t("footerText")}>{renderHeaderFooterControls("footer")}</RibbonGroup>
+          <label className="ribbon-field">
+            <span>{t("sectionStartType")}</span>
+            <select
+              className="ribbon-select ribbon-select-compact"
+              aria-label={t("sectionStartType")}
+              disabled={readonly}
+              value={selectedSection.startType}
+              onChange={(e) => updateSectionStartType(e.target.value as WriterSectionStartType)}
+            >
+              {WRITER_SECTION_START_TYPES.map((startType) => (
+                <option key={startType} value={startType}>
+                  {t(SECTION_START_LABEL_KEYS[startType])}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="ribbon-chip-btn"
+            disabled={readonly || !selectedSectionBreak}
+            onClick={() => selectedSectionBreak && deleteBlock(selectedSectionBreak.id)}
+          >
+            {t("sectionDeleteBreak")}
+          </button>
         </>
-      )}
-      <RibbonGroup label={t("viewGroup")}>
+      );
+    };
+
+    const renderPageSize = () => (
+      <label className="ribbon-field">
+        <span>{t("pageSize")}</span>
+        <select
+          className="ribbon-select ribbon-select-compact"
+          aria-label={t("pageSize")}
+          disabled={readonly}
+          value={writerPage.size}
+          onChange={(e) => {
+            const next = e.target.value as PaperPreset;
+            if (next === "custom") {
+              applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: writerPage.heightMm });
+            } else {
+              applyWriterPagePatch({ size: next });
+            }
+          }}
+        >
+          {PAPER_PRESETS.map((preset) => (
+            <option key={preset} value={preset}>
+              {t(PAPER_PRESET_LABEL_KEYS[preset])}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+
+    const renderOrientation = () => (
+      <label className="ribbon-field">
+        <span>{t("orientation")}</span>
+        <select
+          className="ribbon-select ribbon-select-compact"
+          aria-label={t("orientation")}
+          disabled={readonly}
+          value={writerPage.orientation}
+          onChange={(e) => applyWriterPagePatch({ orientation: e.target.value === "landscape" ? "landscape" : "portrait" })}
+        >
+          <option value="portrait">{t("portrait")}</option>
+          <option value="landscape">{t("landscape")}</option>
+        </select>
+      </label>
+    );
+
+    const renderPageDimensions = () => (
+      <>
+        <RibbonNumber
+          label={t("pageWidth")}
+          value={writerPage.widthMm}
+          min={PAGE_SIZE_MIN_MM}
+          max={PAGE_SIZE_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: value, heightMm: writerPage.heightMm });
+          }}
+        />
+        <RibbonNumber
+          label={t("pageHeight")}
+          value={writerPage.heightMm}
+          min={PAGE_SIZE_MIN_MM}
+          max={PAGE_SIZE_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ size: "custom", widthMm: writerPage.widthMm, heightMm: value });
+          }}
+        />
+      </>
+    );
+
+    const renderMargins = () => (
+      <>
+        <RibbonNumber
+          label={t("marginTop")}
+          value={writerPage.margins.top}
+          min={PAGE_MARGIN_MIN_MM}
+          max={PAGE_MARGIN_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, top: value } });
+          }}
+        />
+        <RibbonNumber
+          label={t("marginRight")}
+          value={writerPage.margins.right}
+          min={PAGE_MARGIN_MIN_MM}
+          max={PAGE_MARGIN_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, right: value } });
+          }}
+        />
+        <RibbonNumber
+          label={t("marginBottom")}
+          value={writerPage.margins.bottom}
+          min={PAGE_MARGIN_MIN_MM}
+          max={PAGE_MARGIN_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, bottom: value } });
+          }}
+        />
+        <RibbonNumber
+          label={t("marginLeft")}
+          value={writerPage.margins.left}
+          min={PAGE_MARGIN_MIN_MM}
+          max={PAGE_MARGIN_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ margins: { ...writerPage.margins, left: value } });
+          }}
+        />
+      </>
+    );
+
+    const renderGutterHeaderFooter = () => (
+      <>
+        <RibbonNumber
+          label={t("gutter")}
+          value={writerPage.gutter}
+          min={GUTTER_MIN_MM}
+          max={GUTTER_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ gutter: value });
+          }}
+        />
+        <label className="ribbon-field">
+          <span>{t("gutterPosition")}</span>
+          <select
+            className="ribbon-select ribbon-select-compact"
+            aria-label={t("gutterPosition")}
+            disabled={readonly}
+            value={writerPage.gutterPosition}
+            onChange={(e) => {
+              const next: GutterPosition = e.target.value === "right" ? "right" : e.target.value === "top" ? "top" : "left";
+              applyWriterPagePatch({ gutterPosition: next });
+            }}
+          >
+            <option value="left">{t("gutterLeft")}</option>
+            <option value="right">{t("gutterRight")}</option>
+            <option value="top">{t("gutterTop")}</option>
+          </select>
+        </label>
+        <RibbonNumber
+          label={t("headerDistance")}
+          value={writerPage.headerDistance}
+          min={HEADER_DISTANCE_MIN_MM}
+          max={HEADER_DISTANCE_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ headerDistance: value });
+          }}
+        />
+        <RibbonNumber
+          label={t("footerDistance")}
+          value={writerPage.footerDistance}
+          min={FOOTER_DISTANCE_MIN_MM}
+          max={FOOTER_DISTANCE_MAX_MM}
+          step={0.1}
+          disabled={readonly}
+          onCommit={(value) => {
+            if (value !== null) applyWriterPagePatch({ footerDistance: value });
+          }}
+        />
+      </>
+    );
+
+    const renderPageOptions = () => (
+      <>
+        <label className="ribbon-check">
+          <input
+            type="checkbox"
+            checked={writerPage.differentFirstPage}
+            disabled={readonly}
+            onChange={(e) => applyWriterPagePatch({ differentFirstPage: e.target.checked })}
+          />
+          <span>{t("differentFirstPage")}</span>
+        </label>
+        <label className="ribbon-check">
+          <input
+            type="checkbox"
+            checked={writerPage.oddEven}
+            disabled={readonly}
+            onChange={(e) => applyWriterPagePatch({ oddEven: e.target.checked })}
+          />
+          <span>{t("oddEvenPages")}</span>
+        </label>
+      </>
+    );
+
+    const renderColumns = () => (
+      <>
+        <div className="ribbon-row">
+          <RibbonNumber
+            label={t("columnCount")}
+            value={writerPage.columns.count}
+            min={COLUMN_COUNT_MIN}
+            max={COLUMN_COUNT_MAX}
+            step={1}
+            disabled={readonly}
+            onCommit={(value) => {
+              if (value !== null) updateWriterColumns({ count: value });
+            }}
+          />
+          <RibbonNumber
+            label={t("columnGap")}
+            value={writerPage.columns.gapMm}
+            min={COLUMN_GAP_MIN_MM}
+            max={COLUMN_GAP_MAX_MM}
+            step={0.1}
+            disabled={readonly}
+            onCommit={(value) => {
+              if (value !== null) updateWriterColumns({ gapMm: value });
+            }}
+          />
+        </div>
+        <div className="ribbon-row">
+          <label className="ribbon-check">
+            <input
+              type="checkbox"
+              checked={writerPage.columns.separator}
+              disabled={readonly}
+              onChange={(e) => updateWriterColumns({ separator: e.target.checked })}
+            />
+            <span>{t("columnSeparator")}</span>
+          </label>
+        </div>
+      </>
+    );
+
+    const renderPageNumbering = () => (
+      <>
+        <label className="ribbon-field">
+          <span>{t("pageNumberFormat")}</span>
+          <select
+            className="ribbon-select ribbon-select-compact"
+            aria-label={t("pageNumberFormat")}
+            disabled={readonly}
+            value={writerPage.pageNumbering.format}
+            onChange={(e) => applyWriterPagePatch({ pageNumbering: { format: e.target.value as PageNumberFormat } })}
+          >
+            {PAGE_NUMBER_FORMATS.map((format) => (
+              <option key={format} value={format}>
+                {t(PAGE_NUMBER_FORMAT_LABEL_KEYS[format])}
+              </option>
+            ))}
+          </select>
+        </label>
+        <RibbonNumber
+          label={t("pageNumberStart")}
+          value={writerPage.pageNumbering.start ?? null}
+          min={PAGE_NUMBER_START_MIN}
+          max={PAGE_NUMBER_START_MAX}
+          step={1}
+          disabled={readonly}
+          allowEmpty
+          placeholder={t("pageNumberStartAuto")}
+          onCommit={(value) => applyWriterPagePatch({ pageNumbering: { start: value } })}
+        />
+      </>
+    );
+
+    const renderViewControls = () => (
+      <>
         {ribbonButton({ icon: <IconMinus />, label: t("zoomOut"), onClick: zoomOut })}
         {ribbonButton({ icon: <IconFit />, label: t("fitWidth"), onClick: fitWidth })}
         {ribbonButton({ icon: <IconPlus />, label: t("zoomIn"), onClick: zoomIn })}
-      </RibbonGroup>
-      <RibbonGroup label={t("navigation")}>
+      </>
+    );
+
+    const renderNavigationControls = () => (
+      <>
         {ribbonButton({ icon: <IconLayout />, label: t("navigation"), onClick: () => setNavOpen((v) => !v), active: navOpen })}
         {ribbonButton({ icon: <IconEye />, label: t("toggleA11y"), onClick: () => setA11yVisible((v) => !v), active: a11yVisible })}
-      </RibbonGroup>
-      <RibbonGroup label={t("documentInfo")}>
-        <div className="ribbon-stats">
-          <div>
-            <strong>{writerPages.length}</strong>
-            <span>{t("pagesNav")}</span>
-          </div>
-          <div>
-            <strong>{totalWords}</strong>
-            <span>{t("wordsLabel")}</span>
-          </div>
+      </>
+    );
+
+    const renderDocumentStats = () => (
+      <div className="ribbon-stats">
+        <div>
+          <strong>{writerPages.length}</strong>
+          <span>{t("pagesNav")}</span>
         </div>
-      </RibbonGroup>
-    </>
-  );
+        <div>
+          <strong>{totalWords}</strong>
+          <span>{t("wordsLabel")}</span>
+        </div>
+      </div>
+    );
+
+    if (!isCompactRibbon || doc.kind !== "writer") {
+      return (
+        <>
+          {doc.kind === "writer" && (
+            <>
+              <RibbonGroup label={t("pageSetup")}>
+                <div className="ribbon-stack ribbon-stack-wide ribbon-page-setup">
+                  <div className="ribbon-row">
+                    {renderSectionSelect()}
+                    {renderSectionSettings()}
+                  </div>
+                  <div className="ribbon-row">
+                    {renderPageSize()}
+                    {renderOrientation()}
+                    {renderPageDimensions()}
+                  </div>
+                  <div className="ribbon-row">{renderMargins()}</div>
+                  <div className="ribbon-row">{renderGutterHeaderFooter()}</div>
+                  <div className="ribbon-row">{renderPageOptions()}</div>
+                </div>
+              </RibbonGroup>
+              <RibbonGroup label={t("columnsGroup")}>
+                <div className="ribbon-stack">{renderColumns()}</div>
+              </RibbonGroup>
+              <RibbonGroup label={t("pageNumbering")}>
+                <div className="ribbon-stack">{renderPageNumbering()}</div>
+              </RibbonGroup>
+              <RibbonGroup label={t("headerText")}>{renderHeaderFooterControls("header")}</RibbonGroup>
+              <RibbonGroup label={t("footerText")}>{renderHeaderFooterControls("footer")}</RibbonGroup>
+            </>
+          )}
+          <RibbonGroup label={t("viewGroup")}>{renderViewControls()}</RibbonGroup>
+          <RibbonGroup label={t("navigation")}>{renderNavigationControls()}</RibbonGroup>
+          <RibbonGroup label={t("documentInfo")}>{renderDocumentStats()}</RibbonGroup>
+        </>
+      );
+    }
+
+    return (
+      <div
+        className="ribbon-mobile-layout"
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || !pageSettingsOpen) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setPageSettingsOpen(false);
+          pageSettingsToggleRef.current?.focus();
+        }}
+      >
+        <div className="ribbon-mobile-primary">
+          {renderSectionSelect()}
+          {renderPageSize()}
+          {renderOrientation()}
+          <button
+            ref={pageSettingsToggleRef}
+            type="button"
+            className="ribbon-mobile-toggle"
+            aria-expanded={pageSettingsOpen}
+            aria-controls="tfo-mobile-page-settings"
+            onClick={() => setPageSettingsOpen((open) => !open)}
+          >
+            <IconMore size={16} />
+            <span>{pageSettingsOpen ? t("hidePageSettings") : t("morePageSettings")}</span>
+          </button>
+        </div>
+        <div
+          id="tfo-mobile-page-settings"
+          className="ribbon-mobile-panel"
+          role="region"
+          aria-label={t("morePageSettings")}
+          hidden={!pageSettingsOpen}
+        >
+          {selectedSection && (
+            <section className="ribbon-mobile-section" aria-label={t("sectionLabel")}>
+              <h3 className="ribbon-mobile-section-title">{t("sectionLabel")}</h3>
+              <div className="ribbon-mobile-fields">{renderSectionSettings()}</div>
+            </section>
+          )}
+          <section className="ribbon-mobile-section" aria-label={t("pageSetup")}>
+            <h3 className="ribbon-mobile-section-title">{t("pageSetup")}</h3>
+            <div className="ribbon-mobile-fields">
+              {renderPageDimensions()}
+              {renderMargins()}
+              {renderGutterHeaderFooter()}
+              {renderPageOptions()}
+            </div>
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("columnsGroup")}>
+            <h3 className="ribbon-mobile-section-title">{t("columnsGroup")}</h3>
+            <div className="ribbon-mobile-fields">{renderColumns()}</div>
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("pageNumbering")}>
+            <h3 className="ribbon-mobile-section-title">{t("pageNumbering")}</h3>
+            <div className="ribbon-mobile-fields">{renderPageNumbering()}</div>
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("headerText")}>
+            <h3 className="ribbon-mobile-section-title">{t("headerText")}</h3>
+            {renderHeaderFooterControls("header")}
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("footerText")}>
+            <h3 className="ribbon-mobile-section-title">{t("footerText")}</h3>
+            {renderHeaderFooterControls("footer")}
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("viewGroup")}>
+            <h3 className="ribbon-mobile-section-title">{t("viewGroup")}</h3>
+            <div className="ribbon-mobile-actions">{renderViewControls()}</div>
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("navigation")}>
+            <h3 className="ribbon-mobile-section-title">{t("navigation")}</h3>
+            <div className="ribbon-mobile-actions">{renderNavigationControls()}</div>
+          </section>
+          <section className="ribbon-mobile-section" aria-label={t("documentInfo")}>
+            <h3 className="ribbon-mobile-section-title">{t("documentInfo")}</h3>
+            {renderDocumentStats()}
+          </section>
+        </div>
+      </div>
+    );
+  };
 
   const renderRibbon = () => {
     if (activeTab === "home") return renderHomeRibbon();
@@ -2842,7 +3022,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             <span>{t("commandPalette")}</span>
           </button>
         </nav>
-        <div className="office-ribbon" role="toolbar" aria-label={t("menu")}>
+        <div
+          className={`office-ribbon office-ribbon-tab-${activeTab}${isCompactRibbon && doc.kind === "writer" && activeTab === "layout" ? " is-mobile-layout" : ""}`}
+          role="toolbar"
+          aria-label={t("menu")}
+        >
           {renderRibbon()}
         </div>
         {fileMenuOpen && (
