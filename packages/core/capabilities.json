@@ -171,14 +171,14 @@
     },
     {
       "id": "ui.two-shells",
-      "matrix_ref": "UI:桌面/手机两套壳共享核心",
+      "matrix_ref": "UI:单一自适应 UI 共享核心",
       "apps": [
         "client",
         "browser"
       ],
       "path": "Host/UI",
       "status": "可用",
-      "evidence": "packages/core + packages/editor 共享，apps/ui-desktop 与 apps/ui-mobile 独立壳层",
+      "evidence": "packages/core + packages/editor 共享，apps/ui-desktop 单一自适应 UI（自动检测桌面/手机）",
       "test_ids": [
         "build:vite desktop+mobile",
         "core:a11y mirror"

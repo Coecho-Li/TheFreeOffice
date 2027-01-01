@@ -7,12 +7,14 @@
 > 实现级架构、差距清单、开放架构确认项与分阶段路线见仓库 [docs/architecture/](../../docs/architecture/README.md)（2026-12-31 起）。当前 `start` 分支为 TypeScript 协议/UI/安全骨架 + 合成参考引擎，尚未接入真实 LibreOfficeKit/Qt/Android。
 >
 > 最后更新：2026-12-31（架构准备：现状审计、架构文档与路线；产品决策仍以 0040–0050 为准）
+>
+> **2027-01-01 更新**：单一自适应 UI（`apps/ui-desktop`，自动检测桌面/手机）已取代原双 UI/双入口方案（U-019）；下文涉及“两套 UI / 两套壳 / 双构建”的早期确认与历史记录均以本更新为准。
 
 ## 1. 项目目标
 
 - 基于 LibreOffice / LibreOfficeKit（LOK）构建文档引擎与类 DocumentServer 的协作服务。
 - 自研现代化前端，目标是类似 ONLYOFFICE 的现代编辑体验，但品牌、视觉和实现独立。
-- 覆盖**桌面、手机、浏览器**：前端分为两套 UI（桌面 UI、手机 UI），两套都使用浏览器兼容的 Web 技术实现。
+- 覆盖**桌面、手机、浏览器**：前端为单一自适应 UI（自动检测桌面/手机），使用浏览器兼容的 Web 技术实现。
 - 文档范围：Writer、Calc、Impress，以及 **PDF 查看 + 编辑**（0030）；不含独立 Base、独立 Draw/Math 应用。
 - **客户端是一个完整的 Office 程序**：包装完整编辑功能（除协作处理外），不是只读或精简预览壳。
 - 桌面（Linux/Windows）与 Android 客户端支持**断网编辑本地文件**：客户端内嵌本地 LOK 引擎，像普通 Office 一样打开、修改、保存本地文件。
@@ -64,7 +66,7 @@
 - 服务端不是“统一 Web”：WSD/协作核心是原生服务端；连接 Nextcloud、云存储、认证、转换等属于服务端集成模块/协议连接器，不是 Web 前端。
 - 视觉和品牌独立，不复制 ONLYOFFICE 的图标、配色、像素布局和品牌表达。
 
-- **前端共享内核与技术栈（0048/F13）**：单一前端 workspace/Vite 多入口，**不做微前端**；共享纯 TypeScript `core`（状态/命令注册表/View API 客户端/权限/能力/i18n/无障碍语义模型）+ `platform` 适配器 + 共享 `input-proxy`/`doc-surface`/`a11y-mirror`；两套壳层 `apps/ui-desktop` 与 `apps/ui-mobile` 只在布局/导航/视觉组合上不同，不各自实现权限判断。技术栈：**React（MIT）+ TypeScript + React Aria（Apache-2.0）**、XState（MIT）显式状态机、CSS Modules + CSS 自定义属性（禁运行时 CSS-in-JS）、FormatJS/ICU（MIT）、Vite/Rollup/esbuild（MIT）；客户端运行时依赖限 MIT/ISC/Apache-2.0/BSD/MPL-2.0/LGPL-3.0+，禁 AGPL/不兼容 GPL/专有 UI/遥测/CDN。
+- **前端共享内核与技术栈（0048/F13）**：单一前端 workspace/单入口 Vite 构建，**不做微前端**；共享纯 TypeScript `core`（状态/命令注册表/View API 客户端/权限/能力/i18n/无障碍语义模型）+ `platform` 适配器 + 共享 `input-proxy`/`doc-surface`/`a11y-mirror`；单一自适应 UI `apps/ui-desktop` 自动检测桌面/手机布局（已取代原两套壳层与双入口），不各自实现权限判断。技术栈：**React（MIT）+ TypeScript + React Aria（Apache-2.0）**、XState（MIT）显式状态机、CSS Modules + CSS 自定义属性（禁运行时 CSS-in-JS）、FormatJS/ICU（MIT）、Vite/Rollup/esbuild（MIT）；客户端运行时依赖限 MIT/ISC/Apache-2.0/BSD/MPL-2.0/LGPL-3.0+，禁 AGPL/不兼容 GPL/专有 UI/遥测/CDN。
 - **运行时与 WebView 基线（0045/0048）**：桌面随包固定动态 Qt 6 LTS + Qt WebEngine（`C_qt` 为所有运行时硬下限）；Android 10（API 29）+ 系统 WebView Chromium ≥ **max(109, `C_qt`)**；Chrome/Edge 当前稳定+前一稳定，Firefox 当前+上一 ESR；Safari 不支持并显示不支持页。低于基线**阻止进入编辑并提示更新**（不做白屏或不可靠降级编辑）；能力探测为主、不靠 UA 嗅探；ES2022 起点，关键样式不依赖 `:has`/容器查询/`dvh`/`color-mix`；虚拟键盘用 `visualViewport` + Host 注入键盘高度 + CSS 变量回退；Canvas2D 必需、WebSocket `ArrayBuffer` 必需，存储权威在 Host FAL/服务端（不用 IndexedDB/Service Worker 做离线依赖）。
 - **无障碍与设计系统（0042/0045）**：v1 按 **WCAG 2.1 AA**（A+AA 共 50 条）与欧盟公共采购 **EN 301 549**（第 9–12 章）自评/ACR；架构为 **Canvas 视觉 + 语义镜像双表示**（`aria-hidden` 画布 + 对辅助技术可见的隐藏语义 DOM 镜像、稳定节点 ID/修订号、窗口化与范围查询）、对 AT 可见的隐藏输入代理、壳层标准 DOM/ARIA；设 **A11y Lead** 对验收有否决权；范围 = 软件界面与编辑能力，不承诺用户文档内容合规。设计系统以 **DTCG JSON tokens** 为单一来源生成 CSS/Qt/Android 资源，自研可访问原语（WAI-ARIA APG），Storybook 组件状态；Playwright + pixelmatch + axe-core 视觉/无障碍回归；包体/内存/启动/输入延迟按 0045 初始预算（实测后只收紧）。详见 0042/0045。
 
@@ -208,7 +210,7 @@
 | P62 | E12 设计/预算/运行时：DTCG tokens、自研可访问原语、Penpot/HTML 原型、Storybook、Playwright+pixelmatch+axe、截图阈值、包体/内存/启动/输入延迟预算、Android 10+ WebView ≥ max(109,C_qt)、低于基线阻止编辑 | 用户接受推荐（0045） | 已确认 |
 | P63 | E13 UI 第三轮：**内部测试构建**（非预发行版/不创建 Release/不公开），`workflow_dispatch`+commit SHA 命名、邀请制、Artifact 30 天、无遥测、明确免责声明、FOSS 权利仍适用、Android 测试签名（发布密钥不进 CI） | 用户接受推荐（0046） | 已确认 |
 | P64 | F1 能力登记表：机器可读能力矩阵作为 v1 发布门禁（七档状态、证据/自动化测试/责任人/LO 基线/补丁链接），U/A/P/R 补丁策略与 spike 规则，v1 范围内无 `未验证` | 用户接受推荐（0047） | 已确认 |
-| P65 | F13 前端架构：不做微前端；共享纯 TS core + platform 适配器 + input-proxy/doc-surface/a11y-mirror；两套壳 `ui-desktop`/`ui-mobile`；React+TS+React Aria+XState+CSS Modules；运行时矩阵 `C_qt` 硬下限、max(109,C_qt)、Chrome/Edge 当前+前版、Firefox 当前+ESR、Safari 不支持页 | 用户接受推荐（0048） | 已确认 |
+| P65 | F13 前端架构：不做微前端；共享纯 TS core + platform 适配器 + input-proxy/doc-surface/a11y-mirror；单一自适应 UI `ui-desktop`（自动检测桌面/手机，已取代双壳层/双入口）；React+TS+React Aria+XState+CSS Modules；运行时矩阵 `C_qt` 硬下限、max(109,C_qt)、Chrome/Edge 当前+前版、Firefox 当前+ESR、Safari 不支持页 | 用户接受推荐（0048） | 已确认 |
 | P66 | F3 服务端：顶级 Cookie（Lax+CSRF）/Nextcloud iframe 一次性票据→标签页内存 Bearer 双会话；不依赖第三方 Cookie；iframe 刷新重新引导 + 新标签页打开；WS 票据+Origin+逐消息鉴权；CSP/`frame-ancestors` 精确白名单；ASVS L2 + ZAP/Trivy/gitleaks/Semgrep CI | 用户接受推荐（0049） | 已确认 |
 | P67 | F5 字体/语言：仅自由许可字体；Liberation/Carlito/Caladea/DejaVu/OpenSymbol/Noto CJK SC Sans+Serif/Noto 其他脚本/STIX Two Math/Noto 单色 Emoji；APK 默认 SC、TC/JP/KR 可选语言包；统一替换表；缺失字体横幅；PDF 按 fsType 嵌入；输入法不捆绑 | 用户接受推荐（0050） | 已确认 |
 
@@ -431,7 +433,7 @@
   - **设计/质量/预算（0045/E12）**：DTCG tokens 单一来源、自研可访问原语、Playwright+pixelmatch+axe 回归、固定基线/显式批准、包体/内存/启动/输入延迟预算、Android 10+ WebView ≥ max(109,`C_qt`)、低于基线阻止编辑。
   - **内部测试构建（0046/E13）**：手动 `workflow_dispatch`、commit SHA 命名、邀请制、30 天 Artifact、无遥测、免责声明、FOSS 权利仍适用、Android 测试签名密钥（发布密钥不进 CI）。
   - **能力登记表/补丁策略（0047/F1）**：机器可读能力矩阵作为发布门禁，七档状态+证据/测试/责任人/LO 基线/补丁链接；v1 范围内无 `未验证`；U/A/P/R 补丁策略与 spike 时间盒；clean-room。
-  - **前端架构/运行时（0048/F13）**：不做微前端；共享纯 TS core + platform 适配器 + 两套壳 `ui-desktop`/`ui-mobile`；React+TS+React Aria（Apache-2.0）+XState+CSS Modules；运行时矩阵 `C_qt` 硬下限、max(109,`C_qt`)、Chrome/Edge 当前+前版、Firefox 当前+ESR、Safari 不支持页。
+  - **前端架构/运行时（0048/F13）**：不做微前端；共享纯 TS core + platform 适配器 + 单一自适应 UI `ui-desktop`（自动检测桌面/手机，已取代双壳层/双入口）；React+TS+React Aria（Apache-2.0）+XState+CSS Modules；运行时矩阵 `C_qt` 硬下限、max(109,`C_qt`)、Chrome/Edge 当前+前版、Firefox 当前+ESR、Safari 不支持页。
   - **F3 服务端安全（0049）**：顶级 Cookie+CSRF / Nextcloud iframe 一次性票据→标签页内存 Bearer 双会话；不依赖第三方 Cookie；iframe 刷新重新引导 + 新标签页打开；WS 票据+Origin+逐消息鉴权；CSP/`frame-ancestors` 精确白名单；ASVS L2 + ZAP/Trivy/gitleaks/Semgrep CI。
   - **字体/语言（0050/F5）**：仅自由许可字体；Liberation/Carlito/Caladea/DejaVu/OpenSymbol/Noto CJK SC Sans+Serif/Noto 其他脚本/STIX Two Math/Noto 单色 Emoji；APK 默认 SC + TC/JP/KR 可选语言包；统一替换表、缺字体横幅、PDF fsType 嵌入、输入法不捆绑。
   - **F7/F2/F4/F6/F8/F9–F12**：见 0038/0039（每用户 undo、FAL/SAF、Storage Provider/Lock Manager、WOPI 身份、输入代理；Windows 早期 CI 冒烟；F-Droid 未签名 CI+离线签名；社团模式不设企业法务）。

@@ -231,7 +231,7 @@
 - **F10 关闭（0038/0040/0046）**：已有 F-Droid 发布源；CI 只生成未签名 APK（按 ABI 拆分）；下载后维护者离线用发布密钥签名上传已有源；发布密钥不进 CI；内部测试构建用独立测试签名密钥；官方 F-Droid 重建签名。
 - **F11 关闭（0037）**：两大主分支 `main`（稳定/可复现）/`dev`（实时跟随 LO 最新稳定版并择机合并到 `main`）；发布从 `main` 产出。
 - **F12 关闭（0038/0039）**：按社团/社区模式，不设法律主体/企业法务；仅保留必要技术发布项（签名密钥、SBOM、许可证/NOTICE、简单隐私说明、原生包格式、安全披露）。
-- **F13 关闭（0048）**：不做微前端；单一 workspace/Vite 多入口；共享纯 TS `core`（状态/命令/View API 客户端/权限/能力/i18n/无障碍语义模型）+ `platform` 适配器 + 共享 `input-proxy`/`doc-surface`/`a11y-mirror`；两套壳 `apps/ui-desktop` 与 `apps/ui-mobile` 仅布局/导航/视觉组合不同；React（MIT）+ TypeScript + React Aria（Apache-2.0）+ XState（MIT）+ CSS Modules/自定义属性（禁运行时 CSS-in-JS）+ FormatJS/ICU；运行时矩阵 `C_qt` 硬下限、Android 10+ WebView ≥ max(109,`C_qt`)、Chrome/Edge 当前+前一稳定、Firefox 当前+上一 ESR、Safari 不支持页；ES2022 基线；低于基线阻止编辑并提示更新。
+- **F13 关闭（0048）**：不做微前端；单一 workspace/Vite 多入口；共享纯 TS `core`（状态/命令/View API 客户端/权限/能力/i18n/无障碍语义模型）+ `platform` 适配器 + 共享 `input-proxy`/`doc-surface`/`a11y-mirror`；两套壳 `apps/ui-desktop` 与 `apps/ui-mobile` 仅布局/导航/视觉组合不同（2027-01-01 已取代：合并为单一自适应 UI）；React（MIT）+ TypeScript + React Aria（Apache-2.0）+ XState（MIT）+ CSS Modules/自定义属性（禁运行时 CSS-in-JS）+ FormatJS/ICU；运行时矩阵 `C_qt` 硬下限、Android 10+ WebView ≥ max(109,`C_qt`)、Chrome/Edge 当前+前一稳定、Firefox 当前+上一 ESR、Safari 不支持页；ES2022 基线；低于基线阻止编辑并提示更新。
 - **E13 关闭（0046）**：UI 第三轮“预发行版测试”改为**内部测试构建**（非预发行版/不创建 Release/不公开/无遥测/邀请制/30 天 Artifact/独立测试签名）。
 
 **当前未决：0 项。** 详见 [open-issues.md](../open-issues.md) 与 decisions 0039–0050。

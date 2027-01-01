@@ -10,7 +10,8 @@ WebEngine/Android WebView. They never access the OS, filesystem, credentials or
 LOK directly. They talk to the native Host through:
 
 1. **Local loopback HTTP/WS gateway** (`127.0.0.1` / `::1` only) serving the
-   bundled UI at `/app/` (and `/m/` mobile shell), a typed `/host` API, and a
+   bundled single responsive UI at `/app/` (legacy `/m` paths redirect to
+   `/`), a typed `/host` API, and a
    local View API v0 WebSocket with identical semantics to the service.
 2. **Host bridge (`PlatformPort`)**: in Qt, a QWebChannel/typed message bridge,
    or strictly equivalent typed RPC over the loopback with the same request

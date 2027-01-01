@@ -127,7 +127,7 @@
 - **连接器**：`POST /api/connectors`、
   `POST /api/connectors/:id/embed-ticket`。
 - **相关但不在 `/api/*` 的边界**：`/view` WebSocket（`tfo-view`）、`/webdav/*`（`webdav`）、
-  静态 UI `/`、`/m/`、`/embed`。
+  静态 UI `/`（单一自适应桌面/手机 UI）与 `/embed`；旧 `/m`、`/m/*` 301 重定向到 `/`。
 
 ## 4. 错误目录（主要）
 

@@ -24,12 +24,13 @@ Status: baseline for 0045/0048 + MVP gaps.
 
 ## Shared frontend architecture (F13 / 0048)
 
-- Single workspace/Vite multi-entry; no micro-frontends. Shared pure TS `core`
+- Single workspace/single-entry Vite build; no micro-frontends. Shared pure TS `core`
   (state/commands/registry/View API client/permissions/capabilities/i18n/a11y
   semantic model) + `platform` adapter (`PlatformPort`) + shared
-  `input-proxy`/`doc-surface`/`a11y-mirror`; shells `apps/ui-desktop` and
-  `apps/ui-mobile` differ only in layout/navigation/visual composition and must
-  not duplicate business logic/permission checks.
+  `input-proxy`/`doc-surface`/`a11y-mirror`; the single responsive shell
+  `apps/ui-desktop` auto-detects desktop/mobile layout via `shell.ts` and must
+  not duplicate business logic/permission checks (the former dual desktop/mobile
+  shells and `/m/` entry were merged).
 - React + TypeScript + React Aria (Apache-2.0) + XState (MIT; connection/sync/
   read-only state machines) + `useSyncExternalStore`; CSS Modules + CSS custom
   properties (no runtime CSS-in-JS); FormatJS/ICU; Vite/Rollup/esbuild;

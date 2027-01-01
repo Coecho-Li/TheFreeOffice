@@ -11,7 +11,6 @@ export interface ServerConfig {
   databasePath: string;
   publicUrl: string;
   uiDir?: string;
-  mobileUiDir?: string;
   cookieSecure: boolean;
   connectorSecret: string;
   secretKey?: string;
@@ -65,7 +64,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databasePath: resolveDatabasePath(env, dataDir),
     publicUrl,
     uiDir: env.TFO_UI_DIR,
-    mobileUiDir: env.TFO_MOBILE_UI_DIR,
     cookieSecure: env.TFO_COOKIE_SECURE ? env.TFO_COOKIE_SECURE === "1" : env.NODE_ENV === "production",
     connectorSecret: env.TFO_CONNECTOR_SECRET ?? "dev-connector-secret-change-me",
     ...(env.TFO_SECRET_KEY ? { secretKey: env.TFO_SECRET_KEY } : {}),

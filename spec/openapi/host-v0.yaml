@@ -24,7 +24,8 @@ paths:
       description: |
         Valid only once per process. On success sets tfo_host (HttpOnly,
         SameSite=Strict, Path=/, 12h) and redirects 302 to /app/. The same
-        handler serves the bundled UI at /app, /, /m without bootstrap query.
+        handler serves the single responsive bundled UI at /app and /. Legacy
+        /m and /m/* paths redirect 301 to /.
       security: []
       parameters:
         - name: bootstrap
@@ -50,6 +51,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /m:
+    get:
+      operationId: legacyMobileRedirect
+      summary: Redirect legacy mobile entry paths to the single UI
+      description: |
+        Legacy /m and /m/* paths redirect 301 to /; the single responsive UI
+        serves both desktop and mobile layouts.
+      security: []
+      responses:
+        "301":
+          description: Redirect to /
+          headers:
+            Location:
+              schema:
+                type: string
+                const: /
   /host/me:
     get:
       operationId: hostMe

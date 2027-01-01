@@ -127,6 +127,13 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
   const app = createApp(config);
   const { url: base } = await app.listen(0, "127.0.0.1");
   try {
+    // legacy mobile entry paths redirect to the single UI root
+    for (const legacyPath of ["/m", "/m/", "/m/doc/1"]) {
+      const legacyRes = await fetch(`${base}${legacyPath}`, { redirect: "manual" });
+      assert.equal(legacyRes.status, 301);
+      assert.equal(legacyRes.headers.get("location"), "/");
+    }
+
     // ---- accounts + CSRF ----
     const alice = await register(base, "alice");
     assert.equal(alice.user.role, "admin");

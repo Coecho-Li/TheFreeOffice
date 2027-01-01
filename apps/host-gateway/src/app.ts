@@ -49,7 +49,6 @@ export interface HostConfig {
   host?: string;
   port?: number;
   uiDir?: string;
-  mobileUiDir?: string;
   localRoot: string;
   engineSocket?: string;
   spawnEngine?: boolean;
@@ -147,7 +146,6 @@ export function createHostGateway(input: HostConfig): HostGateway {
     host: input.host ?? "127.0.0.1",
     port: input.port ?? 0,
     uiDir: input.uiDir ?? "",
-    mobileUiDir: input.mobileUiDir ?? "",
     localRoot: resolve(input.localRoot),
     engineSocket: input.engineSocket ?? `/tmp/tfo-local-engine-${process.pid}-${Math.random().toString(36).slice(2, 8)}.sock`,
     spawnEngine: input.spawnEngine ?? true,
@@ -590,13 +588,17 @@ export function createHostGateway(input: HostConfig): HostGateway {
       return;
     }
     if (req.method === "GET" || req.method === "HEAD") {
-      // Serve bundled UI: /app/ and / -> desktop dist, /m/ -> mobile dist.
+      // Serve the single responsive UI: /app/ and / both serve uiDir.
       if (path.startsWith("/api/") || path === "/view") {
         sendJson(res, 404, { error: { code: "E_NOT_FOUND", message: "Not found" } });
         return;
       }
-      const isMobile = path === "/m" || path.startsWith("/m/");
-      const rootRaw = isMobile ? config.mobileUiDir : config.uiDir;
+      if (path === "/m" || path.startsWith("/m/")) {
+        res.writeHead(301, { location: "/", "cache-control": "no-cache" });
+        res.end();
+        return;
+      }
+      const rootRaw = config.uiDir;
       if (!rootRaw) {
         sendJson(res, 404, { error: { code: "E_UI_NOT_BUILT", message: "UI assets not built" } });
         return;
@@ -606,7 +608,7 @@ export function createHostGateway(input: HostConfig): HostGateway {
         sendJson(res, 404, { error: { code: "E_UI_NOT_BUILT", message: "UI dist not found" } });
         return;
       }
-      let rel = isMobile ? path.slice(2) || "/" : path === "/app" || path === "/app/" ? "/" : path.startsWith("/app/") ? path.slice(4) : path;
+      let rel = path === "/app" || path === "/app/" ? "/" : path.startsWith("/app/") ? path.slice(4) : path;
       if (rel === "/" || !extname(rel)) rel = "/index.html";
       const file = resolve(join(root, "." + rel));
       if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {

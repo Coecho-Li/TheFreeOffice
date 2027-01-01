@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -19,7 +19,7 @@ test("host gateway + local engine local editing loop", async () => {
   const socketPath = join(dir, "engine.sock");
   const engine = new LocalEngine(socketPath);
   await engine.listen();
-  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir: "", mobileUiDir: "" });
+  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir: "" });
   const { url, bootstrapUrl } = await gateway.listen();
   try {
     // one-time bootstrap token -> HttpOnly host session cookie
@@ -223,7 +223,7 @@ test("host gateway imports standard office formats into the local workspace", as
   const socketPath = join(dir, "engine.sock");
   const engine = new LocalEngine(socketPath);
   await engine.listen();
-  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir: "", mobileUiDir: "" });
+  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir: "" });
   const { url, bootstrapUrl } = await gateway.listen();
   try {
     const boot = await fetch(bootstrapUrl, { redirect: "manual" });
@@ -343,6 +343,36 @@ test("host gateway imports standard office formats into the local workspace", as
     assert.equal(legacySaveRes.status, 415);
     assert.equal(((await legacySaveRes.json()) as { error: { code: string } }).error.code, "E_FORMAT_UNSUPPORTED");
     assert.equal((JSON.parse(readFileSync(legacyPath, "utf8")) as { format: string }).format, "tfo-doc-v1");
+  } finally {
+    await gateway.close();
+    await engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("host gateway serves a single UI and redirects legacy /m paths to /", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tfo-host-ui-test-"));
+  const localRoot = join(dir, "files");
+  const uiDir = join(dir, "ui");
+  mkdirSync(uiDir, { recursive: true });
+  writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>single-ui</title>");
+  const socketPath = join(dir, "engine.sock");
+  const engine = new LocalEngine(socketPath);
+  await engine.listen();
+  const gateway = createHostGateway({ localRoot, engineSocket: socketPath, spawnEngine: false, uiDir });
+  const { url } = await gateway.listen();
+  try {
+    for (const path of ["/m", "/m/", "/m/doc/1"]) {
+      const res = await fetch(`${url}${path}`, { redirect: "manual" });
+      assert.equal(res.status, 301);
+      assert.equal(res.headers.get("location"), "/");
+    }
+    for (const path of ["/", "/app/"]) {
+      const res = await fetch(`${url}${path}`);
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /single-ui/);
+    }
   } finally {
     await gateway.close();
     await engine.close();

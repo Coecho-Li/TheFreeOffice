@@ -1,9 +1,10 @@
 # TheFreeOffice
 
 A free (LGPL-3.0-or-later) office suite built around LibreOfficeKit (LOK):
-Writer, Calc, Impress and PDF viewing/editing, two browser-compatible UIs
-(desktop and mobile) sharing one core, a direct-access collaboration server,
-and an offline local client mode with a separate local engine process.
+Writer, Calc, Impress and PDF viewing/editing, one responsive
+browser-compatible UI (auto-detects desktop/mobile) sharing one core, a
+direct-access collaboration server, and an offline local client mode with a
+separate local engine process.
 
 This repository is the **version 1 implementation workspace** (branch
 `start` for architecture preparation/prototype; `main` stable, `dev` latest).
@@ -43,9 +44,9 @@ apps/local-engine    Standalone local engine over Unix domain socket (LOK
                      contract stand-in; same document commands as server).
 apps/host-gateway    Loopback-only local gateway: one-time bootstrap -> host
                      session, /host local FAL file API, local View API -> UDS
-                     IPC -> engine, serves bundled desktop/mobile UI.
-apps/ui-desktop      Vite + React desktop shell (also served at `/` by server).
-apps/ui-mobile       Vite + React mobile shell (served at `/m/` by host).
+                     IPC -> engine, serves bundled UI.
+apps/ui-desktop      Vite + React responsive shell (single auto-detecting
+                     desktop/mobile UI; served at `/` by server and `/app/` by host).
 spec/                Protocol specs, schema folders and protocol catalog.
 conformance/         Machine-readable conformance cases and runner (planned).
 fonts/               Free font baseline manifest and substitution policy.
@@ -70,9 +71,9 @@ npm install --no-audit --no-fund --legacy-peer-deps
 npm run build:tokens
 npm run typecheck
 npm test
-npm run build            # builds both UIs into apps/*/dist
+npm run build            # builds the UI into apps/ui-desktop/dist
 
-# Server (direct WebDAV + collaboration + host of desktop UI)
+# Server (direct WebDAV + collaboration + serves the UI)
 TFO_DATA_DIR=/tmp/tfo-data TFO_UI_DIR=$PWD/apps/ui-desktop/dist npm run dev:server
 # open http://127.0.0.1:8787, register first account (becomes admin)
 
@@ -82,7 +83,7 @@ TFO_LOCAL_ROOT=/tmp/tfo-local npm run dev:host
 ```
 
 Server configuration via environment: `HOST`, `PORT`, `TFO_PUBLIC_URL`,
-`TFO_DATA_DIR`, `TFO_UI_DIR`, `TFO_MOBILE_UI_DIR`, `TFO_COOKIE_SECURE`,
+`TFO_DATA_DIR`, `TFO_UI_DIR`, `TFO_COOKIE_SECURE`,
 `TFO_CONNECTOR_SECRET`, `TFO_TRUSTED_PROXIES`, `TFO_MAX_UPLOAD_BYTES`,
 `TFO_QUOTA_BYTES`, `TFO_OIDC_ISSUER`, `TFO_OIDC_CLIENT_ID`,
 `TFO_OIDC_CLIENT_SECRET`, `TFO_OIDC_REDIRECT_URI`.

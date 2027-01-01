@@ -44,8 +44,8 @@
 | `POST /host/files/save` | Cookie + CSRF | 请求 `{docId}`；调用引擎按文件扩展名原子保存为标准格式，返回 `{status:"saved",rev,etag,path,format,mime}`；保存 `.tfo` 返回 415 `E_FORMAT_UNSUPPORTED` 且不修改原文件 |
 | `POST /host/files/delete` | Cookie + CSRF | 请求 `{path}`；删除文件/目录，返回 `{ok:true}` |
 
-其他静态路由（`/app/`、`/m/`、`/`）由 Host 提供打包 UI；未匹配的 `/host/*` 返回 404
-`E_NOT_FOUND`。`/view` WebSocket 升级复用 `tfo-view.v0`；`welcome.capabilities.local = true`，
+其他静态路由（`/app/`、`/`）由 Host 提供单一自适应打包 UI；旧 `/m`、`/m/*` 301
+重定向到 `/`；未匹配的 `/host/*` 返回 404 `E_NOT_FOUND`。`/view` WebSocket 升级复用 `tfo-view.v0`；`welcome.capabilities.local = true`，
 `doc.attached` 额外包含 `local:true` 与相对路径 `path`。当前 Host View 实现未实现
 `view.close`、`permission.changed` 等 server 侧部分事件，能力以实际实现为准。
 

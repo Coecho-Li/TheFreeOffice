@@ -1851,12 +1851,16 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     if (req.method !== "GET" && req.method !== "HEAD") return false;
     const pathname = url.pathname;
     if (pathname.startsWith("/api/") || pathname.startsWith("/webdav") || pathname === "/view") return false;
-    const isMobile = pathname === "/m" || pathname.startsWith("/m/");
-    const rootRaw = isMobile ? config.mobileUiDir : config.uiDir;
+    if (pathname === "/m" || pathname.startsWith("/m/")) {
+      res.writeHead(301, { location: "/", "cache-control": "no-cache" });
+      res.end();
+      return true;
+    }
+    const rootRaw = config.uiDir;
     if (!rootRaw) return false;
     const root = resolve(rootRaw);
     if (!existsSync(root)) return false;
-    let rel = isMobile ? pathname.slice(2) || "/" : pathname;
+    let rel = pathname;
     if (rel === "/" || rel === "/embed" || !extname(rel)) rel = "/index.html";
     const file = resolve(join(root, "." + rel));
     if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {

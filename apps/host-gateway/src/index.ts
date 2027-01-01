@@ -12,7 +12,6 @@ const gateway = createHostGateway({
   host: "127.0.0.1",
   port: Number(process.env.HOST_PORT ?? 0),
   uiDir: process.env.TFO_UI_DIR ?? join(root, "apps/ui-desktop/dist"),
-  mobileUiDir: process.env.TFO_MOBILE_UI_DIR ?? join(root, "apps/ui-mobile/dist"),
   localRoot,
   engineSocket: process.env.TFO_ENGINE_SOCKET
 });
@@ -24,7 +23,6 @@ gateway
     console.log(`  local files: ${localRoot}`);
     console.log(`  open UI once with one-time bootstrap URL:`);
     console.log(`  ${bootstrapUrl}`);
-    console.log(`  mobile UI: ${url}/m/`);
   })
   .catch((err) => {
     console.error(err);
