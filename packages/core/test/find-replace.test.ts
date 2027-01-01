@@ -468,7 +468,7 @@ test("find/replace capabilities and AI allowlist stay in parity", () => {
   assert.ok(DOCUMENT_COMMAND_KINDS.includes("doc.find"));
   assert.ok(DOCUMENT_COMMAND_KINDS.includes("doc.replace"));
   assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
-  assert.equal(DOCUMENT_COMMAND_KINDS.length, 40);
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 43);
   assert.match(AI_DOCUMENT_COMMAND_GUIDE, /doc\.find/);
   assert.match(AI_DOCUMENT_COMMAND_GUIDE, /doc\.replace/);
   // Find/replace are supported without requiring a document payload schema refresh.

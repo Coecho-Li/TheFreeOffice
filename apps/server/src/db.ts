@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { sha256Hex } from "./utils.ts";
 import type {
   ConnectorRecord,
+  UserAiProviderRecord,
   EmailCodePurpose,
   EmailCodeRecord,
   LinkedAccount,
@@ -145,8 +146,37 @@ interface PasskeyChallengeRow {
   created_at: number;
 }
 
+interface UserAiProviderRow {
+  id: string;
+  user_id: string;
+  name: string;
+  provider: string;
+  endpoint: string;
+  model: string;
+  api_key_enc: string | null;
+  is_default: number;
+  created_at: number;
+  updated_at: number;
+}
+
 interface SettingsRow {
   data: string;
+}
+
+function aiProviderFromRow(row: UserAiProviderRow): UserAiProviderRecord {
+  const provider: UserAiProviderRecord["provider"] = row.provider === "ollama" ? "ollama" : "openai-compatible";
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    provider,
+    endpoint: row.endpoint,
+    model: row.model,
+    ...(row.api_key_enc ? { apiKeyEnc: row.api_key_enc } : {}),
+    isDefault: asBool(row.is_default),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
 }
 
 function userFromRow(row: UserRow): User {
@@ -203,6 +233,13 @@ export interface AuthRepository {
 
   listLinks(): LinkedAccount[];
   insertLink(link: LinkedAccount): void;
+
+  listUserAiProviders(userId: string): UserAiProviderRecord[];
+  findUserAiProvider(userId: string, id: string): UserAiProviderRecord | undefined;
+  insertUserAiProvider(provider: UserAiProviderRecord): void;
+  updateUserAiProvider(provider: UserAiProviderRecord): void;
+  deleteUserAiProvider(userId: string, id: string): boolean;
+  setDefaultUserAiProvider(userId: string, id: string): boolean;
 
   listPasskeys(userId: string): PasskeyCredential[];
   findPasskeyByCredentialIdHash(hash: string): PasskeyCredential | undefined;
@@ -325,6 +362,19 @@ export class AuthDatabase {
         data TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS user_ai_providers (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK (provider IN ('openai-compatible', 'ollama')),
+        endpoint TEXT NOT NULL,
+        model TEXT NOT NULL,
+        api_key_enc TEXT,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_ai_providers_user ON user_ai_providers(user_id);
       CREATE TABLE IF NOT EXISTS passkeys (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -575,6 +625,77 @@ export class SqliteAuthRepository implements AuthRepository {
     this.db
       .prepare("INSERT OR IGNORE INTO links (connector_uuid, nextcloud_uid, user_id, created_at) VALUES (?, ?, ?, ?)")
       .run(link.connectorUuid, link.nextcloudUid, link.userId, link.createdAt);
+  }
+
+  listUserAiProviders(userId: string): UserAiProviderRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM user_ai_providers WHERE user_id = ? ORDER BY is_default DESC, created_at ASC, id ASC")
+      .all(userId) as UserAiProviderRow[];
+    return rows.map(aiProviderFromRow);
+  }
+
+  findUserAiProvider(userId: string, id: string): UserAiProviderRecord | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM user_ai_providers WHERE user_id = ? AND id = ?")
+      .get(userId, id) as UserAiProviderRow | undefined;
+    return row ? aiProviderFromRow(row) : undefined;
+  }
+
+  insertUserAiProvider(provider: UserAiProviderRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_ai_providers (id, user_id, name, provider, endpoint, model, api_key_enc, is_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        provider.id,
+        provider.userId,
+        provider.name,
+        provider.provider,
+        provider.endpoint,
+        provider.model,
+        provider.apiKeyEnc ?? null,
+        provider.isDefault ? 1 : 0,
+        provider.createdAt,
+        provider.updatedAt
+      );
+  }
+
+  updateUserAiProvider(provider: UserAiProviderRecord): void {
+    this.db
+      .prepare(
+        `UPDATE user_ai_providers
+         SET name = ?, provider = ?, endpoint = ?, model = ?, api_key_enc = ?, updated_at = ?
+         WHERE user_id = ? AND id = ?`
+      )
+      .run(
+        provider.name,
+        provider.provider,
+        provider.endpoint,
+        provider.model,
+        provider.apiKeyEnc ?? null,
+        provider.updatedAt,
+        provider.userId,
+        provider.id
+      );
+  }
+
+  deleteUserAiProvider(userId: string, id: string): boolean {
+    const result = this.db.prepare("DELETE FROM user_ai_providers WHERE user_id = ? AND id = ?").run(userId, id);
+    return result.changes > 0;
+  }
+
+  setDefaultUserAiProvider(userId: string, id: string): boolean {
+    const run = this.db.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT id FROM user_ai_providers WHERE user_id = ? AND id = ?")
+        .get(userId, id) as { id: string } | undefined;
+      if (!existing) return false;
+      this.db.prepare("UPDATE user_ai_providers SET is_default = 0 WHERE user_id = ?").run(userId);
+      this.db.prepare("UPDATE user_ai_providers SET is_default = 1 WHERE user_id = ? AND id = ?").run(userId, id);
+      return true;
+    });
+    return run();
   }
 
   listPasskeys(userId: string): PasskeyCredential[] {

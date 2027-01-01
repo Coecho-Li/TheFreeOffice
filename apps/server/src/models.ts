@@ -96,6 +96,43 @@ export interface RecoveryCodeRecord {
   usedAt?: number;
 }
 
+export type AiProviderKind = "openai-compatible" | "ollama";
+
+/** Persisted per-user AI provider profile. The API key is stored encrypted (apiKeyEnc). */
+export interface UserAiProviderRecord {
+  id: string;
+  userId: string;
+  name: string;
+  provider: AiProviderKind;
+  endpoint: string;
+  model: string;
+  apiKeyEnc?: string;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Public projection of a user AI provider profile; never includes the API key. */
+export interface UserAiProviderProfile {
+  id: string;
+  name: string;
+  provider: AiProviderKind;
+  endpoint: string;
+  model: string;
+  apiKeySet: boolean;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const AI_PROVIDER_LIMITS = {
+  maxProfilesPerUser: 20,
+  maxNameChars: 80,
+  maxModelChars: 200,
+  maxEndpointChars: 2048,
+  maxApiKeyChars: 4096
+} as const;
+
 export interface PendingRegistration {
   email: string;
   username: string;

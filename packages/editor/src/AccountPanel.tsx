@@ -17,6 +17,7 @@ import {
 } from "./account.ts";
 import { LoadingState, type Notify, type NotifyTone } from "./account-ui.tsx";
 import { AccountAdmin } from "./AccountAdmin.tsx";
+import { AccountAi } from "./AccountAi.tsx";
 import { AccountProfile } from "./AccountProfile.tsx";
 import { AccountSecurity } from "./AccountSecurity.tsx";
 import { AccountTokens } from "./AccountTokens.tsx";
@@ -26,12 +27,13 @@ import {
   IconKey,
   IconRefresh,
   IconShield,
+  IconSparkles,
   IconUsage,
   IconUser,
   IconUsers
 } from "./icons.tsx";
 
-type AccountTab = "profile" | "security" | "usage" | "tokens" | "admin";
+type AccountTab = "profile" | "security" | "ai" | "usage" | "tokens" | "admin";
 
 interface NoticeState {
   id: number;
@@ -241,6 +243,7 @@ export function AccountPanel({
   const tabs: { id: AccountTab; label: string; icon: React.ReactNode }[] = [
     { id: "profile", label: t("accountProfile"), icon: <IconUser size={15} /> },
     { id: "security", label: t("accountSecurity"), icon: <IconShield size={15} /> },
+    { id: "ai", label: t("accountAi"), icon: <IconSparkles size={15} /> },
     { id: "usage", label: t("accountUsage"), icon: <IconUsage size={15} /> },
     { id: "tokens", label: t("accountTokens"), icon: <IconKey size={15} /> }
   ];
@@ -379,6 +382,9 @@ export function AccountPanel({
                     refreshAccount={refreshAccount}
                     onReloginRequired={onReloginRequired}
                   />
+                )}
+                {activeTab === "ai" && (
+                  <AccountAi t={t} locale={locale} csrf={csrf} notify={notify} />
                 )}
                 {activeTab === "usage" && account && (
                   <AccountUsageSection

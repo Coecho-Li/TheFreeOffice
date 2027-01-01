@@ -29,6 +29,14 @@ export interface AiToolsConfig {
   };
 }
 
+export interface AiProxyConfig {
+  timeoutMs: number;
+  maxRequestBytes: number;
+  maxResponseBytes: number;
+  /** Optional fetch override for network-free tests. */
+  fetchImpl?: typeof fetch;
+}
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -49,6 +57,7 @@ export interface ServerConfig {
     timeoutMs: number;
   };
   aiTools: AiToolsConfig;
+  aiProxy: AiProxyConfig;
   oidc?: {
     issuer: string;
     clientId: string;
@@ -134,6 +143,14 @@ function loadAiToolsConfig(env: NodeJS.ProcessEnv): AiToolsConfig {
   };
 }
 
+function loadAiProxyConfig(env: NodeJS.ProcessEnv): AiProxyConfig {
+  return {
+    timeoutMs: boundedInt(env.TFO_AI_PROXY_TIMEOUT_MS, 60_000, 1000, 120_000),
+    maxRequestBytes: boundedInt(env.TFO_AI_PROXY_MAX_REQUEST_BYTES, 4 * 1024 * 1024, 64 * 1024, 8 * 1024 * 1024),
+    maxResponseBytes: boundedInt(env.TFO_AI_PROXY_MAX_RESPONSE_BYTES, 2 * 1024 * 1024, 64 * 1024, 8 * 1024 * 1024)
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const port = Number(env.PORT ?? 8787);
   const dataDir = resolve(env.TFO_DATA_DIR ?? ".tfo-data");
@@ -161,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       timeoutMs: smtpTimeoutMs
     },
     aiTools: loadAiToolsConfig(env),
+    aiProxy: loadAiProxyConfig(env),
     oidc:
       env.TFO_OIDC_ISSUER && env.TFO_OIDC_CLIENT_ID
         ? {

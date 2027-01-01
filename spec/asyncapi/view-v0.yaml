@@ -254,7 +254,7 @@ components:
     inputCommand:
       name: input.command
       title: Semantic document mutation command
-      summary: Client transaction with txn_id idempotency and optional AI attribution; 40 command kinds in v0.1 (including read-only doc.find and transactional doc.replace).
+      summary: Client transaction with txn_id idempotency and optional AI attribution; 43 command kinds in v0.1 (including read-only doc.find, transactional doc.replace and Impress shape commands).
       contentType: application/json
       payload:
         $ref: '../schema/view/v0/input-command.schema.json'

@@ -2,6 +2,26 @@
  * Shared account API helpers, types and WebAuthn encoding utilities.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
+import type { AiProviderKind, AiProviderProfile, AiProvidersResponse } from "@tfo/core";
+
+export type { AiProviderKind, AiProviderProfile, AiProvidersResponse };
+
+export interface AiProviderInput {
+  name: string;
+  provider: AiProviderKind;
+  endpoint: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  isDefault?: boolean;
+}
+
+export interface AiProviderTestResult {
+  ok: true;
+  latencyMs: number;
+  provider: AiProviderKind;
+  model: string;
+}
 
 export type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -286,7 +306,26 @@ const ERROR_KEYS: Record<string, string> = {
   E_FRAME_VERSION: "authErrorInternal",
   E_UNKNOWN_MESSAGE: "authErrorInternal",
   E_UNEXPECTED_BINARY: "authErrorInternal",
-  E_INTERNAL: "authErrorInternal"
+  E_INTERNAL: "authErrorInternal",
+  E_AI_PROVIDER_NOT_FOUND: "authErrorAiProviderNotFound",
+  E_AI_PROVIDER_NAME_EXISTS: "authErrorAiProviderNameExists",
+  E_AI_PROVIDER_NAME_INVALID: "authErrorAiProviderNameInvalid",
+  E_AI_PROVIDER_KIND_INVALID: "authErrorAiProviderKindInvalid",
+  E_AI_PROVIDER_ENDPOINT_INVALID: "authErrorAiProviderEndpointInvalid",
+  E_AI_PROVIDER_MODEL_INVALID: "authErrorAiProviderModelInvalid",
+  E_AI_PROVIDER_KEY_INVALID: "authErrorAiProviderKeyInvalid",
+  E_AI_PROVIDER_KEY_REQUIRED: "authErrorAiProviderKeyRequired",
+  E_AI_PROVIDER_KEY_UNAVAILABLE: "authErrorAiProviderKeyUnavailable",
+  E_AI_PROVIDER_LIMIT: "authErrorAiProviderLimit",
+  E_AI_PROVIDER_UNCONFIGURED: "authErrorAiProviderUnconfigured",
+  E_AI_PROVIDER_AUTH_FAILED: "authErrorAiProviderAuthFailed",
+  E_AI_PROVIDER_RATE_LIMITED: "authErrorAiProviderRateLimited",
+  E_AI_REQUEST_INVALID: "authErrorAiRequestInvalid",
+  E_AI_REQUEST_TOO_LARGE: "authErrorAiRequestTooLarge",
+  E_AI_UPSTREAM_FAILED: "authErrorAiUpstreamFailed",
+  E_AI_UPSTREAM_TIMEOUT: "authErrorAiUpstreamTimeout",
+  E_AI_UPSTREAM_INVALID_RESPONSE: "authErrorAiUpstreamInvalidResponse",
+  E_AI_UPSTREAM_RESPONSE_TOO_LARGE: "authErrorAiUpstreamResponseTooLarge"
 };
 
 const ACTION_ERROR_KEYS: Record<string, string> = {

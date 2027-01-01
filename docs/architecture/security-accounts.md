@@ -48,9 +48,23 @@
 - 禁用账号（`users.disabled=1`）：Cookie 请求撤销会话并返回 403 `E_USER_DISABLED`；
   密码/邮箱码/恢复码/TOTP/Passkey/OIDC 登录、PAT、嵌入 ticket/bearer、WebDAV Basic 均拒绝。
 - 审计：登录成功/失败、邮箱码、TOTP、Passkey、会话撤销、改密、token、账号设置、头像、
-  admin 操作等写入 `dataDir/audit.jsonl`；不记录密码、明文 token、验证码、TOTP secret 或
-  文档内容。
-- 限流：内存 `RateLimiter` 覆盖注册、邮件验证码、登录/TOTP、Passkey、头像、admin 邮件测试
+  admin 操作、`account.ai.provider.*`（create/update/delete/default/test）与 `ai.chat`
+  等写入 `dataDir/audit.jsonl`；AI 审计仅记录 provider/id/字段名/消息与工具数量/上游状态，
+  不记录密码、明文 token、验证码、TOTP secret、API 密钥或密钥片段、服务地址查询参数、
+  消息正文或文档内容。
+- 每用户 AI 提供商配置：`GET/POST /api/account/ai/providers`、
+  `GET/PATCH/PUT/DELETE /api/account/ai/providers/:id`、
+  `POST/PUT /api/account/ai/providers/:id/default`、
+  `POST /api/account/ai/providers/:id/test`、`POST /api/account/ai/chat`。全部仅允许 Cookie
+  会话（拒绝 PAT），非安全方法需 `x-csrf-token`。API 密钥经 `encryptSecret`/`decryptSecret`
+  以 AES-256-GCM 加密存于 `user_ai_providers.api_key_enc`（context `tfo-ai-key-v1`），
+  公共响应只含 `apiKeySet`，不返回明文或密文；更新时省略/空串保留、`null`/`clearApiKey`
+  清除、非空更新。同源聊天代理在服务端解密密钥调用 OpenAI-compatible/Ollama 上游，
+  `redirect: "error"`，默认超时 60s（`TFO_AI_PROXY_TIMEOUT_MS`）、请求/响应上限 4 MiB /
+  2 MiB（`TFO_AI_PROXY_MAX_REQUEST_BYTES` / `TFO_AI_PROXY_MAX_RESPONSE_BYTES`），上游错误
+  映射 `E_AI_PROVIDER_*`/`E_AI_UPSTREAM_*`；不保存对话内容。
+- 限流：内存 `RateLimiter` 覆盖注册、邮件验证码、登录/TOTP、Passkey、头像、admin 邮件测试、
+  AI 提供商写操作（30/min）、连接测试（10/min）、AI 聊天代理（60/min）
   与既有 ticket/上传/导出；跨实例限流不在 v0 范围内。
 
 ### 令牌与静态数据
@@ -105,6 +119,7 @@ SQLite 路径创建新 schema 并写入运行态默认设置；请初始化新�
 | `connectors` | `instance_uuid` PK、加密 `secret`、`origins` JSON、`created_at` |
 | `links` | Nextcloud 账号映射，`(connector_uuid, nextcloud_uid)` PK、`user_id` FK CASCADE |
 | `settings` | 单行 `id=1`，`data` JSON（注册开关、默认配额、登录方式开关、SMTP 配置与加密密码字段）、`updated_at` |
+| `user_ai_providers` | `id` PK、`user_id` FK CASCADE、`name`、`provider` CHECK(openai-compatible/ollama)、`endpoint`、`model`、`api_key_enc`（AES-256-GCM 密文，可空）、`is_default`、`created_at/updated_at`；每用户名称唯一（忽略大小写）与至多 20 项 |
 | `passkeys` | `id` PK、`user_id` FK CASCADE、`credential_id`、`credential_id_hash` UNIQUE、`public_key_cose`、`alg`、`sign_count`、`name`、`transports` JSON、`created_at/last_used_at` |
 | `recovery_codes` | `(user_id, hash)` PK、`user_id` FK CASCADE、`created_at`、`used_at` |
 | `pending_registrations` | `email` PK NOCASE、`username`、`password_hash`、`display_name`、`created_at/expires_at` |
@@ -112,7 +127,7 @@ SQLite 路径创建新 schema 并写入运行态默认设置；请初始化新�
 | `login_challenges` | `challenge_hash` PK、`user_id` FK CASCADE、`expires_at`、`attempts`、`created_at` |
 | `passkey_challenges` | `challenge_hash` PK、`purpose`、可空 `user_id`、`expires_at`、`created_at` |
 
-删除用户依赖外键 `ON DELETE CASCADE` 清理 sessions、pats、links、passkeys、
+删除用户依赖外键 `ON DELETE CASCADE` 清理 sessions、pats、links、passkeys、user_ai_providers、
 recovery_codes 与 login_challenges（头像文件由应用层删除）；email_codes、
 pending_registrations 与 passkey_challenges 按邮箱或 challenge 存储，不含用户外键，
 按过期时间失效。
@@ -158,7 +173,9 @@ pending_registrations 与 passkey_challenges 按邮箱或 challenge 存储，不
 - 生产必须显式设置独立的 `TFO_SECRET_KEY` 并通过 0600 文件/密钥管理注入，避免与
   `TFO_CONNECTOR_SECRET` 复用默认开发值；密钥轮换会使用户需重新登录、TOTP/connector
   密文需重加密或重置（v0 未实现 `kid` 轮换）；管理员 SMTP 密码同样由该密钥加密
-  （`encryptSecret`/`decryptSecret`，context `tfo-smtp-v1`），轮换后需在管理页重新保存。
+  （`encryptSecret`/`decryptSecret`，context `tfo-smtp-v1`），轮换后需在管理页重新保存；
+  用户 AI 提供商 API 密钥同样由该密钥加密（context `tfo-ai-key-v1`），轮换后解密失败返回
+  503 `E_AI_PROVIDER_KEY_UNAVAILABLE`，需在“账户设置 → AI”重新填写。
 - 首次启动管理员为第一个注册用户（`role=admin`）；生产应尽快注册管理员并在
   `/api/admin/settings` 关闭公开注册或开启邮箱验证。
 - 邮件发送按安全分类返回错误（不泄露凭据/原始异常）：未配置 400 `E_EMAIL_NOT_CONFIGURED`、

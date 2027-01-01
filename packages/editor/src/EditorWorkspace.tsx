@@ -59,6 +59,7 @@ import {
   type Permission,
   type ResolvedPageSetup,
   type Slide,
+  type SlideShape,
   type ViewApiClient,
   type WriterBlock,
   type WriterSection,
@@ -68,7 +69,7 @@ import { A11yMirror } from "./A11yMirror.tsx";
 import { actionErrorMessage } from "./account.ts";
 import { AiSidebar } from "./AiSidebar.tsx";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu.tsx";
-import { DocumentSurface, colName, paginateWriter } from "./DocumentSurface.tsx";
+import { DocumentSurface, colName, paginateWriter, shapeImageSrc, slideShapeStyle } from "./DocumentSurface.tsx";
 import { prefersReducedMotion, useFocusTrap } from "./focus.ts";
 import { useViewConnection } from "./hooks.ts";
 import {
@@ -137,8 +138,10 @@ export interface EditorWorkspaceProps {
   username?: string;
   /** CSRF token for same-origin server web-tool proxy requests. */
   csrfToken?: string;
-  /** True only when the server AI tools proxy routes are available (server mode). */
+  /** True only when server account AI/web-tool proxy routes are available (server mode). */
   serverToolsAvailable?: boolean;
+  /** Opens the account overlay (used from the AI sidebar to manage providers). */
+  onOpenAccountSettings?: () => void;
 }
 
 function isConnectionLossError(err: unknown): boolean {
@@ -586,9 +589,10 @@ function RibbonColor({
   );
 }
 
-export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username, csrfToken, serverToolsAvailable }: EditorWorkspaceProps) {
+export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username, csrfToken, serverToolsAvailable, onOpenAccountSettings }: EditorWorkspaceProps) {
   const [doc, setDoc] = useState<DocData | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
   const [navOpen, setNavOpen] = useState(mode === "desktop");
   const [a11yVisible, setA11yVisible] = useState(false);
@@ -686,6 +690,18 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     const sections = doc?.writer?.sections ?? [];
     if (!sections.some((section) => section.id === selectedSectionId)) setSelectedSectionId(FIRST_SECTION_ID);
   }, [doc, selectedSectionId]);
+
+  useEffect(() => {
+    if (selectedShapeId === null) return;
+    if (!doc || doc.kind !== "impress") {
+      setSelectedShapeId(null);
+      return;
+    }
+    const slide = doc.impress?.slides.find((s) => s.id === selectedId) ?? doc.impress?.slides[0];
+    if (!slide || !Array.isArray(slide.shapes) || !slide.shapes.some((shape) => shape.id === selectedShapeId)) {
+      setSelectedShapeId(null);
+    }
+  }, [doc, selectedId, selectedShapeId]);
 
   useEffect(() => {
     if (!isCompactRibbon || activeTab !== "layout" || doc?.kind !== "writer") setPageSettingsOpen(false);
@@ -973,16 +989,70 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     [doc?.kind, send]
   );
 
+  const writerBlock: WriterBlock | undefined =
+    doc?.kind === "writer" ? doc.writer?.blocks.find((b) => b.id === selectedId) ?? doc.writer?.blocks[0] : undefined;
+  const selectedSlide: Slide | undefined =
+    doc?.kind === "impress" ? doc.impress?.slides.find((s) => s.id === selectedId) ?? doc.impress?.slides[0] : undefined;
+  const selectedShape: SlideShape | undefined =
+    doc?.kind === "impress" && selectedSlide && selectedShapeId
+      ? selectedSlide.shapes?.find((shape) => shape.id === selectedShapeId)
+      : undefined;
+
   const updateSlide = useCallback(
     (slideId: string, patch: { title?: string; body?: string; notes?: string; layout?: string | null; background?: string | null }) =>
       send("slide.update", { slideId, ...patch }),
     [send]
   );
 
-  const writerBlock: WriterBlock | undefined =
-    doc?.kind === "writer" ? doc.writer?.blocks.find((b) => b.id === selectedId) ?? doc.writer?.blocks[0] : undefined;
-  const selectedSlide: Slide | undefined =
-    doc?.kind === "impress" ? doc.impress?.slides.find((s) => s.id === selectedId) ?? doc.impress?.slides[0] : undefined;
+  const updateShape = useCallback(
+    (slideId: string, shapeId: string, patch: Record<string, unknown>) =>
+      send("impress.updateShape", { slideId, shapeId, patch }),
+    [send]
+  );
+
+  const addShape = useCallback(
+    (slideId: string, patch?: Record<string, unknown>) => {
+      if (!doc || doc.kind !== "impress" || readonly) return;
+      const slide = doc.impress?.slides.find((s) => s.id === slideId) ?? selectedSlide;
+      if (!slide) return;
+      const existing = new Set((slide.shapes ?? []).map((shape) => shape.id));
+      let id = newId("sh");
+      while (existing.has(id)) id = newId("sh");
+      const shape: Record<string, unknown> = {
+        kind: "text-box",
+        x: 0.2,
+        y: 0.24,
+        width: 0.42,
+        height: 0.16,
+        geometry: "rect",
+        text: "",
+        ...(patch ?? {}),
+        id
+      };
+      send("impress.addShape", { slideId: slide.id, shape });
+      setSelectedId(slide.id);
+      setSelectedShapeId(id);
+    },
+    [doc, readonly, selectedSlide, send]
+  );
+
+  const deleteShape = useCallback(
+    (slideId: string, shapeId: string) => {
+      if (!doc || doc.kind !== "impress" || readonly) return;
+      send("impress.deleteShape", { slideId, shapeId });
+      setSelectedShapeId((prev) => (prev === shapeId ? null : prev));
+    },
+    [doc, readonly, send]
+  );
+
+  const addTextBox = useCallback(
+    (slideId?: string) => {
+      const target = slideId ?? selectedSlide?.id;
+      if (!target) return;
+      addShape(target, { kind: "text-box", text: "" });
+    },
+    [addShape, selectedSlide]
+  );
 
   const setTableCell = useCallback(
     (targetId: string, row: number, col: number, value: string) => send("table.setCell", { targetId, row, col, value }),
@@ -1198,10 +1268,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     }
     if (doc.kind === "impress") {
       const s = doc.impress?.slides.find((x) => x.id === selectedId) ?? doc.impress?.slides[0];
+      const shape = selectedShapeId ? s?.shapes?.find((item) => item.id === selectedShapeId) : undefined;
+      if (shape) return shape.text ?? "";
       return s ? `${s.title}\n${s.body}` : "";
     }
     return "";
-  }, [doc, selectedId]);
+  }, [doc, selectedId, selectedShapeId]);
 
   const writerPages = useMemo(() => (doc?.kind === "writer" ? paginateWriter(doc) : []), [doc]);
 
@@ -1223,6 +1295,10 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       return true;
     }
     if (doc.kind === "impress" && selectedSlide) {
+      if (selectedShape && (selectedShape.kind === "text-box" || selectedShape.kind === "shape" || selectedShape.placeholder)) {
+        updateShape(selectedSlide.id, selectedShape.id, { text: (selectedShape.text ?? "") + text });
+        return true;
+      }
       updateSlide(selectedSlide.id, { body: selectedSlide.body + text });
       return true;
     }
@@ -1249,6 +1325,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     else if (doc.kind === "calc") {
       const [r, c] = selectedId.split(",").map(Number);
       setCell(r ?? 0, c ?? 0, "", false);
+    } else if (doc.kind === "impress" && selectedSlide && selectedShape) {
+      updateShape(selectedSlide.id, selectedShape.id, { text: "" });
     }
     showToast(t("copied"));
   };
@@ -1327,6 +1405,13 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         if (!slideId) return false;
         if (classList.contains("slide-title-input")) updateSlide(slideId, { title: nextValue });
         else updateSlide(slideId, { body: nextValue });
+        return true;
+      }
+      if (classList.contains("slide-shape-input")) {
+        const slideId = el.closest<HTMLElement>("[data-slide-id]")?.dataset.slideId ?? selectedSlide?.id;
+        const shapeId = el.closest<HTMLElement>("[data-shape-id]")?.dataset.shapeId;
+        if (!slideId || !shapeId) return false;
+        updateShape(slideId, shapeId, { text: nextValue });
         return true;
       }
       if (classList.contains("slide-notes-input")) {
@@ -1532,6 +1617,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     }
     const blockHost = targetEl?.closest<HTMLElement>("[data-block-id]") ?? activeEl?.closest<HTMLElement>("[data-block-id]") ?? null;
     const blockCandidate = blockHost?.dataset.blockId;
+    if (doc.kind === "impress") {
+      const shapeHost = targetEl?.closest<HTMLElement>("[data-shape-id]") ?? activeEl?.closest<HTMLElement>("[data-shape-id]");
+      const shapeCandidate = shapeHost?.dataset.shapeId;
+      if (shapeCandidate) {
+        if (selectedSlide) setSelectedId(selectedSlide.id);
+        setSelectedShapeId(shapeCandidate);
+      }
+    }
     let writerBlockId: string | null = null;
     if (doc.kind === "writer") {
       const blocks = doc.writer?.blocks ?? [];
@@ -1671,13 +1764,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const activeFindMatch = findActiveIndex >= 0 ? (findMatches[findActiveIndex] ?? null) : null;
   findActiveRef.current = activeFindMatch;
   const activeFindKey = activeFindMatch
-    ? `${activeFindMatch.targetId}:${activeFindMatch.field ?? "text"}:${activeFindMatch.row ?? ""}:${activeFindMatch.col ?? ""}:${activeFindMatch.offset}:${activeFindMatch.length}`
+    ? `${activeFindMatch.targetId}:${activeFindMatch.field ?? "text"}:${activeFindMatch.shapeId ?? ""}:${activeFindMatch.row ?? ""}:${activeFindMatch.col ?? ""}:${activeFindMatch.offset}:${activeFindMatch.length}`
     : "";
 
   useEffect(() => {
     const match = findActiveRef.current;
     if (!match || !doc) return;
     setSelectedId(match.targetId);
+    if (match.field === "shape" && match.shapeId) setSelectedShapeId(match.shapeId);
     const frame = requestAnimationFrame(() => {
       const el = surfaceRef.current?.querySelector<HTMLElement>(".is-find-active");
       el?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
@@ -1838,7 +1932,19 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       for (const slide of doc.impress?.slides ?? []) {
         const nextSlide = nextSlides.get(slide.id);
         if (!nextSlide) continue;
-        if (slide.title !== nextSlide.title || slide.body !== nextSlide.body || (slide.notes ?? "") !== (nextSlide.notes ?? "")) {
+        if (Array.isArray(slide.shapes) && Array.isArray(nextSlide.shapes)) {
+          const nextShapes = new Map(nextSlide.shapes.map((shape) => [shape.id, shape]));
+          for (const shape of slide.shapes) {
+            const nextShape = nextShapes.get(shape.id);
+            if (!nextShape) continue;
+            if ((shape.text ?? "") !== (nextShape.text ?? "")) {
+              enqueue("impress.updateShape", { slideId: slide.id, shapeId: shape.id, patch: { text: nextShape.text ?? "" } });
+            }
+          }
+          if ((slide.notes ?? "") !== (nextSlide.notes ?? "")) {
+            enqueue("slide.update", { slideId: slide.id, notes: nextSlide.notes ?? "" });
+          }
+        } else if (slide.title !== nextSlide.title || slide.body !== nextSlide.body || (slide.notes ?? "") !== (nextSlide.notes ?? "")) {
           enqueue("slide.update", { slideId: slide.id, title: nextSlide.title, body: nextSlide.body, notes: nextSlide.notes ?? "" });
         }
       }
@@ -2148,6 +2254,15 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         const payload: Record<string, unknown> = { ...raw.payload };
         if ((kind === "writer.addBlock" || kind === "writer.insertTable") && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("b");
         if ((kind === "impress.addSlide" || kind === "impress.duplicateSlide") && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("s");
+        if (kind === "impress.addShape") {
+          if (payload.shape && typeof payload.shape === "object" && !Array.isArray(payload.shape)) {
+            const shape: Record<string, unknown> = { ...(payload.shape as Record<string, unknown>) };
+            if (typeof shape.id !== "string" || !shape.id) shape.id = newId("sh");
+            payload.shape = shape;
+          } else if (typeof payload.id !== "string" || !payload.id) {
+            payload.id = newId("sh");
+          }
+        }
         if (kind === "pdf.addPage" && (typeof payload.id !== "string" || !payload.id)) payload.id = newId("p");
         if (kind === "pdf.insertPage") {
           const page: Record<string, unknown> =
@@ -2242,6 +2357,15 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     }
     if (doc.kind === "impress") {
       list.push({ id: "add-slide", label: t("addSlide"), icon: <IconSlideAdd size={16} />, run: () => addSlide() });
+      list.push({ id: "add-text-box", label: t("addTextBox"), icon: <IconPlus size={16} />, run: () => addTextBox(selectedSlide?.id ?? selectedId) });
+      list.push({
+        id: "delete-shape",
+        label: t("deleteShape"),
+        icon: <IconTrash size={16} />,
+        run: () => {
+          if (selectedSlide && selectedShape) deleteShape(selectedSlide.id, selectedShape.id);
+        }
+      });
       list.push({ id: "dup-slide", label: t("duplicateSlide"), icon: <IconCopy size={16} />, run: duplicateSlide });
       list.push({ id: "del-slide", label: t("deleteSlide"), icon: <IconTrash size={16} />, run: () => deleteSlide(selectedSlide?.id ?? selectedId) });
       list.push({ id: "move-slide-up", label: t("moveSlideUp"), icon: <IconUndo size={16} />, run: () => moveSlide("up") });
@@ -2374,6 +2498,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           closeContextMenu({ restoreFocus: true });
           return;
         }
+        setSelectedShapeId(null);
         setFileMenuOpen(false);
         setPaletteOpen(false);
         setShortcutsOpen(false);
@@ -2394,6 +2519,21 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         setFileMenuOpen(false);
         setPaletteOpen(false);
         setShortcutsOpen(true);
+        return;
+      }
+      if (
+        doc?.kind === "impress" &&
+        selectedShapeId &&
+        !readonly &&
+        (e.key === "Delete" || e.key === "Backspace")
+      ) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        const slideId = selectedSlide?.id ?? selectedId;
+        if (!slideId) return;
+        e.preventDefault();
+        deleteShape(slideId, selectedShapeId);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2773,6 +2913,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           </RibbonGroup>
           <RibbonGroup label={t("slideGroup")}>
             {ribbonButton({ icon: <IconSlideAdd />, label: t("addSlide"), onClick: () => addSlide(), disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("addTextBox"), onClick: () => addTextBox(slide?.id ?? selectedId), disabled: readonly || !slide })}
+            {ribbonButton({ icon: <IconTrash />, label: t("deleteShape"), onClick: () => slide && selectedShape && deleteShape(slide.id, selectedShape.id), disabled: readonly || !selectedShape })}
             {ribbonButton({ icon: <IconCopy />, label: t("duplicateSlide"), onClick: duplicateSlide, disabled: readonly || !slide })}
             {ribbonButton({ icon: <IconTrash />, label: t("deleteSlide"), onClick: () => deleteSlide(slide?.id ?? selectedId), disabled: readonly || (doc.impress?.slides.length ?? 0) <= 1 })}
             {ribbonButton({ icon: <IconUndo />, label: t("moveSlideUp"), onClick: () => moveSlide("up"), disabled: readonly || !slide })}
@@ -2936,6 +3078,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         <>
           <RibbonGroup label={t("slideGroup")}>
             {ribbonButton({ icon: <IconSlideAdd />, label: t("addSlide"), onClick: () => addSlide(), disabled: readonly })}
+            {ribbonButton({ icon: <IconPlus />, label: t("addTextBox"), onClick: () => addTextBox(selectedSlide?.id ?? selectedId), disabled: readonly || !selectedSlide })}
+            {ribbonButton({ icon: <IconTrash />, label: t("deleteShape"), onClick: () => selectedSlide && selectedShape && deleteShape(selectedSlide.id, selectedShape.id), disabled: readonly || !selectedShape })}
             {ribbonButton({ icon: <IconCopy />, label: t("duplicateSlide"), onClick: duplicateSlide, disabled: readonly || !selectedSlide })}
             {ribbonButton({ icon: <IconTrash />, label: t("deleteSlide"), onClick: () => deleteSlide(selectedSlide?.id ?? selectedId), disabled: readonly || (doc.impress?.slides.length ?? 0) <= 1 })}
             {ribbonButton({ icon: <IconImpress />, label: t("present"), onClick: enterPresentation, active: presenting })}
@@ -3607,6 +3751,26 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             <button
               type="button"
               className="small"
+              onClick={() => addTextBox(selectedSlide?.id ?? selectedId)}
+              disabled={readonly || !selectedSlide}
+              aria-label={t("addTextBox")}
+              title={t("addTextBox")}
+            >
+              <IconEdit size={14} />
+            </button>
+            <button
+              type="button"
+              className="small"
+              onClick={() => selectedSlide && selectedShape && deleteShape(selectedSlide.id, selectedShape.id)}
+              disabled={readonly || !selectedShape}
+              aria-label={t("deleteShape")}
+              title={t("deleteShape")}
+            >
+              <IconTrash size={14} />
+            </button>
+            <button
+              type="button"
+              className="small"
               onClick={() => deleteSlide(selectedSlide?.id ?? selectedId)}
               disabled={readonly || slides.length <= 1}
               aria-label={t("deleteSlide")}
@@ -3778,6 +3942,27 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           shortcut: "Ctrl+U",
           disabled: readonly || !canFormatContextBlock,
           onSelect: () => handleContextFormat("underline")
+        }
+      );
+    }
+    if (doc.kind === "impress") {
+      contextMenuItems.push(
+        {
+          id: "add-text-box",
+          label: t("addTextBox"),
+          icon: <IconPlus size={16} />,
+          separatorBefore: true,
+          disabled: readonly || !selectedSlide,
+          onSelect: () => addTextBox(selectedSlide?.id ?? selectedId)
+        },
+        {
+          id: "delete-shape",
+          label: t("deleteShape"),
+          icon: <IconTrash size={16} />,
+          disabled: readonly || !selectedShape,
+          onSelect: () => {
+            if (selectedSlide && selectedShape) deleteShape(selectedSlide.id, selectedShape.id);
+          }
         }
       );
     }
@@ -4262,10 +4447,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               permission={(connectionDown ? "viewer" : permission) as Permission}
               locale={locale}
               selectedId={selectedId}
+              selectedShapeId={selectedShapeId}
               activeMatch={activeFindMatch}
               zoom={zoom}
               t={t}
               onSelect={setSelectedId}
+              onSelectShape={setSelectedShapeId}
               replaceText={replaceText}
               updateBlock={updateBlock}
               addBlockAfter={addBlockAfter}
@@ -4273,8 +4460,21 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               setCell={setCell}
               setTableCell={setTableCell}
               updateSlide={updateSlide}
+              updateShape={updateShape}
+              addShape={addShape}
+              deleteShape={deleteShape}
             />
-            <A11yMirror doc={doc} selectedId={selectedId} onSelect={setSelectedId} t={t} />
+            <A11yMirror
+              doc={doc}
+              selectedId={selectedId}
+              selectedShapeId={selectedShapeId}
+              onSelect={setSelectedId}
+              onSelectShape={(slideId, shapeId) => {
+                setSelectedId(slideId);
+                setSelectedShapeId(shapeId);
+              }}
+              t={t}
+            />
           </div>
         </main>
 
@@ -4311,6 +4511,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           readOnly={permissionReadonly}
           csrfToken={csrfToken}
           serverToolsAvailable={Boolean(serverToolsAvailable)}
+          onOpenAccountSettings={onOpenAccountSettings}
           onExecuteCommands={executeAiCommands}
         />
 
@@ -4525,18 +4726,37 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         return (
           <div className="presentation-overlay" role="dialog" aria-modal="true" aria-label={t("present")} ref={presentationRef} tabIndex={-1}>
             <div
-              className="presentation-slide"
+              className={`presentation-slide${Array.isArray(slide.shapes) ? " has-shapes" : ""}`}
               data-layout={slide.layout ?? "title-content"}
               style={slide.background ? { background: slide.background } : undefined}
             >
               <div className="presentation-accent" aria-hidden="true" />
-              <h2>{slide.title || t("slideTitle")}</h2>
-              {slide.body && (
-                <div className="presentation-body">
-                  {slide.body.split("\n").filter(Boolean).map((line, i) => (
-                    <p key={i}>{line}</p>
-                  ))}
+              {Array.isArray(slide.shapes) ? (
+                <div className="presentation-shapes">
+                  {slide.shapes.map((shape) => {
+                    const imageSrc = shape.kind === "image" ? shapeImageSrc(shape) : undefined;
+                    return (
+                      <div key={shape.id} className={`presentation-shape slide-shape-${shape.kind}`} style={slideShapeStyle(shape)}>
+                        {shape.kind === "image" ? (
+                          imageSrc ? <img className="slide-shape-image" src={imageSrc} alt={shape.name ?? ""} /> : null
+                        ) : (
+                          <span>{shape.text ?? shape.name ?? ""}</span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+              ) : (
+                <>
+                  <h2>{slide.title || t("slideTitle")}</h2>
+                  {slide.body && (
+                    <div className="presentation-body">
+                      {slide.body.split("\n").filter(Boolean).map((line, i) => (
+                        <p key={i}>{line}</p>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
               {slide.notes && <p className="presentation-notes">{slide.notes}</p>}
             </div>

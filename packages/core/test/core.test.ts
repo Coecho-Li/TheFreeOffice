@@ -230,10 +230,12 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
     "table.setCell", "table.addRow", "table.deleteRow",
     "table.addColumn", "table.deleteColumn", "calc.set", "calc.format", "calc.insertRows", "calc.deleteRows",
     "calc.insertCols", "calc.deleteCols", "slide.update", "impress.addSlide", "impress.deleteSlide",
-    "impress.insertSlide", "impress.moveSlide", "impress.duplicateSlide", "pdf.addPage", "pdf.insertPage",
+    "impress.insertSlide", "impress.moveSlide", "impress.duplicateSlide",
+    "impress.addShape", "impress.updateShape", "impress.deleteShape",
+    "pdf.addPage", "pdf.insertPage",
     "pdf.deletePage", "pdf.movePage", "doc.setTitle", "doc.find", "doc.replace", "undo", "redo"
   ];
-  assert.equal(DOCUMENT_COMMAND_KINDS.length, 40);
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 43);
   assert.deepEqual([...DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
   assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
 

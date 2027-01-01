@@ -23,13 +23,22 @@ import {
 } from "@tfo/core";
 import { AuthStore, normalizeEmail, type AuthContext, type Session, type User as AccountUser } from "./auth.ts";
 import { aiToolsConfigPayload, runWebSearch } from "./ai-web.ts";
+import {
+  AI_KEY_SECRET_CONTEXT,
+  publicAiProvider,
+  runAiProviderChat,
+  ensureUniqueProviderName,
+  testAiProviderConnection,
+  validateAiProviderInput,
+  validateAiProxyChatRequest
+} from "./ai-provider.ts";
 import { fetchWebPage, WEB_FETCH_MAX_CHARS } from "./web-fetch.ts";
 import { AuditLog } from "./audit.ts";
 import { loadConfig, type ServerConfig } from "./config.ts";
 import { AuthDatabase, SqliteAuthRepository } from "./db.ts";
 import { LockManager } from "./locks.ts";
 import { MailService, mailError, type MailTestResult, type SmtpTransportConfig } from "./mail.ts";
-import type { PasskeyCredential, SmtpSecurity, SmtpSettings } from "./models.ts";
+import { AI_PROVIDER_LIMITS, type PasskeyCredential, type SmtpSecurity, type SmtpSettings, type UserAiProviderRecord } from "./models.ts";
 import { SettingsStore, applySettingsPatchDetailed, applySmtpPatchDetailed, parseFromHeader } from "./settings.ts";
 import { DocumentStore } from "./store.ts";
 import { buildOtpauthUrl, decryptSecret, encryptSecret, generateTotpSecret, verifyTotp } from "./totp.ts";
@@ -202,7 +211,26 @@ function statusForError(err: unknown): number {
     E_WEB_FETCH_REDIRECT_LOOP: 502,
     E_WEB_FETCH_REDIRECT_INVALID: 502,
     E_WEB_FETCH_INVALID_CONTENT: 502,
-    E_WEB_FETCH_UNAVAILABLE: 503
+    E_WEB_FETCH_UNAVAILABLE: 503,
+    E_AI_PROVIDER_NOT_FOUND: 404,
+    E_AI_PROVIDER_NAME_EXISTS: 409,
+    E_AI_PROVIDER_NAME_INVALID: 400,
+    E_AI_PROVIDER_KIND_INVALID: 400,
+    E_AI_PROVIDER_ENDPOINT_INVALID: 400,
+    E_AI_PROVIDER_MODEL_INVALID: 400,
+    E_AI_PROVIDER_KEY_INVALID: 400,
+    E_AI_PROVIDER_KEY_REQUIRED: 400,
+    E_AI_PROVIDER_KEY_UNAVAILABLE: 503,
+    E_AI_PROVIDER_LIMIT: 409,
+    E_AI_PROVIDER_UNCONFIGURED: 400,
+    E_AI_PROVIDER_AUTH_FAILED: 502,
+    E_AI_PROVIDER_RATE_LIMITED: 429,
+    E_AI_REQUEST_INVALID: 400,
+    E_AI_REQUEST_TOO_LARGE: 413,
+    E_AI_UPSTREAM_FAILED: 502,
+    E_AI_UPSTREAM_TIMEOUT: 504,
+    E_AI_UPSTREAM_INVALID_RESPONSE: 502,
+    E_AI_UPSTREAM_RESPONSE_TOO_LARGE: 502
   };
   return map[e.code ?? ""] ?? 500;
 }
@@ -247,6 +275,29 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
 
   function encryptSmtpPassword(password: string): string {
     return encryptSecret(password, secretMaterial, SMTP_SECRET_CONTEXT);
+  }
+
+  function encryptAiProviderKey(apiKey: string): string {
+    return encryptSecret(apiKey, secretMaterial, AI_KEY_SECRET_CONTEXT);
+  }
+
+  function decryptAiProviderKey(encrypted: string): string {
+    try {
+      const value = decryptSecret(encrypted, secretMaterial, AI_KEY_SECRET_CONTEXT);
+      if (!value) throw new Error("empty secret");
+      return value;
+    } catch {
+      throw tfo(503, "E_AI_PROVIDER_KEY_UNAVAILABLE", "Stored AI provider key could not be decrypted; re-enter it in Account settings");
+    }
+  }
+
+  function aiProxyRuntimeConfig() {
+    return {
+      timeoutMs: config.aiProxy.timeoutMs,
+      maxRequestBytes: config.aiProxy.maxRequestBytes,
+      maxResponseBytes: config.aiProxy.maxResponseBytes,
+      ...(config.aiProxy.fetchImpl ? { fetchImpl: config.aiProxy.fetchImpl } : {})
+    };
   }
 
   function decryptStoredSmtpPassword(): string | undefined {
@@ -299,7 +350,10 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     avatar: new RateLimiter(20, 60_000),
     mailTest: new RateLimiter(10, 60_000),
     aiWebSearch: new RateLimiter(30, 60_000),
-    aiWebFetch: new RateLimiter(20, 60_000)
+    aiWebFetch: new RateLimiter(20, 60_000),
+    aiProviderWrite: new RateLimiter(30, 60_000),
+    aiProviderTest: new RateLimiter(10, 60_000),
+    aiChat: new RateLimiter(60, 60_000)
   };
 
   function effectiveQuota(userId: string): number {
@@ -1476,6 +1530,267 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       const updated = removeAvatar(user);
       audit.append({ action: "account.avatar.delete", actor: user.id, outcome: "allow", ip });
       sendJson(res, 200, { user: authResponseUser(updated), avatarUrl: null });
+      return true;
+    }
+
+    // ----- Per-user AI provider profiles (encrypted keys, write-only) -----
+    if (path === "/api/account/ai/providers" && method === "GET") {
+      const list = repo.listUserAiProviders(user.id);
+      const def = list.find((p) => p.isDefault) ?? list[0];
+      sendJson(res, 200, {
+        providers: list.map(publicAiProvider),
+        defaultProfileId: def ? def.id : null,
+        maxProviders: AI_PROVIDER_LIMITS.maxProfilesPerUser
+      });
+      return true;
+    }
+    if (path === "/api/account/ai/providers" && method === "POST") {
+      if (!limiters.aiProviderWrite.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI provider updates, try later");
+      const body = await readJson<Record<string, unknown>>(req, 32 * 1024);
+      if (body.isDefault !== undefined && typeof body.isDefault !== "boolean") {
+        throw tfo(400, "E_INVALID_PAYLOAD", "isDefault must be a boolean");
+      }
+      const existing = repo.listUserAiProviders(user.id);
+      if (existing.length >= AI_PROVIDER_LIMITS.maxProfilesPerUser) {
+        throw tfo(409, "E_AI_PROVIDER_LIMIT", `At most ${AI_PROVIDER_LIMITS.maxProfilesPerUser} AI provider profiles are allowed per account`);
+      }
+      const input = validateAiProviderInput(body, { partial: false });
+      ensureUniqueProviderName(existing, input.name);
+      const now = Date.now();
+      const record: UserAiProviderRecord = {
+        id: `aip_${randomToken(12)}`,
+        userId: user.id,
+        name: input.name,
+        provider: input.provider,
+        endpoint: input.endpoint,
+        model: input.model,
+        ...(input.apiKeyAction === "set" && input.apiKey !== undefined ? { apiKeyEnc: encryptAiProviderKey(input.apiKey) } : {}),
+        isDefault: false,
+        createdAt: now,
+        updatedAt: now
+      };
+      repo.insertUserAiProvider(record);
+      const makeDefault = existing.length === 0 || body.isDefault === true;
+      if (makeDefault) repo.setDefaultUserAiProvider(user.id, record.id);
+      const saved = repo.findUserAiProvider(user.id, record.id) ?? { ...record, isDefault: makeDefault };
+      audit.append({
+        action: "account.ai.provider.create",
+        actor: user.id,
+        target: record.id,
+        outcome: "allow",
+        ip,
+        metadata: { provider: saved.provider, apiKeySet: Boolean(saved.apiKeyEnc), isDefault: saved.isDefault }
+      });
+      sendJson(res, 201, { provider: publicAiProvider(saved) });
+      return true;
+    }
+    const aiProviderDefaultMatch = /^\/api\/account\/ai\/providers\/([^/]+)\/default$/.exec(path);
+    if (aiProviderDefaultMatch && (method === "POST" || method === "PUT")) {
+      if (!limiters.aiProviderWrite.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI provider updates, try later");
+      const id = decodeURIComponent(aiProviderDefaultMatch[1]!);
+      const current = repo.findUserAiProvider(user.id, id);
+      if (!current) throw tfo(404, "E_AI_PROVIDER_NOT_FOUND", "AI provider not found");
+      repo.setDefaultUserAiProvider(user.id, id);
+      const updated = repo.findUserAiProvider(user.id, id) ?? { ...current, isDefault: true };
+      audit.append({
+        action: "account.ai.provider.default",
+        actor: user.id,
+        target: id,
+        outcome: "allow",
+        ip,
+        metadata: { provider: updated.provider }
+      });
+      sendJson(res, 200, { ok: true, provider: publicAiProvider(updated) });
+      return true;
+    }
+    const aiProviderTestMatch = /^\/api\/account\/ai\/providers\/([^/]+)\/test$/.exec(path);
+    if (aiProviderTestMatch && method === "POST") {
+      if (!limiters.aiProviderTest.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI provider tests, try later");
+      const id = decodeURIComponent(aiProviderTestMatch[1]!);
+      const current = repo.findUserAiProvider(user.id, id);
+      if (!current) throw tfo(404, "E_AI_PROVIDER_NOT_FOUND", "AI provider not found");
+      if (current.provider === "openai-compatible" && !current.apiKeyEnc) {
+        throw tfo(400, "E_AI_PROVIDER_KEY_REQUIRED", "API key is required for OpenAI-compatible endpoints");
+      }
+      try {
+        const apiKey = current.apiKeyEnc ? decryptAiProviderKey(current.apiKeyEnc) : undefined;
+        const result = await testAiProviderConnection({
+          profile: current,
+          ...(apiKey !== undefined ? { apiKey } : {}),
+          config: aiProxyRuntimeConfig()
+        });
+        audit.append({
+          action: "account.ai.provider.test",
+          actor: user.id,
+          target: id,
+          outcome: "allow",
+          ip,
+          metadata: { provider: current.provider }
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code ?? "error";
+        audit.append({
+          action: "account.ai.provider.test",
+          actor: user.id,
+          target: id,
+          outcome: "deny",
+          reason: code,
+          ip,
+          metadata: { provider: current.provider }
+        });
+        throw err;
+      }
+      return true;
+    }
+    const aiProviderMatch = /^\/api\/account\/ai\/providers\/([^/]+)$/.exec(path);
+    if (aiProviderMatch) {
+      const id = decodeURIComponent(aiProviderMatch[1]!);
+      if (method === "GET") {
+        const current = repo.findUserAiProvider(user.id, id);
+        if (!current) throw tfo(404, "E_AI_PROVIDER_NOT_FOUND", "AI provider not found");
+        sendJson(res, 200, { provider: publicAiProvider(current) });
+        return true;
+      }
+      if (method === "PATCH" || method === "PUT") {
+        if (!limiters.aiProviderWrite.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI provider updates, try later");
+        const current = repo.findUserAiProvider(user.id, id);
+        if (!current) throw tfo(404, "E_AI_PROVIDER_NOT_FOUND", "AI provider not found");
+        const body = await readJson<Record<string, unknown>>(req, 32 * 1024);
+        if (body.isDefault !== undefined && typeof body.isDefault !== "boolean") {
+          throw tfo(400, "E_INVALID_PAYLOAD", "isDefault must be a boolean");
+        }
+        const input = validateAiProviderInput(body, { partial: true, existing: current });
+        ensureUniqueProviderName(repo.listUserAiProviders(user.id), input.name, current.id);
+        const fields: string[] = [];
+        if (input.name !== current.name) fields.push("name");
+        if (input.provider !== current.provider) fields.push("provider");
+        if (input.endpoint !== current.endpoint) fields.push("endpoint");
+        if (input.model !== current.model) fields.push("model");
+        let apiKeyEnc: string | undefined = current.apiKeyEnc;
+        if (input.apiKeyAction === "set" && input.apiKey !== undefined) {
+          apiKeyEnc = encryptAiProviderKey(input.apiKey);
+          fields.push("apiKey");
+        } else if (input.apiKeyAction === "clear") {
+          apiKeyEnc = undefined;
+          fields.push("apiKey");
+        }
+        const updated: UserAiProviderRecord = {
+          id: current.id,
+          userId: current.userId,
+          name: input.name,
+          provider: input.provider,
+          endpoint: input.endpoint,
+          model: input.model,
+          ...(apiKeyEnc ? { apiKeyEnc } : {}),
+          isDefault: current.isDefault,
+          createdAt: current.createdAt,
+          updatedAt: Date.now()
+        };
+        repo.updateUserAiProvider(updated);
+        if (body.isDefault === true) {
+          repo.setDefaultUserAiProvider(user.id, current.id);
+          fields.push("isDefault");
+        }
+        const saved = repo.findUserAiProvider(user.id, current.id) ?? updated;
+        audit.append({
+          action: "account.ai.provider.update",
+          actor: user.id,
+          target: current.id,
+          outcome: "allow",
+          ip,
+          metadata: { provider: saved.provider, fields: fields.join(",") || "none" }
+        });
+        sendJson(res, 200, { provider: publicAiProvider(saved) });
+        return true;
+      }
+      if (method === "DELETE") {
+        if (!limiters.aiProviderWrite.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI provider updates, try later");
+        const current = repo.findUserAiProvider(user.id, id);
+        if (!current) throw tfo(404, "E_AI_PROVIDER_NOT_FOUND", "AI provider not found");
+        const removed = repo.deleteUserAiProvider(user.id, id);
+        let defaultProfileId: string | null = null;
+        if (removed) {
+          const remaining = repo.listUserAiProviders(user.id);
+          if (remaining.length > 0 && !remaining.some((p) => p.isDefault)) {
+            repo.setDefaultUserAiProvider(user.id, remaining[0]!.id);
+          }
+          const after = repo.listUserAiProviders(user.id);
+          const def = after.find((p) => p.isDefault) ?? after[0];
+          defaultProfileId = def ? def.id : null;
+        }
+        audit.append({
+          action: "account.ai.provider.delete",
+          actor: user.id,
+          target: id,
+          outcome: removed ? "allow" : "deny",
+          ip,
+          metadata: { wasDefault: current.isDefault }
+        });
+        sendJson(res, 200, { ok: removed, defaultProfileId });
+        return true;
+      }
+    }
+    if (path === "/api/account/ai/chat" && method === "POST") {
+      if (!limiters.aiChat.check(user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many AI chat requests, try later");
+      let body: unknown;
+      try {
+        body = await readJson<Record<string, unknown>>(req, config.aiProxy.maxRequestBytes);
+      } catch (err) {
+        if ((err as { status?: number } | null)?.status === 413) {
+          throw tfo(413, "E_AI_REQUEST_TOO_LARGE", "AI request is too large");
+        }
+        throw err;
+      }
+      const input = validateAiProxyChatRequest(body);
+      const list = repo.listUserAiProviders(user.id);
+      const profile = input.profileId
+        ? list.find((p) => p.id === input.profileId)
+        : list.find((p) => p.isDefault) ?? list[0];
+      if (!profile) {
+        audit.append({ action: "ai.chat", actor: user.id, outcome: "deny", reason: "no_provider", ip });
+        throw tfo(400, "E_AI_PROVIDER_UNCONFIGURED", "No AI provider is configured for this account; configure one in Account settings");
+      }
+      const metadata = {
+        providerId: profile.id,
+        provider: profile.provider,
+        messages: input.messages.length,
+        tools: input.tools?.length ?? 0
+      };
+      if (profile.provider === "openai-compatible" && !profile.apiKeyEnc) {
+        audit.append({ action: "ai.chat", actor: user.id, target: profile.id, outcome: "deny", reason: "key_required", ip });
+        throw tfo(400, "E_AI_PROVIDER_KEY_REQUIRED", "API key is required for OpenAI-compatible endpoints");
+      }
+      try {
+        const apiKey = profile.apiKeyEnc ? decryptAiProviderKey(profile.apiKeyEnc) : undefined;
+        const result = await runAiProviderChat({
+          profile,
+          ...(apiKey !== undefined ? { apiKey } : {}),
+          request: input,
+          config: aiProxyRuntimeConfig()
+        });
+        audit.append({
+          action: "ai.chat",
+          actor: user.id,
+          target: profile.id,
+          outcome: "allow",
+          ip,
+          metadata
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code ?? "error";
+        audit.append({
+          action: "ai.chat",
+          actor: user.id,
+          target: profile.id,
+          outcome: "deny",
+          reason: code,
+          ip,
+          metadata
+        });
+        throw err;
+      }
       return true;
     }
     return false;

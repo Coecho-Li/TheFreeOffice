@@ -53,7 +53,7 @@
     },
     {
       "id": "agent.full-command-catalog",
-      "expected": "AI allowlist equals DOCUMENT_COMMAND_KINDS (40 commands) including table/page/calc/impress/pdf operations, the five Writer page/section commands and doc.find/doc.replace",
+      "expected": "AI allowlist equals DOCUMENT_COMMAND_KINDS (43 commands) including table/page/calc/impress/pdf/shape operations, the five Writer page/section commands and doc.find/doc.replace",
       "evidence": "packages/core/test/core.test.ts, packages/core/test/find-replace.test.ts"
     },
     {
@@ -68,12 +68,12 @@
     },
     {
       "id": "agent.page-format-commands",
-      "expected": "Extended writer.setPageSetup and new Writer page/section commands stay inside the 40-command allowlist and permission checks; prompts require real sectionId/afterId/id values and forbid modifying AI settings, accounts, permissions or sharing",
+      "expected": "Extended writer.setPageSetup and new Writer page/section commands stay inside the 43-command allowlist and permission checks; prompts require real sectionId/afterId/id values and forbid modifying AI settings, accounts, permissions or sharing",
       "evidence": "packages/core/test/page-format.test.ts, packages/core/test/core.test.ts"
     },
     {
       "id": "agent.find-replace-commands",
-      "expected": "doc.find (read-only) and doc.replace (atomic replace) stay inside the 40-command allowlist and permission checks; prompt guide documents options, literal replacement and no-op semantics; invalid regex rejects E_INVALID_PATTERN",
+      "expected": "doc.find (read-only) and doc.replace (atomic replace) stay inside the 43-command allowlist and permission checks; prompt guide documents options, literal replacement and no-op semantics; invalid regex rejects E_INVALID_PATTERN",
       "evidence": "packages/core/test/find-replace.test.ts, packages/core/src/ai.ts"
     },
     {
@@ -115,6 +115,21 @@
       "id": "agent.tools-ui-privacy-and-host-degrade",
       "expected": "Sidebar date/time default on, web search/fetch default off with explicit opt-in and privacy notice, tool running/done/error/cancelled display (11/12/13px, no gradient/glow), stop/cancel button, localized errors, Host/local mode disables unavailable web tools gracefully and falls back to single-turn",
       "evidence": "packages/editor/src/AiSidebar.tsx, packages/editor/src/editor.css, packages/core/src/i18n.ts"
+    },
+    {
+      "id": "agent.account-ai-providers",
+      "expected": "Per-user AI provider profiles support multiple openai-compatible/ollama entries with name/endpoint/model validation, default selection and automatic fallback after delete, encrypted write-only API keys (AES-256-GCM context tfo-ai-key-v1, apiKeySet only), cookie+CSRF-only access (PAT rejected), account isolation, per-user limits, connection test without document content, rate limits and audit metadata without keys/URL queries",
+      "evidence": "apps/server/test/account-ai.test.ts, apps/server/src/ai-provider.ts, spec/server-api-v0.md"
+    },
+    {
+      "id": "agent.account-ai-proxy",
+      "expected": "POST /api/account/ai/chat proxies v0 single-turn and v1 tool-loop requests with decrypted server-side keys (never returned to browser), redirect disabled, timeout/request/response size limits, upstream 401/403/429/408/5xx/malformed/oversized error mapping, normalized {content,toolCalls}, and no conversation or key logging",
+      "evidence": "apps/server/test/account-ai.test.ts, packages/core/test/ai-tools.test.ts, spec/ai-agent-v1-tools.md"
+    },
+    {
+      "id": "agent.account-ai-legacy-key-cleanup",
+      "expected": "Browser no longer stores or reads long-lived AI provider keys/config; legacy localStorage tfo-ai-config and sessionStorage tfo-ai-key are cleared and UI points users to Account settings -> AI, while attribution/language/selected profile stay session-scoped",
+      "evidence": "packages/editor/src/AiSidebar.tsx, packages/editor/src/AccountAi.tsx, packages/core/src/i18n.ts"
     }
   ]
 }

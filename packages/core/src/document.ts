@@ -4,6 +4,16 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type DocumentCommandResult, type FindCapabilities, type FindMatch, type FindOptions, type FindResult, type InputCommand, type InputKind, type ReplaceResult, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterSection, type WriterSectionStartType } from "./types.ts";
+import {
+  applySlideShapePatch,
+  effectiveSlideShapes,
+  ensureSlideShapes,
+  fullShapePatch,
+  sanitizeSlideShape,
+  sanitizeSlideShapes,
+  syncSlideProjection,
+  upsertPlaceholderShape
+} from "./impress.ts";
 import { evaluatedCellText } from "./calc.ts";
 import { aiIdentityUsername } from "./identity.ts";
 import {
@@ -95,7 +105,8 @@ export interface ApplyResult {
 
 interface ScopedTextField {
   targetId: string;
-  field: "text" | "title" | "body" | "notes";
+  field: "text" | "title" | "body" | "notes" | "shape";
+  shapeId?: string;
   row?: number;
   col?: number;
   get: () => string;
@@ -398,22 +409,40 @@ function listSearchFields(doc: DocData): ScopedTextField[] {
   }
   if (doc.kind === "impress" && doc.impress) {
     for (const slide of doc.impress.slides) {
-      fields.push({
-        targetId: slide.id,
-        field: "title",
-        get: () => slide.title,
-        set: (value) => {
-          slide.title = value;
+      if (Array.isArray(slide.shapes)) {
+        // Shape-based slides expose real shape text (stable per-shape IDs) so
+        // find/replace and UI highlighting never double-report projections.
+        for (const shape of slide.shapes) {
+          if (typeof shape.text !== "string") continue;
+          fields.push({
+            targetId: slide.id,
+            field: "shape",
+            shapeId: shape.id,
+            get: () => shape.text ?? "",
+            set: (value) => {
+              shape.text = value;
+              syncSlideProjection(slide);
+            }
+          });
         }
-      });
-      fields.push({
-        targetId: slide.id,
-        field: "body",
-        get: () => slide.body,
-        set: (value) => {
-          slide.body = value;
-        }
-      });
+      } else {
+        fields.push({
+          targetId: slide.id,
+          field: "title",
+          get: () => slide.title,
+          set: (value) => {
+            slide.title = value;
+          }
+        });
+        fields.push({
+          targetId: slide.id,
+          field: "body",
+          get: () => slide.body,
+          set: (value) => {
+            slide.body = value;
+          }
+        });
+      }
       fields.push({
         targetId: slide.id,
         field: "notes",
@@ -440,8 +469,8 @@ function listSearchFields(doc: DocData): ScopedTextField[] {
   return fields;
 }
 
-function locationKey(targetId: string, field: string | undefined, row?: number, col?: number): string {
-  return `${targetId}\u0000${field ?? "text"}\u0000${row ?? ""}\u0000${col ?? ""}`;
+function locationKey(targetId: string, field: string | undefined, row?: number, col?: number, shapeId?: string): string {
+  return `${targetId}\u0000${field ?? "text"}\u0000${row ?? ""}\u0000${col ?? ""}\u0000${shapeId ?? ""}`;
 }
 
 function collectMatches(doc: DocData, parsed: ParsedFindPayload): FindMatch[] {
@@ -468,6 +497,7 @@ function collectMatches(doc: DocData, parsed: ParsedFindPayload): FindMatch[] {
       matches.push({
         targetId: field.targetId,
         ...(field.field !== "text" ? { field: field.field } : {}),
+        ...(field.shapeId !== undefined ? { shapeId: field.shapeId } : {}),
         ...(field.row !== undefined ? { row: field.row } : {}),
         ...(field.col !== undefined ? { col: field.col } : {}),
         offset: start,
@@ -676,6 +706,11 @@ function sanitizeSlide(raw: Record<string, unknown>, fallbackId?: string): Slide
   const slide: Slide = { id, title: String(raw.title ?? "").slice(0, 2000), body: String(raw.body ?? "").slice(0, 100_000), notes: String(raw.notes ?? "").slice(0, 100_000) };
   if (typeof raw.layout === "string" && SLIDE_LAYOUTS.includes(raw.layout as SlideLayout)) slide.layout = raw.layout as SlideLayout;
   if (validColor(raw.background)) slide.background = raw.background;
+  if (raw.shapes !== undefined) {
+    slide.shapes = sanitizeSlideShapes(raw.shapes);
+    // Shape slides always keep title/body as derived compatibility projections.
+    syncSlideProjection(slide);
+  }
   return slide;
 }
 
@@ -1332,9 +1367,7 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       const slideId = String(payload.slideId ?? "");
       const slide = doc.impress.slides.find((s) => s.id === slideId);
       if (!slide) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
-      const previous: Slide = { ...slide };
-      if (typeof payload.title === "string") slide.title = payload.title.slice(0, 2000);
-      if (typeof payload.body === "string") slide.body = payload.body.slice(0, 100_000);
+      const previous: Slide = structuredClone(slide);
       if (typeof payload.notes === "string") slide.notes = payload.notes.slice(0, 100_000);
       if (payload.layout === null || payload.layout === "") delete slide.layout;
       else if (payload.layout !== undefined) {
@@ -1346,9 +1379,40 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
         if (!validColor(payload.background)) throw new TfoError("E_INVALID_PAYLOAD", "Invalid background color");
         slide.background = payload.background;
       }
+      if (payload.shapes !== undefined) {
+        if (payload.shapes === null) delete slide.shapes;
+        else {
+          slide.shapes = sanitizeSlideShapes(payload.shapes);
+          syncSlideProjection(slide);
+        }
+      }
+      if (payload.title !== undefined || payload.body !== undefined) {
+        if (Array.isArray(slide.shapes)) {
+          // Shape slides keep title/body as projections of real placeholder boxes.
+          // Only touch placeholder shapes when the requested projection actually
+          // changes; this keeps inverse payloads (which carry the prior slide)
+          // from materializing duplicate placeholders for non-placeholder text.
+          const requestedTitle = typeof payload.title === "string" ? payload.title.slice(0, 2000) : undefined;
+          const requestedBody = typeof payload.body === "string" ? payload.body.slice(0, 100_000) : undefined;
+          let touched = false;
+          if (requestedTitle !== undefined && requestedTitle !== slide.title) {
+            upsertPlaceholderShape(slide, "title", requestedTitle);
+            touched = true;
+          }
+          if (requestedBody !== undefined && requestedBody !== slide.body) {
+            upsertPlaceholderShape(slide, "body", requestedBody);
+            touched = true;
+          }
+          if (touched) syncSlideProjection(slide);
+        } else {
+          if (typeof payload.title === "string") slide.title = payload.title.slice(0, 2000);
+          if (typeof payload.body === "string") slide.body = payload.body.slice(0, 100_000);
+        }
+      }
       const inversePayload: Record<string, unknown> = { slideId, title: previous.title, body: previous.body, notes: previous.notes ?? "" };
       inversePayload.layout = previous.layout ?? null;
       inversePayload.background = previous.background ?? null;
+      inversePayload.shapes = previous.shapes ? structuredClone(previous.shapes) : null;
       return { doc, inverse: "slide.update", inversePayload, changed: { targetId: slideId } };
     }
     case "impress.addSlide": {
@@ -1358,17 +1422,34 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       if (afterId && index === 0) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${afterId}`);
       const explicitId = typeof payload.id === "string" && payload.id ? payload.id : undefined;
       if (explicitId && doc.impress.slides.some((s) => s.id === explicitId)) throw new TfoError("E_INVALID_PAYLOAD", "Duplicate slide id");
-      const slide = sanitizeSlide(
-        {
-          id: explicitId ?? newId("s"),
-          title: payload.title ?? "New slide",
-          body: payload.body ?? "",
-          notes: payload.notes ?? "",
-          layout: payload.layout,
-          background: payload.background
-        },
-        explicitId ?? newId("s")
-      );
+      const slideId = explicitId ?? newId("s");
+      const rawSlide: Record<string, unknown> = {
+        id: slideId,
+        notes: payload.notes ?? "",
+        layout: payload.layout,
+        background: payload.background
+      };
+      if (payload.shapes !== undefined) {
+        rawSlide.shapes = payload.shapes;
+      } else {
+        rawSlide.title = payload.title ?? "New slide";
+        rawSlide.body = payload.body ?? "";
+      }
+      const slide = sanitizeSlide(rawSlide, slideId);
+      if (payload.shapes !== undefined) {
+        const requestedTitle = typeof payload.title === "string" ? payload.title.slice(0, 2000) : undefined;
+        const requestedBody = typeof payload.body === "string" ? payload.body.slice(0, 100_000) : undefined;
+        let touched = false;
+        if (requestedTitle !== undefined && requestedTitle !== slide.title) {
+          upsertPlaceholderShape(slide, "title", requestedTitle);
+          touched = true;
+        }
+        if (requestedBody !== undefined && requestedBody !== slide.body) {
+          upsertPlaceholderShape(slide, "body", requestedBody);
+          touched = true;
+        }
+        if (touched) syncSlideProjection(slide);
+      }
       doc.impress.slides.splice(Math.max(0, index), 0, slide);
       return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: slide.id }, changed: { targetId: slide.id } };
     }
@@ -1415,6 +1496,84 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       copy.id = explicitId ?? newId("s");
       doc.impress.slides.splice(index + 1, 0, copy);
       return { doc, inverse: "impress.deleteSlide", inversePayload: { slideId: copy.id }, changed: { targetId: copy.id } };
+    }
+    case "impress.addShape": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.addShape requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const slide = doc.impress.slides.find((s) => s.id === slideId);
+      if (!slide) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      let raw: Record<string, unknown>;
+      if (payload.shape !== undefined) {
+        if (!isPlainObject(payload.shape)) throw new TfoError("E_INVALID_PAYLOAD", "shape must be an object");
+        raw = { ...(payload.shape as Record<string, unknown>) };
+      } else {
+        raw = { ...payload };
+        delete raw.slideId;
+        delete raw.index;
+      }
+      if (typeof raw.id !== "string" || !raw.id) {
+        raw.id = typeof payload.id === "string" && payload.id ? payload.id : newId("sh");
+      }
+      delete raw.slideId;
+      delete raw.index;
+      const shapes = ensureSlideShapes(slide);
+      if (shapes.some((shape) => shape.id === raw.id)) throw new TfoError("E_INVALID_PAYLOAD", `Duplicate shape id: ${String(raw.id)}`);
+      const shape = sanitizeSlideShape(raw);
+      const index = clamp(Number(payload.index ?? shapes.length), 0, shapes.length);
+      shapes.splice(index, 0, shape);
+      syncSlideProjection(slide);
+      return {
+        doc,
+        inverse: "impress.deleteShape",
+        inversePayload: { slideId, shapeId: shape.id },
+        changed: { targetId: slideId }
+      };
+    }
+    case "impress.updateShape": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.updateShape requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const slide = doc.impress.slides.find((s) => s.id === slideId);
+      if (!slide) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      const shapeId = String(payload.shapeId ?? "");
+      const shapes = ensureSlideShapes(slide);
+      const index = shapes.findIndex((shape) => shape.id === shapeId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Shape not found: ${shapeId}`);
+      const previous = structuredClone(shapes[index]!);
+      const patch: Record<string, unknown> = isPlainObject(payload.patch) ? { ...(payload.patch as Record<string, unknown>) } : {};
+      for (const key of [
+        "kind", "name", "placeholder", "x", "y", "width", "height", "rotation", "geometry", "fill", "stroke",
+        "strokeWidth", "text", "fontSize", "bold", "italic", "underline", "align", "color", "verticalAlign", "image", "rawXml"
+      ]) {
+        if (Object.prototype.hasOwnProperty.call(payload, key)) patch[key] = payload[key];
+      }
+      const next = structuredClone(previous);
+      applySlideShapePatch(next, patch);
+      shapes[index] = next;
+      syncSlideProjection(slide);
+      return {
+        doc,
+        inverse: "impress.updateShape",
+        inversePayload: { slideId, shapeId, patch: fullShapePatch(previous) },
+        changed: { targetId: slideId }
+      };
+    }
+    case "impress.deleteShape": {
+      if (doc.kind !== "impress" || !doc.impress) throw new TfoError("E_TARGET_NOT_FOUND", "impress.deleteShape requires impress");
+      const slideId = String(payload.slideId ?? "");
+      const slide = doc.impress.slides.find((s) => s.id === slideId);
+      if (!slide) throw new TfoError("E_TARGET_NOT_FOUND", `Slide not found: ${slideId}`);
+      const shapeId = String(payload.shapeId ?? "");
+      const shapes = ensureSlideShapes(slide);
+      const index = shapes.findIndex((shape) => shape.id === shapeId);
+      if (index < 0) throw new TfoError("E_TARGET_NOT_FOUND", `Shape not found: ${shapeId}`);
+      const [removed] = shapes.splice(index, 1);
+      syncSlideProjection(slide);
+      return {
+        doc,
+        inverse: "impress.addShape",
+        inversePayload: { slideId, index, shape: removed },
+        changed: { targetId: slideId }
+      };
     }
     case "pdf.addPage": {
       if (doc.kind !== "pdf" || !doc.pdf) throw new TfoError("E_TARGET_NOT_FOUND", "pdf.addPage requires pdf");
@@ -1496,10 +1655,10 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       }
       const fields = listSearchFields(doc);
       const fieldByKey = new Map<string, ScopedTextField>();
-      for (const field of fields) fieldByKey.set(locationKey(field.targetId, field.field, field.row, field.col), field);
+      for (const field of fields) fieldByKey.set(locationKey(field.targetId, field.field, field.row, field.col, field.shapeId), field);
       const grouped = new Map<string, FindMatch[]>();
       for (const match of changedMatches) {
-        const key = locationKey(match.targetId, match.field, match.row, match.col);
+        const key = locationKey(match.targetId, match.field, match.row, match.col, match.shapeId);
         const bucket = grouped.get(key);
         if (bucket) bucket.push(match);
         else grouped.set(key, [match]);
@@ -1587,7 +1746,18 @@ export function plainText(doc: DocData): string {
         .join("\n");
     }
     case "impress":
-      return (doc.impress?.slides ?? []).map((s) => `${s.title}\n${s.body}`).join("\n\n");
+      return (doc.impress?.slides ?? [])
+        .map((s) => {
+          if (Array.isArray(s.shapes)) {
+            const text = effectiveSlideShapes(s)
+              .map((shape) => shape.text ?? "")
+              .filter(Boolean)
+              .join("\n");
+            return text;
+          }
+          return `${s.title}\n${s.body}`;
+        })
+        .join("\n\n");
     case "pdf":
       return (doc.pdf?.pages ?? []).map((p) => p.text).join("\n\n");
   }

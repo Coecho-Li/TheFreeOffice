@@ -326,7 +326,26 @@ Exports:
 - **Calc:** sheet name, cell values, formulas (stored and re-evaluated where
   possible), cell formatting (bold, italic, underline, align, color, background,
   font size) and number formats (number, currency, percent, date, text).
-- **Impress:** slide title/body/notes, layout hint, background color.
+  Formula text is preserved for supported and unsupported functions: XLSX
+  import expands shared formulas (`<f t="shared" si=...>`) with relative
+  reference translation, and ODS export/import converts A1 references
+  (including ranges, `$` anchors and quoted sheet names) to/from OpenFormula
+  `[.A1]` syntax while keeping argument and string separators intact. Exported
+  formula cells include cached values when evaluable; unknown functions are
+  written as cached `#NAME?` without dropping the formula. Legacy `.doc`,
+  `.xls` and `.ppt` are not supported for import and return
+  `E_IMPORT_UNSUPPORTED` rather than being imported partially.
+- **Impress:** slide title/body/notes, layout hint, background color, and a real
+  slide shape tree (`Slide.shapes[]`, array order = z-order). Each shape keeps
+  stable id, kind (`text-box|shape|image|unknown`), optional name/placeholder,
+  normalized x/y/width/height fractions, rotation/geometry, fill/stroke,
+  text/run style/alignment/vertical alignment, embedded image metadata/bytes
+  and bounded `rawXml` for unmodelled objects. PPTX/ODP import preserves real
+  shapes (including grouped transforms, pictures and unknown shapes) and
+  roundtrips them; legacy slides without `shapes` continue to use `title`/`body`
+  projections, which are synchronized from placeholder shapes when shapes are
+  edited. Bounded raw XML and images preserve unsupported constructs losslessly
+  where practical without evaluating arbitrary content.
 
 ## 5. HTTP API (embedded server)
 

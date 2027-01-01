@@ -9,10 +9,13 @@ info:
     x-csrf-token for mutations, PAT Bearer (tfo_pat_*), or embedded in-memory
     Bearer for /api/embed/*. Account/security routes cover email verification,
     email-code login, TOTP + recovery codes, Passkeys/WebAuthn, avatars,
-    per-user quotas, admin user/settings/audit management, and admin-managed
+    per-user quotas, admin user/settings/audit management, admin-managed
     SMTP/mail configuration with connection/send testing (password write-only,
-    encrypted at rest, effective immediately without restart). Errors use the
-    shared common error schema. /view WebSocket is specified by
+    encrypted at rest, effective immediately without restart), and per-user AI
+    provider profiles plus the same-origin account AI chat proxy (API keys
+    write-only and AES-256-GCM encrypted at rest; cookie+CSRF only, PAT
+    rejected; responses never include keys). Errors use the shared common
+    error schema. /view WebSocket is specified by
     spec/view-api-v0.md; /webdav is covered by the webdav protocol entry.
     Accounts, sessions, credentials, verification codes and settings persist
     in SQLite by default at ${TFO_DATA_DIR}/tfo.db, overridable with
@@ -1211,6 +1214,354 @@ paths:
           description: Avatar headers without body
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/account/ai/providers:
+    get:
+      operationId: accountAiProvidersList
+      summary: List the current user's AI provider profiles (never returns keys)
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Saved AI providers and default selection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: accountAiProviderCreate
+      summary: Create an AI provider profile (API key write-only, encrypted at rest)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiProviderInput"
+      responses:
+        "201":
+          description: Created AI provider profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Duplicate provider name (E_AI_PROVIDER_NAME_EXISTS) or limit reached (E_AI_PROVIDER_LIMIT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/ai/providers/{id}:
+    get:
+      operationId: accountAiProviderGet
+      summary: Read one AI provider profile (never returns keys)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: AI provider profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: accountAiProviderUpdate
+      summary: Partially update an AI provider profile (key kept when omitted/empty, cleared by null or clearApiKey)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiProviderInput"
+      responses:
+        "200":
+          description: Updated AI provider profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    put:
+      operationId: accountAiProviderReplace
+      summary: Update an AI provider profile (same semantics as PATCH)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiProviderInput"
+      responses:
+        "200":
+          description: Updated AI provider profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: accountAiProviderDelete
+      summary: Delete an AI provider profile (default falls back to the first remaining profile)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Deletion result and resulting default profile id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/ai/providers/{id}/default:
+    post:
+      operationId: accountAiProviderSetDefault
+      summary: Set an AI provider profile as default
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Default provider updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    put:
+      operationId: accountAiProviderSetDefaultPut
+      summary: Set an AI provider profile as default (PUT alias)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Default provider updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/ai/providers/{id}/test:
+    post:
+      operationId: accountAiProviderTest
+      summary: Test a saved AI provider connection (sends fixed "Reply with OK.", no document content)
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Connection test succeeded (no upstream body returned)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProviderTestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Upstream auth/connection/invalid response error (E_AI_PROVIDER_AUTH_FAILED / E_AI_UPSTREAM_*)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Stored API key could not be decrypted (E_AI_PROVIDER_KEY_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Upstream timeout (E_AI_UPSTREAM_TIMEOUT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/account/ai/chat:
+    post:
+      operationId: accountAiChat
+      summary: Same-origin proxy for one chat/tool-loop step against the user's saved AI provider
+      description: |
+        Resolves profileId (or the default/first provider), decrypts the saved
+        API key server-side and calls the OpenAI-compatible or Ollama upstream.
+        Never returns keys, endpoint query strings or upstream error bodies;
+        conversations are not stored. Cookie session + CSRF only (PAT rejected),
+        per-user rate limit 60/min, request body default 4 MiB and response
+        default 2 MiB (TFO_AI_PROXY_*).
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiProxyChatRequest"
+      responses:
+        "200":
+          description: Normalized assistant response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiProxyChatResponse"
+        "400":
+          description: Invalid request or unconfigured provider/key (E_AI_REQUEST_INVALID / E_AI_PROVIDER_UNCONFIGURED / E_AI_PROVIDER_KEY_REQUIRED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: AI request body too large (E_AI_REQUEST_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Rate limited (E_RATE_LIMITED or E_AI_PROVIDER_RATE_LIMITED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Upstream failure (E_AI_PROVIDER_AUTH_FAILED / E_AI_UPSTREAM_FAILED / E_AI_UPSTREAM_INVALID_RESPONSE / E_AI_UPSTREAM_RESPONSE_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Stored key could not be decrypted (E_AI_PROVIDER_KEY_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Upstream timeout (E_AI_UPSTREAM_TIMEOUT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/admin/settings:
     get:
       operationId: adminGetSettings
@@ -4154,3 +4505,180 @@ components:
         length:
           type: integer
           minimum: 0
+    AiProviderProfile:
+      type: object
+      required: [id, name, provider, endpoint, model, apiKeySet, isDefault, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+          enum: [openai-compatible, ollama]
+        endpoint:
+          type: string
+          format: uri
+        model:
+          type: string
+        apiKeySet:
+          type: boolean
+          description: Whether an encrypted API key is stored; the key itself is never returned.
+        isDefault:
+          type: boolean
+        createdAt:
+          type: integer
+        updatedAt:
+          type: integer
+    AiProviderInput:
+      type: object
+      description: |
+        Create requires name, provider, endpoint, model. Update fields are
+        partial; apiKey omitted or "" keeps the stored key, apiKey null or
+        clearApiKey true clears it, a non-empty string replaces it. Responses
+        only expose apiKeySet.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        provider:
+          type: string
+          enum: [openai-compatible, ollama]
+        endpoint:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: HTTPS endpoint, or loopback HTTP for Ollama; no credentials, query or fragment.
+        model:
+          type: string
+          minLength: 1
+          maxLength: 200
+        apiKey:
+          type: [string, "null"]
+          maxLength: 4096
+          description: Write-only API key.
+        clearApiKey:
+          type: boolean
+        isDefault:
+          type: boolean
+    AiProviderResponse:
+      type: object
+      required: [provider]
+      properties:
+        ok:
+          type: boolean
+          description: Present as true on set-default responses.
+        provider:
+          $ref: "#/components/schemas/AiProviderProfile"
+    AiProviderListResponse:
+      type: object
+      required: [providers, defaultProfileId, maxProviders]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiProviderProfile"
+        defaultProfileId:
+          type: [string, "null"]
+        maxProviders:
+          type: integer
+          minimum: 1
+    AiProviderDeleteResponse:
+      type: object
+      required: [ok, defaultProfileId]
+      properties:
+        ok:
+          type: boolean
+        defaultProfileId:
+          type: [string, "null"]
+    AiProviderTestResponse:
+      type: object
+      required: [ok, latencyMs, provider, model]
+      properties:
+        ok:
+          const: true
+        latencyMs:
+          type: integer
+          minimum: 0
+        provider:
+          type: string
+          enum: [openai-compatible, ollama]
+        model:
+          type: string
+    AiProxyToolCall:
+      type: object
+      required: [id, name, argumentsText]
+      properties:
+        id:
+          type: string
+          maxLength: 128
+        name:
+          type: string
+          maxLength: 64
+        argumentsText:
+          type: string
+          maxLength: 32000
+    AiProxyMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant, tool]
+        content:
+          type: string
+          maxLength: 400000
+        toolCalls:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/AiProxyToolCall"
+        toolCallId:
+          type: string
+          maxLength: 128
+        toolName:
+          type: string
+          maxLength: 64
+    AiProxyTool:
+      type: object
+      required: [name, description, parameters]
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 2000
+        parameters:
+          type: object
+          description: JSON Schema describing tool arguments (max 32k serialized).
+    AiProxyChatRequest:
+      type: object
+      required: [messages]
+      properties:
+        profileId:
+          type: string
+          maxLength: 100
+          description: Saved provider id; omitted uses the default (or first) profile.
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/AiProxyMessage"
+        tools:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/AiProxyTool"
+    AiProxyChatResponse:
+      type: object
+      required: [content, toolCalls]
+      properties:
+        content:
+          type: string
+        toolCalls:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiProxyToolCall"

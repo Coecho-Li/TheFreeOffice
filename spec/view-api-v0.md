@@ -1,6 +1,6 @@
 # View API v0 规范（草案，供实现与一致性套件使用）
 
-状态：v0 基线（v0 minor 1：Writer 页面格式模型、40 条语义命令与可选 `page_format: 1`、`find_replace: 1` 能力）。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
+状态：v0 基线（v0 minor 1：Writer 页面格式模型、43 条语义命令（含 Impress 形状命令）、幻灯片真实形状模型与可选 `page_format: 1`、`find_replace: 1` 能力）。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
 
 ## 1. 传输与连接
 
@@ -96,7 +96,7 @@
 }
 ```
 
-命令种类（v0.1，共 40 项；“AI 用户可编辑语义命令集”完整等于本列表）：
+命令种类（v0.1，共 43 项；“AI 用户可编辑语义命令集”完整等于本列表）：
 
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
 - `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`、`superscript`、`subscript`、`indent`、`lineSpacing`、`spaceBefore`、`spaceAfter`、`listStyle`；未提供字段保持原值。
@@ -118,12 +118,15 @@
 - `calc.format`：`{row, col, bold?, italic?, underline?, align?, color?, background?, fontSize?, numberFormat?}`；单元格样式与数字格式（`general|number|currency|percent|date|text`）。
 - `calc.insertRows` / `calc.deleteRows`：`{index, count?, cells?, styles?}` / `{index, count?}`；插入/删除行并同步平移单元格与样式（公式文本按字面保存，适配器接入真实 LOK 后由引擎重算引用）。
 - `calc.insertCols` / `calc.deleteCols`：`{index, count?, cells?, styles?}` / `{index, count?}`；插入/删除列并同步平移单元格与样式（公式文本按字面保存，适配器接入真实 LOK 后由引擎重算引用）。
-- `slide.update`：`{slideId, title?, body?, notes?, layout?, background?}`；版式 `title|title-content|section|blank`，背景为颜色字符串。
-- `impress.addSlide`：`{id?, afterId?, title?, body?, notes?, layout?, background?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
-- `impress.insertSlide`：`{index?, slide: {id, title, body, notes?, layout?, background?}}`，在零基索引位置插入完整幻灯片；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `impress.deleteSlide` 的逆操作使用）。
+- `slide.update`：`{slideId, title?, body?, notes?, layout?, background?, shapes?}`；版式 `title|title-content|section|blank`，背景为颜色字符串。`shapes` 为完整真实形状数组（见下）；对旧版仅含 `title`/`body` 的幻灯片保持旧行为，对形状幻灯片更新 `title`/`body` 时更新对应占位符形状（必要时物化旧幻灯片）。逆操作携带命令前完整幻灯片（含旧版 `shapes: null` 标记）。
+- `impress.addSlide`：`{id?, afterId?, title?, body?, notes?, layout?, background?, shapes?}`，在指定页后插入；重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.insertSlide`：`{index?, slide: {id, title, body, notes?, layout?, background?, shapes?}}`，在零基索引位置插入完整幻灯片；重复 `id` 返回 `E_INVALID_PAYLOAD`（通常作为 `impress.deleteSlide` 的逆操作使用）。
 - `impress.deleteSlide`：`{slideId}`。
 - `impress.moveSlide`：`{slideId, direction: "up" | "down"}`；移动幻灯片并返回反向移动的逆操作。
-- `impress.duplicateSlide`：`{slideId, id?}`；复制指定幻灯片（保留文本、版式与背景），重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.duplicateSlide`：`{slideId, id?}`；复制指定幻灯片（保留文本、形状、版式与背景），重复 `id` 返回 `E_INVALID_PAYLOAD`。
+- `impress.addShape`：`{slideId, shape: SlideShape, index?}`（也接受扁平字段 + `id?`）；在幻灯片形状树（数组顺序即 z-order）指定索引插入真实形状，必要时先把旧版 `title`/`body` 物化为占位符形状；`SlideShape` 字段：`id`（稳定 id，≤128）、`kind`（`text-box|shape|image|unknown`）、`name?`、`placeholder?`（`title|subtitle|body|other`）、归一化坐标 `x`/`y`/`width`/`height`（0..1，宽高 ≥0.005）、`rotation?`（-360..360）、`geometry?`、`fill?`/`stroke?`（`#rrggbb` 或 `"none"`）、`strokeWidth?`（0..100 pt）、`text?`、`fontSize?`（4..400 pt）、`bold?`/`italic?`/`underline?`、`align?`、`color?`、`verticalAlign?`（`top|middle|bottom`）、`image?`（`{mime?, dataBase64?, name?, href?}`，≤16 MiB）、`rawXml?`（≤65536，未建模对象保真）。重复 id、非法字段或超过 2000 个形状返回 `E_INVALID_PAYLOAD`；幻灯片不存在返回 `E_TARGET_NOT_FOUND`；逆操作为 `impress.deleteShape {slideId, shapeId}`。
+- `impress.updateShape`：`{slideId, shapeId, patch?: {...}, ...字段}`；按补丁更新形状（未提供字段保持，`null` 清除可选字段）并同步旧版 `title`/`body` 兼容投影；形状不存在返回 `E_TARGET_NOT_FOUND`；逆操作为 `impress.updateShape` 且 payload 携带命令前完整形状补丁。
+- `impress.deleteShape`：`{slideId, shapeId}`；从 z-order 删除形状并同步兼容投影；形状不存在返回 `E_TARGET_NOT_FOUND`；逆操作为 `impress.addShape` 且 payload 携带原索引与完整形状。
 - `pdf.addPage`：`{id?, afterId?, text?}`；追加/在指定页后插入 PDF 页面文本层。
 - `pdf.insertPage`：`{index, page: {id?, text?}}`；在零基索引位置插入页面（用于撤销删除）。
 - `pdf.deletePage`：`{pageId}`；删除页面并保留逆操作数据。
@@ -133,13 +136,13 @@
 - `doc.replace`：语义替换，见 §3.2；按匹配结果替换单个（`matchIndex`/`direction`）或全部（`all:true`），作为单个原子可撤销事务提交，需要写权限。
 - `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令与页面/节命令必须提供可逆 payload，撤销栈与重做栈保持一致。`writer.setPageSetup`、`writer.updateSection`、`writer.addSectionBreak`、`writer.deleteSectionBreak` 的逆 payload 必须携带完整规范化页面/节数据，禁止依赖当前全局状态推断旧值；逆操作再次正向执行幂等。`pageBreak`/`sectionBreak` 节点不参与格式命令：`text.insert`/`text.delete`/`format.block` 以 break 节点为目标返回 `E_TARGET_NOT_FOUND`。
 
-所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举（40 条，与 `DOCUMENT_COMMAND_KINDS` 一致；payload 保持开放 object 以兼容前向扩展）；`doc.find`/`doc.replace` 的 options/limit/matchIndex/正则校验在 `packages/core/src/document.ts` 中执行。页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。只读连接（权限 `viewer`）对全部写入命令（含扩展后的 `writer.setPageSetup`、上方 5 条页面/节命令与 `doc.replace`）一律由服务器权威权限校验拒绝 `E_FORBIDDEN`；唯一允许只读连接的命令是只读查询 `doc.find`。AI 输出的命令经过同一白名单与权限校验，不得修改 AI 配置/密钥/署名开关、账号、权限或共享。
+所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举（43 条，与 `DOCUMENT_COMMAND_KINDS` 一致；payload 保持开放 object 以兼容前向扩展）；`doc.find`/`doc.replace` 的 options/limit/matchIndex/正则校验在 `packages/core/src/document.ts` 中执行。页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。只读连接（权限 `viewer`）对全部写入命令（含扩展后的 `writer.setPageSetup`、上方 5 条页面/节命令、`impress.addShape`/`updateShape`/`deleteShape` 与 `doc.replace`）一律由服务器权威权限校验拒绝 `E_FORBIDDEN`；唯一允许只读连接的命令是只读查询 `doc.find`。AI 输出的命令经过同一白名单与权限校验，不得修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 ### 3.1 AI 内容署名与 AI Agent
 
 - `input.command` 可带可选 `attribution`：`"user"`（默认）或 `"ai"`；其他值返回 `E_INVALID_MESSAGE`。真实用户名规则为 `^[a-zA-Z0-9.-]{3,64}$`（允许 `-`，禁止 `_`；`_` 保留给系统身份扩展）。
 - `attribution:"ai"` 时，服务器以已认证用户名派生非账号伪身份 `${username}_AI` 作为 `author`；`rev.committed` 与快照同时记录 `attribution:"ai"`。普通编辑保持现有账号作者行为与 `attribution:"user"`。完整契约见 `spec/ai-agent-v0.md`。
-- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含 `doc.find`/`doc.replace`、表格、扩展页面设置与页眉页脚/分栏/页码/分页分节符命令、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置/密钥/署名开关、账号、权限或共享。
+- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含 `doc.find`/`doc.replace`、表格、扩展页面设置与页眉页脚/分栏/页码/分页分节符命令、Calc 行列/格式、Impress 版式/复制移动/形状增删改、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 确认规则：
 
@@ -171,10 +174,10 @@
 
 - Writer：非 `pageBreak`/`sectionBreak` 块的 `text`；表格块逐单元格，`targetId` 为表格块 id，并携带零基 `row`/`col`，`offset` 为单元格文本内的 UTF-16 码元偏移。
 - Calc：`sheet.cells` 中非空单元格，`targetId` 为 `row,col` 键，并携带零基 `row`/`col`，`offset` 为原始单元格文本内的偏移（搜索原始值，不搜索求值结果）。
-- Impress：每张幻灯片的字段依次为 `title`、`body`、`notes`，`targetId` 为幻灯片 id，`field` 标明字段名（`"title" | "body" | "notes"`）。
+- Impress：旧版无 `shapes` 的幻灯片字段依次为 `title`、`body`、`notes`，`targetId` 为幻灯片 id，`field` 标明字段名（`"title" | "body" | "notes"`）；含 `shapes` 的幻灯片仅暴露真实形状文本字段 `field: "shape"` 与 `shapeId`（避免与兼容投影重复），以及 `notes`。
 - PDF：每个页面的 `text`，`targetId` 为页面 id；文本目标缺省 `field` 为 `"text"`。
 
-`FindMatch` 为 `{targetId, field?, row?, col?, offset, length, text}`：`offset`/`length` 为 UTF-16 码元偏移与长度（`length >= 1`），`text` 为匹配到的原文片段。匹配顺序为字段枚举顺序、字段内偏移递增；先按 `limit` 截断。`active_index` 始终索引返回的 `matches`：当解析出的活动索引超过截断后的 `matches.length - 1` 时收敛到最后一个已返回匹配（被截断隐藏的匹配不会出现在 `matches` 中）。客户端在 `truncated:true` 时前后导航应仅在已返回的 `matches` 间循环，或提高 `limit` 重新查询。
+`FindMatch` 为 `{targetId, field?, shapeId?, row?, col?, offset, length, text}`：`offset`/`length` 为 UTF-16 码元偏移与长度（`length >= 1`），`text` 为匹配到的原文片段。匹配顺序为字段枚举顺序、字段内偏移递增；先按 `limit` 截断。`active_index` 始终索引返回的 `matches`：当解析出的活动索引超过截断后的 `matches.length - 1` 时收敛到最后一个已返回匹配（被截断隐藏的匹配不会出现在 `matches` 中）。客户端在 `truncated:true` 时前后导航应仅在已返回的 `matches` 间循环，或提高 `limit` 重新查询。
 
 **`doc.find`**
 
@@ -189,7 +192,7 @@
 - 结果 `result = {kind:"replace", query, replacement, replaced, match_count, matches, truncated, options, capabilities, rev}`：`match_count` 为替换前总匹配数；`replaced` 为实际发生变更的匹配数；`matches` 为发生变更的匹配在替换前的位置（按原顺序，最多 `limit` 条）；`truncated` 表示 `replaced > matches.length`；`all:true` 时仍替换全部变更匹配（`matches` 截断只影响结果列表，不影响实际替换数量）。
 - 无匹配、空查询、或所选匹配全部与 `replacement` 相同：返回 `status:"ok"` 的显式 no-op 结果（`replaced:0`），不推进 rev/seq、不广播事件、不写撤销栈；这是正常结果而非错误。
 - 有实际变更时：所有替换按目标字段分组、字段内从后向前（偏移降序）一次性应用，避免偏移漂移；整个 `doc.replace` 为单个原子事务，rev 仅 +1，广播一条 `rev.committed` 并在 `changed_ranges` 中列出所有替换位置（同一目标/单元格去重）：Writer 文本块/PDF 页面为 `{targetId, offset, length}`（替换前偏移与原匹配长度），Writer 表格单元格为 `{targetId, offset: row, length: col}`（与 `table.setCell` 一致），Calc/Impress 为 `{targetId}`。该事务在每用户撤销栈中仅占一条记录，单次 `undo` 恢复替换前完整文档，`redo` 重新应用。
-- 替换只修改文本内容：Calc 单元格替换为空字符串时删除该单元格键（与 `calc.set` 空值语义一致）；Impress `notes` 保持字段存在；Writer 表格保持行列结构。不修改文档标题。
+- 替换只修改文本内容：Calc 单元格替换为空字符串时删除该单元格键（与 `calc.set` 空值语义一致）；Impress `notes` 保持字段存在，形状幻灯片替换 `shape` 字段时同步 `title`/`body` 兼容投影；Writer 表格保持行列结构。不修改文档标题。
 - `doc.replace` 需要写权限，只读/`viewer` 返回 `E_FORBIDDEN`；非法正则返回 `E_INVALID_PATTERN`，非法 payload 返回 `E_INVALID_PAYLOAD`；拒绝不推进 rev/seq 且不修改文档。
 
 ## 4. 二进制帧

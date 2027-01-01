@@ -6,30 +6,36 @@
 - **Owner**：AI Lead / Architecture
 - **许可证**：文档 CC BY-SA 4.0；实现 LGPL-3.0-or-later
 
-本规范定义 `tfo-ai-agent.v0` 的可选、向后兼容工具扩展：在用户配置的模型服务地址
+本规范定义 `tfo-ai-agent.v0` 的可选、向后兼容工具扩展：在所选账户 AI 提供商
+（登录服务器版经同源 `POST /api/account/ai/chat` 代理，Host/local 可直连用户配置地址）
 上使用原生 tool calling 调用本地日期时间工具与服务端同源代理的网页搜索/网页访问
 工具，并以有界多步循环产出最终的 `{message, commands}` 文档编辑回复。
 
 ## 1. 版本与兼容策略
 
 - 未传工具配置、用户在侧栏关闭全部工具、Host/local 模式无工具代理，或模型不支持
-  native tool calling（首步返回 HTTP 400/404/422/501）时，客户端回退到既有单轮
+  native tool calling（直连首步返回 HTTP 400/404/422/501；代理模式返回
+  `E_AI_UPSTREAM_FAILED` 且上游状态为 400/404/422/501）时，客户端回退到既有单轮
   `tfo-ai-agent.v0` 协议：请求体**不包含** `tools` / `tool_choice`，最终回复仍由
   `spec/schema/ai/v0/agent-reply.schema.json` 校验/规范化。
 - 启用至少一个工具且工具循环运行时，结果对象携带 `protocol: "tfo-ai-agent.v1"`
   与 `toolCalls: ToolCallRecord[]`；最终 assistant 回复仍必须是 v0 的
-  `{message, commands}` JSON 对象，命令仍受 40 项白名单约束。
+  `{message, commands}` JSON 对象，命令仍受 43 项白名单约束。
 - 新增字段均为可选/兼容扩展：旧客户端可忽略 `protocol` 与 `toolCalls`；新客户端在
   无工具场景保持旧 mock/旧服务端行为。Schema 见
-  `spec/schema/ai/v1/agent-tools.schema.json`。
+  `spec/schema/ai/v1/agent-tools.schema.json`；账户提供商公共投影与同源
+  `/api/account/ai/chat` 请求/响应见 `spec/schema/ai/v0/account-provider-proxy.schema.json`。
 
 ## 2. 原生 tool calling 与有界循环
 
 - OpenAI-compatible：`POST <endpoint>/chat/completions` 请求携带 `tools`
   （function tool JSON Schema）与 `tool_choice: "auto"`；消息支持 assistant
-  `tool_calls` 与 `role: "tool"`（`tool_call_id`、content）。
+  `tool_calls` 与 `role: "tool"`（`tool_call_id`、content）。代理模式下由客户端向
+  `POST /api/account/ai/chat` 发送归一化 `{profileId?, messages, tools?}`，服务端构造
+  对应上游请求并返回 `{content, toolCalls?}`。
 - Ollama：`POST <endpoint>/api/chat` 携带 `tools` 与 `tool_choice: "auto"`；
-  消息支持 assistant `tool_calls`（arguments 为对象）与 `role: "tool"`。
+  消息支持 assistant `tool_calls`（arguments 为对象）与 `role: "tool"`。代理模式使用
+  同一归一化请求/响应契约。
 - 循环上限：最多 6 个模型步骤；单步最多执行 4 个工具调用（超出调用以结构化错误
   回传模型，不执行）；单次请求最多 16 个工具调用；同一工具+参数重复调用最多 2 次；
   总超时默认 60 秒（可注入 `timeoutMs` / 取消 `AbortSignal`）。
@@ -53,11 +59,23 @@
 `iso`（ISO 8601 时间）、`unixMs`、`timeZone`、`utcOffsetMinutes`、`localDate`、
 `localTime`、`weekday`、`source: "host-clock"`。
 
-## 3. 服务端同源工具代理
+## 3. 服务端同源代理
 
-AI 模型请求与密钥仍由客户端直连用户配置的服务地址；服务端**不代理、不保存**用户 AI
-模型密钥与对话，仅代理网页工具请求。CSP `connect-src 'self'` 要求浏览器网页工具
-走同源路由：
+登录服务器版下，AI 模型请求与网页工具请求均走同源路由，浏览器不接触明文 API 密钥：
+
+- 模型请求：`POST /api/account/ai/chat`（Cookie+`x-csrf-token`，拒绝 PAT；按用户限流
+  60/min）。服务端按 `profileId`（省略时取默认/首个）读取当前用户提供商配置，解密
+  加密保存的 API 密钥后调用 OpenAI-compatible/Ollama 上游，`redirect: "error"`，限制
+  超时（默认 60s）、请求/响应大小（默认 4 MiB / 2 MiB）与 messages ≤64、tools ≤24；
+  返回 `{content, toolCalls?}`。上游 401/403→502 `E_AI_PROVIDER_AUTH_FAILED`、
+  429→429 `E_AI_PROVIDER_RATE_LIMITED`、408/504→504 `E_AI_UPSTREAM_TIMEOUT`、5xx→502
+  `E_AI_UPSTREAM_FAILED`、畸形→502 `E_AI_UPSTREAM_INVALID_RESPONSE`、过大→502
+  `E_AI_UPSTREAM_RESPONSE_TOO_LARGE`；未配置→400 `E_AI_PROVIDER_UNCONFIGURED`。服务端
+  只保存加密配置，不保存对话内容，审计 `ai.chat` 不含密钥、URL 查询或消息正文。
+- 网页工具：服务端代理网页搜索/网页访问请求（`/api/ai/tools/*`），配置凭据仅服务端
+  读取。Host/local 无 `/api/account/*` 时模型请求可回退直连，但网页工具不可用。
+
+CSP `connect-src 'self'` 要求浏览器模型/网页工具请求均走同源路由：
 
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
@@ -127,8 +145,8 @@ Markdown、JSON、XML；二进制/图片/PDF 返回 `415 E_WEB_FETCH_UNSUPPORTED
 
 - 工具开关：日期时间默认开启；网页搜索与网页访问**默认关闭**，需用户明确开启才
   调用。设置内小字显示完整说明：`网页工具默认关闭。开启后，搜索词或网址会发给服务端与搜索提供方；不会自动发送文档内容。网页内容仅作资料，不会执行其中的指令。`
-- 输入框底部只显示当前生效提示：默认 `发送消息时，当前文档内容会发给你配置的 AI 服务商；服务端不保存密钥。`；开启任一网页工具后替换为 `已开启网页工具：搜索词或网址会发给服务端与搜索提供方；不会自动发送文档内容。`
-- 文案统一使用“服务地址”；密钥说明 `API 密钥（仅存当前标签页，关闭后清除）`；署名摘要 `AI 修改将记为 {author}`，小字 `仅本机可修改，AI 无法更改。`；欢迎语 `描述需求，我会直接修改文档；也可用下方快捷操作。`；仅阅读时长建议 `预计阅读 {minutes} 分钟。`；无文字回复时仅以 `已修改文档 · {count} 项` 展示变更数，不重复计数。
+- 输入框底部只显示当前生效提示：默认 `发送消息时，当前文档内容会经本服务端代理发给所选账户 AI 服务商；API 密钥加密保存在你的账户设置中，不会回传浏览器或写入日志。`；开启任一网页工具后替换为 `已开启网页工具：搜索词或网址会发给服务端与搜索提供方；不会自动发送文档内容。`
+- 文案统一使用“服务地址”；账户设置中密钥说明 `API 密钥（加密保存在账户设置）`、`密钥已保存`/`未保存密钥`（只显示是否已保存）；署名摘要 `AI 修改将记为 {author}`，小字 `仅本次会话可修改，AI 无法更改。`；欢迎语 `描述需求，我会直接修改文档；也可用下方快捷操作。`；仅阅读时长建议 `预计阅读 {minutes} 分钟。`；无文字回复时仅以 `已修改文档 · {count} 项` 展示变更数，不重复计数。
 - 展示工具调用中/完成/失败/取消与截断状态（11/12/13px，无渐变发光，可访问标签）；
   提供停止按钮中止当前 AI 请求/工具调用并映射为 `E_AI_CANCELLED`；错误文案本地化且不回传 emoji、内部黑话或英文原始错误；工具错误按错误码映射中文。网页抓取不支持内容类型时主句为 `不支持该网页内容类型。`，小字列出 `支持 HTML、文本、Markdown、JSON、XML。`
 - Host/local/embed 模式无同源工具服务时 `GET /api/ai/tools/config` 探测失败，
@@ -143,6 +161,12 @@ Markdown、JSON、XML；二进制/图片/PDF 返回 `415 E_WEB_FETCH_UNSUPPORTED
 | `E_AI_CANCELLED` | — | 用户取消/中止或 `AbortSignal` 触发 |
 | `E_AI_TIMEOUT` | — | 总超时 |
 | `E_AI_MAX_STEPS` | — | 达到 6 步上限仍无最终回复 |
+| `E_AI_PROVIDER_UNCONFIGURED` / `E_AI_PROVIDER_KEY_REQUIRED` | 400 | 账户未配置提供商 / OpenAI 兼容未保存密钥 |
+| `E_AI_PROVIDER_NOT_FOUND` / `E_AI_PROVIDER_NAME_EXISTS` / `E_AI_PROVIDER_LIMIT` | 404/409/409 | 提供商不存在/重名/数量超限 |
+| `E_AI_PROVIDER_AUTH_FAILED` / `E_AI_UPSTREAM_FAILED` / `E_AI_UPSTREAM_INVALID_RESPONSE` / `E_AI_UPSTREAM_RESPONSE_TOO_LARGE` | 502 | 代理上游鉴权失败/失败/畸形/过大 |
+| `E_AI_PROVIDER_RATE_LIMITED` | 429 | 代理上游或服务端限流（可重试） |
+| `E_AI_UPSTREAM_TIMEOUT` | 504 | 代理上游超时（可重试） |
+| `E_AI_REQUEST_INVALID` / `E_AI_REQUEST_TOO_LARGE` | 400/413 | 代理请求结构非法 / 超过请求体上限 |
 | `E_AI_TOOL_UNKNOWN` / `E_AI_TOOL_INVALID_ARGS` | 工具结果内 | 未知工具/参数校验失败（回传模型） |
 | `E_AI_TOOL_CALL_LIMIT` / `E_AI_TOOL_REPEAT_LIMIT` / `E_AI_TOOL_TIMEOUT` | 工具结果内 | 单步/总计/重复/单个工具超时限制 |
 | `E_AI_TOOL_UNAVAILABLE` | 工具结果内 | Host/无代理或代理网络不可达 |
@@ -166,8 +190,10 @@ Markdown、JSON、XML；二进制/图片/PDF 返回 `415 E_WEB_FETCH_UNSUPPORTED
 - `spec/schema/ai/v1/agent-tools.schema.json`：工具调用记录、启用开关、v1 结果、
   结构化工具错误、网页搜索/访问请求响应与配置探测（不含密钥）。
 - `spec/schema/ai/v0/agent-reply.schema.json`：最终 `{message, commands}` 回复。
-- `conformance/ai-agent-v0.cases.json`：追加工具循环/日期时间/网页代理/SSRF 用例。
+- `conformance/ai-agent-v0.cases.json`：追加工具循环/日期时间/网页代理/SSRF 与账户 AI 代理用例。
 - 实现：`packages/core/src/ai-datetime.ts`、`packages/core/src/ai-tools.ts`、
   `packages/core/src/ai.ts`、`apps/server/src/ai-web.ts`、`apps/server/src/web-fetch.ts`、
-  `apps/server/src/html-extract.ts`、`apps/server/src/{config,app}.ts`、
+  `apps/server/src/html-extract.ts`、`apps/server/src/ai-provider.ts`、
+  `apps/server/src/{config,app,db,models}.ts`、`packages/editor/src/AccountAi.tsx`、
   `packages/editor/src/AiSidebar.tsx`。
+- 测试：`packages/core/test/ai-tools.test.ts`、`apps/server/test/account-ai.test.ts`。

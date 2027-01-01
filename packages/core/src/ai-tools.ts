@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { AI_DATETIME_TOOL_NAME, AiDateTimeInputError, getCurrentDateTime } from "./ai-datetime.ts";
-import type { AiConfig } from "./ai.ts";
+import type { AiConfig, AiProxyChatRequest, AiProxyConfig, AiProxyMessage, AiProxyTool } from "./ai.ts";
 
 export const AI_TOOL_NAMES = [AI_DATETIME_TOOL_NAME, "web_search", "web_fetch"] as const;
 export type AiToolName = (typeof AI_TOOL_NAMES)[number];
@@ -682,6 +682,108 @@ function normalizeFetchError(err: unknown, signal?: AbortSignal): never {
   throw err;
 }
 
+function aiProxyUrl(apiBase: string | undefined): string {
+  const path = "/api/account/ai/chat";
+  if (!apiBase) return path;
+  return apiBase.replace(/\/+$/, "") + path;
+}
+
+function toProxyMessages(messages: AiProviderMessage[]): AiProxyMessage[] {
+  return messages.map((m) => ({
+    role: m.role,
+    content: m.content,
+    ...(m.toolCalls && m.toolCalls.length > 0
+      ? { toolCalls: m.toolCalls.map((tc) => ({ id: tc.id, name: tc.name, argumentsText: tc.argumentsText })) }
+      : {}),
+    ...(m.toolCallId !== undefined ? { toolCallId: m.toolCallId } : {}),
+    ...(m.toolName !== undefined ? { toolName: m.toolName } : {})
+  }));
+}
+
+function toProxyTools(tools: AiToolDefinition[]): AiProxyTool[] {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters as Record<string, unknown>
+  }));
+}
+
+/**
+ * Send one provider-neutral chat step through the same-origin account AI proxy.
+ * The browser never sees or sends the stored API key; the server decrypts the
+ * user's saved profile, calls the upstream provider and returns normalized
+ * content/tool calls.
+ */
+export async function requestAiProxyChat(opts: {
+  proxy: AiProxyConfig;
+  messages: AiProviderMessage[];
+  tools?: AiToolDefinition[];
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<ChatStepResult> {
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  if (opts.proxy.csrfToken) headers["x-csrf-token"] = opts.proxy.csrfToken;
+  const tools = opts.tools && opts.tools.length > 0 ? toProxyTools(opts.tools) : undefined;
+  const body: AiProxyChatRequest = {
+    profileId: opts.proxy.profileId,
+    messages: toProxyMessages(opts.messages),
+    ...(tools ? { tools } : {})
+  };
+  let res: Response;
+  try {
+    res = await fetchFn(aiProxyUrl(opts.proxy.apiBase), {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(body),
+      ...(opts.signal ? { signal: opts.signal } : {})
+    });
+  } catch (err) {
+    if (opts.signal?.aborted || isAbortError(err)) throw new AiAgentError("E_AI_CANCELLED", "AI request cancelled");
+    throw new AiAgentError("E_AI_NETWORK", `AI proxy network error: ${err instanceof Error ? err.message : String(err)}`, { retryable: true });
+  }
+  let text = "";
+  try {
+    text = await res.text();
+  } catch {
+    text = "";
+  }
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    data = undefined;
+  }
+  if (!res.ok) {
+    const root = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+    const rawErr = root.error && typeof root.error === "object" && !Array.isArray(root.error) ? (root.error as Record<string, unknown>) : {};
+    const code = typeof rawErr.code === "string" && rawErr.code ? rawErr.code : `E_AI_HTTP_${res.status}`;
+    const message = typeof rawErr.message === "string" && rawErr.message ? rawErr.message : `AI proxy error: HTTP ${res.status}`;
+    const retryable = Boolean(rawErr.retryable) || res.status === 429 || res.status >= 500;
+    throw new AiAgentError(code, message, { retryable });
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new AiAgentError("E_AI_INVALID_REPLY", "AI proxy returned malformed JSON");
+  }
+  const root = data as Record<string, unknown>;
+  const content = typeof root.content === "string" ? root.content : "";
+  const rawCalls = Array.isArray(root.toolCalls) ? root.toolCalls : [];
+  const toolCalls: AiProviderToolCall[] = rawCalls.map((raw, index) => {
+    const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const name = typeof obj.name === "string" ? obj.name : "";
+    const argumentsText =
+      typeof obj.argumentsText === "string"
+        ? obj.argumentsText
+        : typeof obj.arguments === "string"
+          ? obj.arguments
+          : "{}";
+    const id = typeof obj.id === "string" && obj.id ? obj.id : `call_${index + 1}`;
+    return { id, name: name || "__invalid__", argumentsText };
+  });
+  return { content, toolCalls };
+}
+
 /**
  * Send one native tool-calling chat step to the configured provider.
  * tools is empty when disabled, in which case the request body matches the
@@ -698,6 +800,15 @@ export async function requestAiChatStep(opts: {
   const { config, messages, tools, step } = opts;
   const fetchFn = opts.fetchImpl ?? fetch;
   const hasTools = tools.length > 0;
+  if (config.proxy?.profileId) {
+    return await requestAiProxyChat({
+      proxy: config.proxy,
+      messages,
+      tools: hasTools ? tools : [],
+      fetchImpl: opts.fetchImpl,
+      signal: opts.signal
+    });
+  }
   if (config.provider === "ollama") {
     const url = config.endpoint.replace(/\/+$/, "") + "/api/chat";
     let res: Response;
@@ -733,7 +844,11 @@ export async function requestAiChatStep(opts: {
   }
 
   const base = config.endpoint.replace(/\/+$/, "");
-  const url = base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+  const url = base.endsWith("/chat/completions")
+    ? base
+    : base.endsWith("/v1")
+      ? `${base}/chat/completions`
+      : `${base}/v1/chat/completions`;
   let res: Response;
   try {
     res = await fetchFn(url, {

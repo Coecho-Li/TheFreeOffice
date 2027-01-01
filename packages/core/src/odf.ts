@@ -15,7 +15,10 @@ import type {
   PageMargins,
   PageNumberFormat,
   Slide,
+  SlideImage,
   SlideLayout,
+  SlidePlaceholder,
+  SlideShape,
   TextAlign,
   WriterBlock,
   WriterColumns,
@@ -43,7 +46,8 @@ import {
 import type { FormatWarning } from "./ooxml.ts";
 import { CalcError, evaluateCellValue } from "./calc.ts";
 import { createZip, readZip, zipText, type ZipEntry } from "./zip.ts";
-import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
+import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, serializeXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
+import { defaultShapeBox, effectiveSlideShapes, syncSlideProjection } from "./impress.ts";
 
 const NS_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const NS_STYLE = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
@@ -137,8 +141,11 @@ function addOdfWarning(warnings: FormatWarning[] | undefined, code: string, mess
   else warnings.push({ code, message });
 }
 
-function manifestXml(mimetype: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="${NS_MANIFEST}" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="${mimetype}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/></manifest:manifest>`;
+function manifestXml(
+  mimetype: string,
+  extra: Array<{ name: string; mediaType: string }> = []
+): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="${NS_MANIFEST}" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="${mimetype}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>${extra.map((entry) => `<manifest:file-entry manifest:full-path="${xmlEscape(entry.name, true)}" manifest:media-type="${xmlEscape(entry.mediaType, true)}"/>`).join("")}</manifest:manifest>`;
 }
 
 function metaXml(title: string, now = new Date()): string {
@@ -146,13 +153,20 @@ function metaXml(title: string, now = new Date()): string {
   return `<?xml version="1.0" encoding="UTF-8"?><office:document-meta ${ODF_NAMESPACES} office:version="1.2"><office:meta><dc:title>${xmlEscape(title)}</dc:title><dc:creator>TheFreeOffice</dc:creator><meta:initial-creator>TheFreeOffice</meta:initial-creator><meta:creation-date>${iso}</meta:creation-date><dc:date>${iso}</dc:date><meta:generator>TheFreeOffice</meta:generator></office:meta></office:document-meta>`;
 }
 
-function odfPackage(mimetype: string, title: string, contentXml: string, stylesXml: string): Uint8Array {
+function odfPackage(
+  mimetype: string,
+  title: string,
+  contentXml: string,
+  stylesXml: string,
+  extraFiles: Array<{ name: string; data: Uint8Array | string; mediaType: string }> = []
+): Uint8Array {
   return createZip([
     { name: "mimetype", data: mimetype },
-    { name: "META-INF/manifest.xml", data: manifestXml(mimetype) },
+    { name: "META-INF/manifest.xml", data: manifestXml(mimetype, extraFiles.map((f) => ({ name: f.name, mediaType: f.mediaType }))) },
     { name: "content.xml", data: contentXml },
     { name: "styles.xml", data: stylesXml },
-    { name: "meta.xml", data: metaXml(title) }
+    { name: "meta.xml", data: metaXml(title) },
+    ...extraFiles.map((f) => ({ name: f.name, data: f.data }))
   ]);
 }
 
@@ -1525,25 +1539,388 @@ export async function importOdt(entries: Map<string, ZipEntry>, titleFallback: s
 /* Calc -> ODS / ODS -> Calc                                                   */
 /* ========================================================================== */
 
-function toOdfFormula(formula: string): string {
-  const converted = formula.replace(
-    /(^|[^A-Za-z0-9_.])(\$?[A-Za-z]{1,3}\$?[0-9]+)(?::(\$?[A-Za-z]{1,3}\$?[0-9]+))?(?![A-Za-z0-9_]|\()/g,
-    (_whole, prefix: string, first: string, second: string | undefined) => {
-      const a = first.replace(/\$/g, "");
-      if (second) return `${prefix}[.${a}:.${second.replace(/\$/g, "")}]`;
-      return `${prefix}[.${a}]`;
+interface ParsedA1Ref {
+  colAbs: boolean;
+  col: string;
+  rowAbs: boolean;
+  row: number;
+  end: number;
+}
+
+function parseA1At(src: string, at: number): ParsedA1Ref | null {
+  const m = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)/.exec(src.slice(at));
+  if (!m) return null;
+  const end = at + m[0].length;
+  const next = src[end] ?? "";
+  if (next && /[A-Za-z0-9_.(!]/.test(next)) return null;
+  const row = Number(m[4]);
+  if (!Number.isFinite(row) || row < 1) return null;
+  return { colAbs: m[1] === "$", col: m[2]!.toUpperCase(), rowAbs: m[3] === "$", row, end };
+}
+
+function parseColumnRangeAt(src: string, at: number): { c1Abs: boolean; c1: string; c2Abs: boolean; c2: string; end: number } | null {
+  const m = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})/.exec(src.slice(at));
+  if (!m) return null;
+  const end = at + m[0].length;
+  const next = src[end] ?? "";
+  if (next && /[A-Za-z0-9_.(]/.test(next)) return null;
+  return { c1Abs: m[1] === "$", c1: m[2]!.toUpperCase(), c2Abs: m[3] === "$", c2: m[4]!.toUpperCase(), end };
+}
+
+function parseInternalSheetPrefix(src: string, at: number): { sheet: string; end: number } | null {
+  if (src[at] === "'") {
+    let j = at + 1;
+    let name = "";
+    let closed = false;
+    while (j < src.length) {
+      if (src[j] === "'") {
+        if (src[j + 1] === "'") {
+          name += "'";
+          j += 2;
+          continue;
+        }
+        closed = true;
+        j++;
+        break;
+      }
+      name += src[j]!;
+      j++;
     }
-  );
-  return `of:=${converted}`;
+    if (!closed || src[j] !== "!") return null;
+    return { sheet: name, end: j + 1 };
+  }
+  const m = /^[A-Za-z0-9_.\u0080-\uFFFF]+/.exec(src.slice(at));
+  if (!m) return null;
+  const end = at + m[0].length;
+  if (src[end] !== "!") return null;
+  return { sheet: m[0], end: end + 1 };
+}
+
+function odfSheetName(name: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return name;
+  return `'${name.replace(/'/g, "''")}'`;
+}
+
+function formatOdfAddress(colAbs: boolean, col: string, rowAbs: boolean, row: number): string {
+  return `${colAbs ? "$" : ""}${col.toUpperCase()}${rowAbs ? "$" : ""}${row}`;
+}
+
+function toOdfFormula(formula: string): string {
+  if (/^of:=/i.test(formula)) return formula;
+  let out = "";
+  let i = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  const parseRefAt = (start: number): { text: string; end: number } | null => {
+    let pos = start;
+    let sheet = "";
+    const sheetPrefix = parseInternalSheetPrefix(formula, pos);
+    if (sheetPrefix) {
+      sheet = sheetPrefix.sheet;
+      pos = sheetPrefix.end;
+    }
+    const loc = sheet ? `$${odfSheetName(sheet)}.` : ".";
+    const colRange = parseColumnRangeAt(formula, pos);
+    if (colRange) {
+      return {
+        text: `[${loc}${colRange.c1Abs ? "$" : ""}${colRange.c1}:.${colRange.c2Abs ? "$" : ""}${colRange.c2}]`,
+        end: colRange.end
+      };
+    }
+    const first = parseA1At(formula, pos);
+    if (!first) return null;
+    const firstAddr = formatOdfAddress(first.colAbs, first.col, first.rowAbs, first.row);
+    if (formula[first.end] === ":") {
+      let pos2 = first.end + 1;
+      const sheet2 = parseInternalSheetPrefix(formula, pos2);
+      if (sheet2) pos2 = sheet2.end;
+      const second = parseA1At(formula, pos2);
+      if (second) {
+        const secondLoc = sheet2 && sheet2.sheet !== sheet ? `$${odfSheetName(sheet2.sheet)}.` : ".";
+        return {
+          text: `[${loc}${firstAddr}:${secondLoc}${formatOdfAddress(second.colAbs, second.col, second.rowAbs, second.row)}]`,
+          end: second.end
+        };
+      }
+    }
+    return { text: `[${loc}${firstAddr}]`, end: first.end };
+  };
+  while (i < formula.length) {
+    const ch = formula[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < formula.length) {
+        if (formula[j] === '"') {
+          if (formula[j + 1] === '"') {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      out += ch;
+      i++;
+      continue;
+    }
+    if (bracketDepth === 0) {
+      if (ch === "{") {
+        braceDepth++;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        out += ch;
+        i++;
+        continue;
+      }
+      if (braceDepth > 0) {
+        if (ch === ",") {
+          out += ";";
+          i++;
+          continue;
+        }
+        if (ch === ";") {
+          out += "|";
+          i++;
+          continue;
+        }
+      } else {
+        const prev = i > 0 ? formula[i - 1]! : "";
+        if (prev === "" || !/[A-Za-z0-9_.\]]/.test(prev)) {
+          const ref = parseRefAt(i);
+          if (ref && ref.end > i) {
+            out += ref.text;
+            i = ref.end;
+            continue;
+          }
+        }
+        if (ch === ",") {
+          out += ";";
+          i++;
+          continue;
+        }
+      }
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return `of:=${out}`;
+}
+
+function splitOdfRangeAddress(content: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuote = false;
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]!;
+    if (ch === "'") {
+      if (inQuote && content[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inQuote = !inQuote;
+    } else if (ch === ":" && !inQuote) {
+      parts.push(content.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(content.slice(start));
+  return parts;
+}
+
+function isValidOdfAddress(address: string): boolean {
+  return /^\$?[A-Za-z]{1,3}(?:\$?[1-9][0-9]*)?$/.test(address) || /^\$?[1-9][0-9]*$/.test(address);
+}
+
+function parseOdfRefPart(part: string): { sheet: string | null; address: string } | null {
+  const s = part.trim();
+  if (!s) return null;
+  let i = 0;
+  if (s[0] === "$" && s[1] === "'") i = 1;
+  if (s[i] === "'") {
+    const startQuote = i;
+    let j = startQuote + 1;
+    let name = "";
+    let closed = false;
+    while (j < s.length) {
+      if (s[j] === "'") {
+        if (s[j + 1] === "'") {
+          name += "'";
+          j += 2;
+          continue;
+        }
+        closed = true;
+        j++;
+        break;
+      }
+      name += s[j]!;
+      j++;
+    }
+    if (!closed || s[j] !== ".") return null;
+    const address = s.slice(j + 1);
+    if (!isValidOdfAddress(address)) return null;
+    return { sheet: name, address };
+  }
+  if (s[0] === ".") {
+    const address = s.slice(1);
+    if (!isValidOdfAddress(address)) return null;
+    return { sheet: null, address };
+  }
+  const dot = s.indexOf(".");
+  if (dot < 0) return null;
+  let sheet = s.slice(0, dot);
+  if (sheet.startsWith("$")) sheet = sheet.slice(1);
+  if (!sheet) return null;
+  const address = s.slice(dot + 1);
+  if (!isValidOdfAddress(address)) return null;
+  return { sheet, address };
+}
+
+function formatInternalSheetName(sheet: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(sheet)) return sheet;
+  return `'${sheet.replace(/'/g, "''")}'`;
+}
+
+function uppercaseAddress(address: string): string {
+  return address.replace(/[A-Za-z]{1,3}/g, (letters) => letters.toUpperCase());
+}
+
+function fromOdfBracket(content: string): string {
+  const trimmed = content.trim();
+  if (/^#REF!$/i.test(trimmed)) return "#REF!";
+  const parts = splitOdfRangeAddress(content);
+  if (parts.length < 1 || parts.length > 2) return `[${content}]`;
+  const first = parseOdfRefPart(parts[0]!);
+  if (!first) return `[${content}]`;
+  const firstText = first.sheet ? `${formatInternalSheetName(first.sheet)}!${uppercaseAddress(first.address)}` : uppercaseAddress(first.address);
+  if (parts.length === 1) return firstText;
+  const second = parseOdfRefPart(parts[1]!);
+  if (!second) return `[${content}]`;
+  const secondAddr = uppercaseAddress(second.address);
+  if (!second.sheet || second.sheet === first.sheet) return `${firstText}:${secondAddr}`;
+  return `${firstText}:${formatInternalSheetName(second.sheet)}!${secondAddr}`;
 }
 
 function fromOdfFormula(formula: string): string {
-  let f = formula.trim().replace(/^of:=/i, "").replace(/^=/, "");
-  f = f.replace(/\[\.\$?([A-Za-z]{1,3})\$?(\d+)(?::\.\$?([A-Za-z]{1,3})\$?(\d+))?\]/g, (_whole, c1: string, r1: string, c2?: string, r2?: string) =>
-    c2 ? `${c1}${r1}:${c2}${r2}` : `${c1}${r1}`
-  );
-  f = f.replace(/;/g, ",");
-  return `=${f}`;
+  const f = formula.trim().replace(/^of:=/i, "").replace(/^=/, "");
+  let out = "";
+  let i = 0;
+  let braceDepth = 0;
+  while (i < f.length) {
+    const ch = f[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < f.length) {
+        if (f[j] === '"') {
+          if (f[j + 1] === '"') {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += f.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "[") {
+      let j = i + 1;
+      let closed = -1;
+      while (j < f.length) {
+        if (f[j] === "'") {
+          j++;
+          while (j < f.length) {
+            if (f[j] === "'") {
+              if (f[j + 1] === "'") {
+                j += 2;
+                continue;
+              }
+              j++;
+              break;
+            }
+            j++;
+          }
+          continue;
+        }
+        if (f[j] === "]") {
+          closed = j;
+          break;
+        }
+        j++;
+      }
+      if (closed > i) {
+        out += fromOdfBracket(f.slice(i + 1, closed));
+        i = closed + 1;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      braceDepth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      out += ch;
+      i++;
+      continue;
+    }
+    if (braceDepth > 0) {
+      if (ch === ";") {
+        out += ",";
+        i++;
+        continue;
+      }
+      if (ch === "|") {
+        out += ";";
+        i++;
+        continue;
+      }
+    } else if (ch === ";") {
+      out += ",";
+      i++;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return `=${out}`;
 }
 
 function odsNumberStyleName(fmt: CalcNumberFormat | undefined): string | undefined {
@@ -1820,6 +2197,90 @@ export async function importOds(entries: Map<string, ZipEntry>, titleFallback: s
 /* Impress -> ODP / ODP -> Impress                                             */
 /* ========================================================================== */
 
+const ODP_PAGE_W_MM = 280;
+const ODP_PAGE_H_MM = 157.5;
+
+const ODP_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  emf: "image/x-emf",
+  wmf: "image/x-wmf"
+};
+
+const ODP_IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/svg+xml": "svg",
+  "image/webp": "webp",
+  "image/tiff": "tiff",
+  "image/x-emf": "emf",
+  "image/x-wmf": "wmf"
+};
+
+function odfBytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  const maybeBtoa = (globalThis as unknown as { btoa?: (data: string) => string }).btoa;
+  if (typeof maybeBtoa === "function") return maybeBtoa(binary);
+  const bufferCtor = (globalThis as unknown as { Buffer?: { from: (data: Uint8Array | string, enc?: string) => { toString: (enc: string) => string } } }).Buffer;
+  if (bufferCtor) return bufferCtor.from(bytes).toString("base64");
+  return binary;
+}
+
+function odfBase64ToBytes(data: string): Uint8Array | undefined {
+  const clean = data.replace(/\s+/g, "");
+  if (!clean) return undefined;
+  const maybeAtob = (globalThis as unknown as { atob?: (value: string) => string }).atob;
+  if (typeof maybeAtob === "function") {
+    try {
+      const binary = maybeAtob(clean);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+      return out;
+    } catch {
+      return undefined;
+    }
+  }
+  const bufferCtor = (globalThis as unknown as { Buffer?: { from: (value: string, enc: string) => Uint8Array } }).Buffer;
+  if (bufferCtor) return new Uint8Array(bufferCtor.from(clean, "base64"));
+  return undefined;
+}
+
+function odpImageFormat(image: SlideImage | undefined): { ext: string; mime: string } {
+  const mime = image?.mime?.toLowerCase();
+  if (mime && ODP_IMAGE_EXT_BY_MIME[mime]) return { ext: ODP_IMAGE_EXT_BY_MIME[mime]!, mime };
+  const source = image?.name ?? image?.href ?? "";
+  const match = /\.([A-Za-z0-9]+)$/.exec(source);
+  const ext = match?.[1]?.toLowerCase();
+  if (ext && ODP_IMAGE_MIME_BY_EXT[ext]) return { ext, mime: ODP_IMAGE_MIME_BY_EXT[ext]! };
+  return { ext: "png", mime: "image/png" };
+}
+
+function odpClassFor(shape: SlideShape, layout: SlideLayout): string | undefined {
+  if (shape.placeholder === "title") return "title";
+  if (shape.placeholder === "subtitle") return "subtitle";
+  if (shape.placeholder === "body") return layout === "title" || layout === "section" ? "subtitle" : "outline";
+  if (shape.placeholder === "other") return "text";
+  if (shape.kind === "text-box") return "text";
+  return undefined;
+}
+
+function odpShapeTag(shape: SlideShape): "rect" | "ellipse" {
+  const geometry = (shape.geometry ?? "").toLowerCase();
+  return geometry === "ellipse" || geometry === "circle" || geometry === "oval" ? "ellipse" : "rect";
+}
+
 export function exportOdp(doc: DocData): Uint8Array {
   const title = doc.title || "Untitled";
   const slides: Slide[] = doc.impress?.slides?.length ? doc.impress.slides : [{ id: newId("s"), title, body: "", notes: "" }];
@@ -1831,6 +2292,9 @@ export function exportOdp(doc: DocData): Uint8Array {
   ];
   const bgStyles = new Map<string, string>();
   let bgCounter = 0;
+  let graphicCounter = 0;
+  let paragraphCounter = 0;
+  const mediaFiles: Array<{ name: string; data: Uint8Array; mediaType: string }> = [];
   const pageStyleFor = (background: string | undefined): string | undefined => {
     const color = hex(background);
     if (!color) return undefined;
@@ -1842,69 +2306,347 @@ export function exportOdp(doc: DocData): Uint8Array {
     autoStyles.push(`<style:style style:name="${name}" style:family="drawing-page"><style:drawing-page-properties draw:fill="solid" draw:fill-color="#${color}"/></style:style>`);
     return name;
   };
-  const textParagraphs = (text: string, style: string): string => text.split("\n").map((line) => `<text:p text:style-name="${style}">${xmlEscape(line)}</text:p>`).join("");
+  const textParagraphs = (text: string, style: string): string =>
+    text.split("\n").map((line) => `<text:p text:style-name="${style}">${xmlEscape(line)}</text:p>`).join("");
+  const lenAttr = (mm: number): string => `${(mm / 10).toFixed(4)}cm`;
   const pages = slides
     .map((slide, index) => {
       const layout: SlideLayout = slide.layout ?? "title-content";
       const styleName = pageStyleFor(slide.background);
       const styleAttr = styleName ? ` draw:style-name="${styleName}"` : "";
-      const frames: string[] = [];
-      if (slide.title) {
-        frames.push(`<draw:frame draw:style-name="gr1" draw:layer="layout" svg:width="25cm" svg:height="2.8cm" svg:x="1.5cm" svg:y="0.9cm" presentation:class="title"><draw:text-box>${textParagraphs(slide.title, "Ptitle")}</draw:text-box></draw:frame>`);
-      }
-      if (slide.body) {
-        const bodyClass = layout === "title" ? "subtitle" : "outline";
-        frames.push(`<draw:frame draw:style-name="gr1" draw:layer="layout" svg:width="25cm" svg:height="10.4cm" svg:x="1.5cm" svg:y="4.1cm" presentation:class="${bodyClass}"><draw:text-box>${textParagraphs(slide.body, "Pbody")}</draw:text-box></draw:frame>`);
+      const parts: string[] = [];
+      const shapes = effectiveSlideShapes(slide);
+      for (const [shapeIndex, shape] of shapes.entries()) {
+        const x = Math.max(0, Math.min(1, shape.x));
+        const y = Math.max(0, Math.min(1, shape.y));
+        const w = Math.max(0.005, Math.min(1, shape.width));
+        const h = Math.max(0.005, Math.min(1, shape.height));
+        const gName = `gr${++graphicCounter}`;
+        const pName = `Psh${++paragraphCounter}`;
+        const gProps: string[] = [];
+        const fill = shape.fill === "none" ? "none" : hex(shape.fill);
+        if (fill === "none") gProps.push('draw:fill="none"');
+        else if (fill) gProps.push('draw:fill="solid"', `draw:fill-color="#${fill.toLowerCase()}"`);
+        else gProps.push('draw:fill="none"');
+        const stroke = shape.stroke === "none" ? "none" : hex(shape.stroke);
+        if (stroke === "none") gProps.push('draw:stroke="none"');
+        else if (stroke) {
+          gProps.push('draw:stroke="solid"', `svg:stroke-color="#${stroke.toLowerCase()}"`);
+          if (shape.strokeWidth !== undefined) gProps.push(`svg:stroke-width="${Math.max(0, Math.min(100, shape.strokeWidth)).toFixed(2)}pt"`);
+        } else gProps.push('draw:stroke="none"');
+        if (shape.rotation) gProps.push(`style:rotation-angle="${shape.rotation}"`);
+        if (shape.verticalAlign) gProps.push(`draw:textarea-vertical-align="${shape.verticalAlign}"`);
+        gProps.push('fo:padding="0cm"');
+        autoStyles.push(`<style:style style:name="${gName}" style:family="graphic"><style:graphic-properties ${gProps.join(" ")}/></style:style>`);
+        const pProps: string[] = [];
+        if (shape.align) pProps.push(`fo:text-align="${shape.align === "left" ? "start" : shape.align === "right" ? "end" : shape.align === "justify" ? "justify" : "center"}"`);
+        autoStyles.push(`<style:style style:name="${pName}" style:family="paragraph">${pProps.length ? `<style:paragraph-properties ${pProps.join(" ")}/>` : ""}<style:text-properties fo:font-size="${Math.max(4, Math.min(400, shape.fontSize ?? 18))}pt"${shape.bold ? ' fo:font-weight="bold"' : ""}${shape.italic ? ' fo:font-style="italic"' : ""}${shape.underline ? ' style:text-underline-style="solid"' : ""}${shape.color && hex(shape.color) ? ` fo:color="#${hex(shape.color)!.toLowerCase()}"` : ""}/></style:style>`);
+        const idAttr = xmlEscape(shape.id, true);
+        const nameAttr = shape.name ? ` draw:name="${xmlEscape(shape.name, true)}"` : "";
+        const geometryAttr = shape.geometry ? ` tfo:geometry="${xmlEscape(shape.geometry, true)}"` : "";
+        const commonAttrs = `draw:style-name="${gName}" draw:layer="layout" draw:id="${idAttr}"${nameAttr} svg:x="${lenAttr(x * ODP_PAGE_W_MM)}" svg:y="${lenAttr(y * ODP_PAGE_H_MM)}" svg:width="${lenAttr(w * ODP_PAGE_W_MM)}" svg:height="${lenAttr(h * ODP_PAGE_H_MM)}"${geometryAttr}`;
+        if (shape.kind === "unknown" && shape.rawXml) {
+          parts.push(shape.rawXml);
+          continue;
+        }
+        if (shape.kind === "image" && shape.image?.dataBase64) {
+          const bytes = odfBase64ToBytes(shape.image.dataBase64);
+          if (bytes) {
+            const { ext, mime } = odpImageFormat(shape.image);
+            const mediaName = `Pictures/image${index + 1}-${mediaFiles.length + 1}.${ext}`;
+            mediaFiles.push({ name: mediaName, data: bytes, mediaType: mime });
+            parts.push(`<draw:frame ${commonAttrs}><draw:image xlink:href="${xmlEscape(mediaName, true)}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+            continue;
+          }
+        }
+        if (shape.kind === "image" && shape.image?.href) {
+          parts.push(`<draw:frame ${commonAttrs}><draw:image xlink:href="${xmlEscape(shape.image.href, true)}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`);
+          continue;
+        }
+        const text = shape.text ?? "";
+        const isGeometric = shape.kind === "shape";
+        const className = odpClassFor(shape, layout);
+        const classAttr = className ? ` presentation:class="${className}"` : "";
+        if (isGeometric) {
+          const tag = odpShapeTag(shape);
+          const paragraphs = text ? textParagraphs(text, pName) : "";
+          parts.push(`<draw:${tag} ${commonAttrs}${classAttr}>${paragraphs}</draw:${tag}>`);
+        } else {
+          parts.push(`<draw:frame ${commonAttrs}${classAttr}><draw:text-box>${text ? textParagraphs(text, pName) : `<text:p text:style-name="${pName}"/>`}</draw:text-box></draw:frame>`);
+        }
       }
       const notes = slide.notes
         ? `<presentation:notes><draw:page draw:name="Notes ${index + 1}"><draw:frame draw:style-name="gr1" draw:layer="layout" svg:width="20cm" svg:height="10cm" svg:x="1cm" svg:y="1cm" presentation:class="notes"><draw:text-box>${textParagraphs(slide.notes, "Pnotes")}</draw:text-box></draw:frame></draw:page></presentation:notes>`
         : "";
-      return `<draw:page draw:name="Slide${index + 1}"${styleAttr} draw:master-page-name="Default" tfo:layout="${layout}">${frames.join("")}${notes}</draw:page>`;
+      return `<draw:page draw:name="Slide${index + 1}"${styleAttr} draw:master-page-name="Default" tfo:layout="${layout}">${parts.join("")}${notes}</draw:page>`;
     })
     .join("");
   const contentXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${ODF_NAMESPACES} office:version="1.2"><office:automatic-styles>${autoStyles.join("")}</office:automatic-styles><office:body><office:presentation>${pages}</office:presentation></office:body></office:document-content>`;
   const stylesXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-styles ${ODF_NAMESPACES} office:version="1.2"><office:styles/><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="28cm" fo:page-height="15.75cm" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Default" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>`;
-  return odfPackage(MIME.odp, title, contentXml, stylesXml);
+  return odfPackage(MIME.odp, title, contentXml, stylesXml, mediaFiles);
+}
+
+function odpInlineText(node: XmlNode): string {
+  let out = "";
+  for (const part of node.content) {
+    if (typeof part === "string") out += part;
+    else if (part.local === "s") {
+      const count = Math.max(1, Math.min(1000, Number(attrOf(part, "c") ?? "1") || 1));
+      out += " ".repeat(count);
+    } else if (part.local === "line-break") out += "\n";
+    else if (part.local === "tab") out += "\t";
+    else out += odpInlineText(part);
+  }
+  return out;
 }
 
 function parseOdpPageText(frame: XmlNode): string {
   const textBox = firstChild(frame, "text-box");
-  if (!textBox) return "";
-  return childrenOf(textBox, "p").map((p) => textOf(p)).join("\n");
+  if (textBox) return childrenOf(textBox, "p").map((p) => odpInlineText(p)).join("\n");
+  return childrenOf(frame, "p").map((p) => odpInlineText(p)).join("\n");
+}
+
+interface OdpImportStyle {
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  rotation?: number;
+  verticalAlign?: "top" | "middle" | "bottom";
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: TextAlign;
+  color?: string;
+}
+
+function odpPointSize(value: string | undefined): number | undefined {
+  const mm = odfLengthMm(value);
+  if (mm === undefined) return undefined;
+  const pt = (mm * 72) / 25.4;
+  return pt > 0 ? Math.max(4, Math.min(400, Math.round(pt * 100) / 100)) : undefined;
+}
+
+function parseOdpGraphicStyle(style: XmlNode): OdpImportStyle {
+  const result: OdpImportStyle = {};
+  const props = firstChild(style, "graphic-properties");
+  if (!props) return result;
+  const fillKind = (attrOf(props, "fill") ?? "").toLowerCase();
+  if (fillKind === "none") result.fill = "none";
+  else if (fillKind === "solid") {
+    const color = hex(attrOf(props, "fill-color"));
+    if (color) result.fill = `#${color.toLowerCase()}`;
+  }
+  const strokeKind = (attrOf(props, "stroke") ?? "").toLowerCase();
+  if (strokeKind === "none") result.stroke = "none";
+  else if (strokeKind === "solid") {
+    const color = hex(attrOf(props, "stroke-color"));
+    if (color) result.stroke = `#${color.toLowerCase()}`;
+    const widthMm = odfLengthMm(attrOf(props, "stroke-width"));
+    if (widthMm !== undefined) result.strokeWidth = Math.max(0, Math.min(100, (widthMm * 72) / 25.4));
+  }
+  const rotation = Number(attrOf(props, "rotation-angle"));
+  if (Number.isFinite(rotation)) result.rotation = Math.max(-360, Math.min(360, rotation));
+  const verticalAlign = (attrOf(props, "textarea-vertical-align") ?? "").toLowerCase();
+  if (verticalAlign === "top" || verticalAlign === "middle" || verticalAlign === "bottom") result.verticalAlign = verticalAlign;
+  return result;
+}
+
+function parseOdpTextStyle(style: XmlNode): OdpImportStyle {
+  const result: OdpImportStyle = {};
+  const pProps = firstChild(style, "paragraph-properties");
+  const tProps = firstChild(style, "text-properties");
+  const align = (attrOf(pProps, "text-align") ?? "").toLowerCase();
+  if (align === "center") result.align = "center";
+  else if (align === "end" || align === "right") result.align = "right";
+  else if (align === "justify") result.align = "justify";
+  else if (align === "start" || align === "left") result.align = "left";
+  if (tProps) {
+    const size = odpPointSize(attrOf(tProps, "font-size"));
+    if (size !== undefined) result.fontSize = size;
+    const weight = (attrOf(tProps, "font-weight") ?? "").toLowerCase();
+    if (weight) result.bold = weight === "bold" || Number(weight) >= 600;
+    const fontStyle = (attrOf(tProps, "font-style") ?? "").toLowerCase();
+    if (fontStyle) result.italic = fontStyle === "italic" || fontStyle === "oblique";
+    const underline = (attrOf(tProps, "text-underline-style") ?? "").toLowerCase();
+    if (underline) result.underline = underline !== "none";
+    const color = hex(attrOf(tProps, "color"));
+    if (color) result.color = `#${color.toLowerCase()}`;
+  }
+  return result;
 }
 
 export async function importOdp(entries: Map<string, ZipEntry>, titleFallback: string): Promise<DocData> {
   const contentXml = zipText(entries, "content.xml");
   if (!contentXml) throw new TfoError("E_IMPORT_FAILED", "ODP package is missing content.xml");
   const root = parseXml(contentXml);
+  const rootNamespaces: Record<string, string> = {};
+  for (const [key, value] of Object.entries(root.attrs)) {
+    if (key === "xmlns" || key.startsWith("xmlns:")) rootNamespaces[key] = value;
+  }
   const pageStyles = new Map<string, string>();
-  const auto = firstDescendant(root, "automatic-styles");
-  if (auto) {
+  const graphicStyles = new Map<string, OdpImportStyle>();
+  const textStyles = new Map<string, OdpImportStyle>();
+  const readStyles = (auto: XmlNode | undefined) => {
+    if (!auto) return;
     for (const style of childrenOf(auto, "style")) {
-      if (attrOf(style, "family") !== "drawing-page") continue;
       const name = attrOf(style, "name");
-      const props = firstChild(style, "drawing-page-properties");
-      const color = props ? hex(attrOf(props, "fill-color")) : undefined;
-      if (name && color) pageStyles.set(name, `#${color.toLowerCase()}`);
+      const family = attrOf(style, "family");
+      if (!name) continue;
+      if (family === "drawing-page") {
+        const props = firstChild(style, "drawing-page-properties");
+        const color = props ? hex(attrOf(props, "fill-color")) : undefined;
+        if (color) pageStyles.set(name, `#${color.toLowerCase()}`);
+      } else if (family === "graphic") {
+        graphicStyles.set(name, parseOdpGraphicStyle(style));
+      } else if (family === "paragraph") {
+        textStyles.set(name, parseOdpTextStyle(style));
+      }
+    }
+  };
+  readStyles(firstDescendant(root, "automatic-styles"));
+  const stylesXml = zipText(entries, "styles.xml");
+  if (stylesXml) {
+    try {
+      const styleRoot = parseXml(stylesXml);
+      readStyles(firstDescendant(styleRoot, "automatic-styles"));
+      readStyles(firstDescendant(styleRoot, "styles"));
+    } catch {
+      /* ignore malformed styles */
     }
   }
   const presentation = firstDescendant(root, "presentation");
   if (!presentation) throw new TfoError("E_IMPORT_FAILED", "ODP content has no office:presentation body");
   const slides: Slide[] = [];
   for (const page of childrenOf(presentation, "page")) {
-    let title = "";
-    const bodies: string[] = [];
-    for (const frame of childrenOf(page, "frame")) {
-      const cls = attrOf(frame, "class") ?? "";
-      const text = parseOdpPageText(frame);
-      if (!text) continue;
-      if (cls === "title") {
-        if (!title) title = text;
-        else bodies.push(text);
-      } else {
-        bodies.push(text);
+    const shapes: SlideShape[] = [];
+    const usedIds = new Set<string>();
+    const shapeTags = new Set([
+      "frame", "rect", "ellipse", "circle", "custom-shape", "path", "line", "polyline", "polygon", "connector", "caption", "measure"
+    ]);
+    const collect = (container: XmlNode) => {
+      for (const child of container.children) {
+        const local = child.local;
+        if (local === "g") {
+          collect(child);
+          continue;
+        }
+        if (local === "notes") continue;
+        if (!shapeTags.has(local)) continue;
+        const cls = (attrOf(child, "class") ?? "").toLowerCase();
+        if (cls === "notes") continue;
+        let placeholder: SlidePlaceholder | undefined;
+        if (cls === "title") placeholder = "title";
+        else if (cls === "subtitle") placeholder = "subtitle";
+        else if (cls === "outline" || cls === "body") placeholder = "body";
+        else if (cls === "text") placeholder = undefined;
+        else if (cls) placeholder = "other";
+        const rawId = attrOf(child, "id");
+        const baseId = rawId || `shape-${shapes.length + 1}`;
+        let shapeId = baseId;
+        let dup = 2;
+        while (usedIds.has(shapeId)) shapeId = `${baseId}-${dup++}`;
+        usedIds.add(shapeId);
+        const name = attrOf(child, "name");
+        const styleName = attrOf(child, "style-name");
+        const graphic = styleName ? graphicStyles.get(styleName) : undefined;
+        const xMm = odfLengthMm(attrOf(child, "x"));
+        const yMm = odfLengthMm(attrOf(child, "y"));
+        const wMm = odfLengthMm(attrOf(child, "width"));
+        const hMm = odfLengthMm(attrOf(child, "height"));
+        const fallback = defaultShapeBox("title-content", placeholder);
+        const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
+        const x = xMm !== undefined ? round(Math.max(0, Math.min(1, xMm / ODP_PAGE_W_MM))) : fallback.x;
+        const y = yMm !== undefined ? round(Math.max(0, Math.min(1, yMm / ODP_PAGE_H_MM))) : fallback.y;
+        const width = wMm !== undefined ? round(Math.max(0.005, Math.min(1, wMm / ODP_PAGE_W_MM))) : fallback.width;
+        const height = hMm !== undefined ? round(Math.max(0.005, Math.min(1, hMm / ODP_PAGE_H_MM))) : fallback.height;
+        const geoAttr = attrOf(child, "geometry");
+        let geometry: string | undefined = geoAttr;
+        if (!geometry) {
+          if (local === "ellipse" || local === "circle") geometry = "ellipse";
+          else if (local === "rect") geometry = "rect";
+          else if (local === "custom-shape") geometry = "custom";
+          else if (local === "path" || local === "line" || local === "polyline" || local === "polygon" || local === "connector") geometry = "path";
+        }
+        const imageNode = local === "frame" ? firstDescendant(child, "image") : undefined;
+        const textBox = firstChild(child, "text-box");
+        const directText = childrenOf(child, "p");
+        let text = "";
+        if (textBox) text = parseOdpPageText(child);
+        else if (directText.length > 0) text = childrenOf(child, "p").map((p) => odpInlineText(p)).join("\n");
+        let image: SlideImage | undefined;
+        if (imageNode) {
+          const href = attrOf(imageNode, "href");
+          if (href) {
+            image = { href };
+            if (/^https?:/i.test(href)) {
+              // external image reference only
+            } else {
+              const partPath = href.replace(/^\.?\//, "");
+              const entry = entries.get(partPath) ?? entries.get(href);
+              const baseName = partPath.split("/").pop();
+              if (baseName) image.name = baseName;
+              const extMatch = /\.([A-Za-z0-9]+)$/.exec(baseName ?? href);
+              const mime = extMatch ? ODP_IMAGE_MIME_BY_EXT[extMatch[1]!.toLowerCase()] : undefined;
+              if (mime) image.mime = mime;
+              if (entry && entry.data.length > 0) image.dataBase64 = odfBytesToBase64(entry.data);
+            }
+          }
+        }
+        let kind: SlideShape["kind"] = "unknown";
+        let rawXml: string | undefined;
+        if (image) kind = "image";
+        else if (local === "frame") {
+          if (textBox || placeholder || text) kind = "text-box";
+          else {
+            const serialized = serializeXml({ ...child, attrs: { ...rootNamespaces, ...child.attrs } });
+            if (serialized.length <= 65_000) rawXml = serialized;
+            kind = "unknown";
+            if (!geometry) geometry = undefined;
+          }
+        } else kind = "shape";
+        const shape: SlideShape = {
+          id: shapeId,
+          kind,
+          ...(name ? { name } : {}),
+          ...(placeholder ? { placeholder } : {}),
+          x,
+          y,
+          width,
+          height,
+          ...(geometry ? { geometry } : {}),
+          ...(text ? { text: text.slice(0, 100_000) } : {}),
+          ...(image ? { image } : {}),
+          ...(rawXml ? { rawXml } : {})
+        };
+        if (graphic) {
+          if (graphic.fill !== undefined) shape.fill = graphic.fill;
+          if (graphic.stroke !== undefined) shape.stroke = graphic.stroke;
+          if (graphic.strokeWidth !== undefined) shape.strokeWidth = graphic.strokeWidth;
+          if (graphic.rotation !== undefined) shape.rotation = graphic.rotation;
+          if (graphic.verticalAlign !== undefined) shape.verticalAlign = graphic.verticalAlign;
+        }
+        const firstParagraph = textBox ? firstChild(textBox, "p") : directText[0];
+        const pStyleName = attrOf(firstParagraph, "style-name");
+        const textStyle = pStyleName ? textStyles.get(pStyleName) : undefined;
+        if (textStyle) {
+          if (textStyle.fontSize !== undefined) shape.fontSize = textStyle.fontSize;
+          if (textStyle.bold !== undefined) shape.bold = textStyle.bold;
+          if (textStyle.italic !== undefined) shape.italic = textStyle.italic;
+          if (textStyle.underline !== undefined) shape.underline = textStyle.underline;
+          if (textStyle.align !== undefined) shape.align = textStyle.align;
+          if (textStyle.color !== undefined) shape.color = textStyle.color;
+        }
+        shapes.push(shape);
       }
-    }
+    };
+    collect(page);
+    const titleShape = shapes.find((shape) => shape.placeholder === "title" && (shape.text ?? "").length > 0);
+    const title = titleShape?.text ?? "";
+    const body = shapes
+      .filter((shape) => shape !== titleShape && (shape.text ?? "").length > 0)
+      .map((shape) => shape.text ?? "")
+      .join("\n");
     let notes = "";
     const notesNode = firstChild(page, "notes");
     if (notesNode) {
@@ -1918,19 +2660,22 @@ export async function importOdp(entries: Map<string, ZipEntry>, titleFallback: s
     const layout: SlideLayout =
       explicitLayout === "title" || explicitLayout === "title-content" || explicitLayout === "section" || explicitLayout === "blank"
         ? explicitLayout
-        : title && bodies.length > 0
+        : title && body
           ? "title-content"
           : title
             ? "title"
             : "blank";
-    slides.push({
+    const slide: Slide = {
       id: newId("s"),
       title,
-      body: bodies.join("\n"),
+      body,
       ...(notes ? { notes } : {}),
       layout,
-      ...(background ? { background } : {})
-    });
+      ...(background ? { background } : {}),
+      ...(shapes.length > 0 ? { shapes } : {})
+    };
+    syncSlideProjection(slide);
+    slides.push(slide);
   }
   if (slides.length === 0) slides.push({ id: newId("s"), title: titleFallback, body: "", notes: "" });
   let title = titleFallback;

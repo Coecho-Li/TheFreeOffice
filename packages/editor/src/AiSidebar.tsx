@@ -1,31 +1,38 @@
 /**
  * Conversational AI document agent sidebar. The model proposes semantic
  * View API document commands, which the workspace applies directly through the
- * same authoritative edit stream as user edits. Provider config and the
- * user-only attribution switch stay local and can never be changed by AI.
+ * same authoritative edit stream as user edits. Long-lived AI provider
+ * profiles and encrypted API keys live in Account settings; this sidebar only
+ * selects the active profile for the session and keeps the user-only
+ * content-attribution switch in session state. AI can never change either.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  DEFAULT_AI_CONFIG,
   loadAiToolServerConfig,
   newId,
   runAiAgent,
-  validateAiEndpoint,
   type AiAttribution,
   type AiChatMessage,
   type AiConfig,
   type AiDocumentCommand,
+  type AiProviderProfile,
+  type AiProvidersResponse,
   type AiToolCallRecord,
   type AiToolServerConfig,
   type DocData
 } from "@tfo/core";
+import { apiErrorMessage, jsonFetch } from "./account.ts";
 import { useFocusTrap } from "./focus.ts";
 import { IconCheck, IconClose, IconSettings, IconSparkles, IconStructure, IconSummarize, IconSwap, IconText } from "./icons.tsx";
 
-const STORAGE_KEY = "tfo-ai-config";
 const TOOLS_STORAGE_KEY = "tfo-ai-tools";
-type SidebarConfig = AiConfig & { attribution: AiAttribution };
+const LANGUAGE_STORAGE_KEY = "tfo-ai-language";
+const ATTRIBUTION_SESSION_KEY = "tfo-ai-attribution";
+const PROFILE_SESSION_KEY = "tfo-ai-profile-id";
+const LEGACY_CONFIG_KEY = "tfo-ai-config";
+const LEGACY_KEY_KEY = "tfo-ai-key";
+const PROVIDERS_CHANGED_EVENT = "tfo-ai-providers-changed";
 interface SidebarToolSettings {
   datetime: boolean;
   webSearch: boolean;
@@ -40,6 +47,70 @@ type AgentTurn = {
   errors?: string[];
   tools?: AiToolCallRecord[];
 };
+
+/** Pre-release cleanup: old browser-stored provider config/keys are not migrated. */
+function cleanupLegacyAiStorage(): void {
+  try {
+    localStorage.removeItem(LEGACY_CONFIG_KEY);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.removeItem(LEGACY_KEY_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadAttribution(): AiAttribution {
+  try {
+    return sessionStorage.getItem(ATTRIBUTION_SESSION_KEY) === "ai" ? "ai" : "user";
+  } catch {
+    return "user";
+  }
+}
+
+function saveAttributionToSession(value: AiAttribution): void {
+  try {
+    sessionStorage.setItem(ATTRIBUTION_SESSION_KEY, value);
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadLanguage(): string {
+  try {
+    const raw = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return raw && raw.trim() ? raw : "en";
+  } catch {
+    return "en";
+  }
+}
+
+function saveLanguagePreference(value: string): void {
+  try {
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, value);
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadSelectedProfileId(): string {
+  try {
+    return sessionStorage.getItem(PROFILE_SESSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveSelectedProfileId(id: string): void {
+  try {
+    if (id) sessionStorage.setItem(PROFILE_SESSION_KEY, id);
+    else sessionStorage.removeItem(PROFILE_SESSION_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 function loadToolSettings(): SidebarToolSettings {
   if (typeof localStorage === "undefined") return { ...DEFAULT_TOOL_SETTINGS };
@@ -67,25 +138,6 @@ function saveToolSettings(next: SidebarToolSettings): void {
   }
 }
 
-function loadConfig(): SidebarConfig {
-  if (typeof localStorage === "undefined") return { ...DEFAULT_AI_CONFIG };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SidebarConfig>;
-      return {
-        ...DEFAULT_AI_CONFIG,
-        ...parsed,
-        apiKey: sessionStorage.getItem("tfo-ai-key") ?? "",
-        attribution: parsed.attribution === "ai" ? "ai" : "user"
-      };
-    }
-  } catch {
-    /* ignore corrupt local config */
-  }
-  return { ...DEFAULT_AI_CONFIG };
-}
-
 export interface AiSidebarProps {
   t: (key: string, values?: Record<string, string | number>) => string;
   open: boolean;
@@ -95,10 +147,12 @@ export interface AiSidebarProps {
   locale?: string;
   username?: string;
   readOnly?: boolean;
-  /** CSRF token for same-origin server web-tool proxy requests (server mode only). */
+  /** CSRF token for same-origin account AI proxy and web-tool requests (server mode only). */
   csrfToken?: string;
-  /** False in Host/embed mode where no server web-tool proxy is available. */
+  /** False in Host/embed mode where no server account AI/web-tool proxy is available. */
   serverToolsAvailable?: boolean;
+  /** Opens the account settings overlay to manage AI provider profiles. */
+  onOpenAccountSettings?: () => void;
   onExecuteCommands?: (
     commands: AiDocumentCommand[],
     attribution: AiAttribution
@@ -144,6 +198,18 @@ function aiErrorMessage(err: unknown, t: (key: string, values?: Record<string, s
   if (code === "E_WEB_FETCH_TOO_LARGE") return t("aiWebFetchTooLarge");
   if (code === "E_WEB_FETCH_UNSUPPORTED_CONTENT") return t("aiWebFetchUnsupported");
   if (code === "E_AI_TOOL_UNAVAILABLE") return t("aiToolsUnavailable");
+  if (code === "E_AI_PROVIDER_UNCONFIGURED") return t("aiNoKey");
+  if (code === "E_AI_PROVIDER_AUTH_FAILED") return t("authErrorAiProviderAuthFailed");
+  if (code === "E_AI_PROVIDER_RATE_LIMITED") return t("authErrorAiProviderRateLimited");
+  if (code === "E_AI_PROVIDER_KEY_REQUIRED") return t("authErrorAiProviderKeyRequired");
+  if (code === "E_AI_PROVIDER_KEY_UNAVAILABLE") return t("authErrorAiProviderKeyUnavailable");
+  if (code === "E_AI_PROVIDER_NOT_FOUND") return t("authErrorAiProviderNotFound");
+  if (code === "E_AI_REQUEST_TOO_LARGE") return t("authErrorAiRequestTooLarge");
+  if (code === "E_AI_REQUEST_INVALID") return t("authErrorAiRequestInvalid");
+  if (code === "E_AI_UPSTREAM_TIMEOUT") return t("aiTimeout");
+  if (code === "E_AI_UPSTREAM_INVALID_RESPONSE") return t("aiErrorInvalidReply");
+  if (code === "E_AI_UPSTREAM_FAILED" || code === "E_AI_UPSTREAM_RESPONSE_TOO_LARGE") return t("authErrorAiUpstreamFailed");
+  if (code === "E_CSRF") return t("authErrorCsrf");
   if (message.includes("AI endpoint must use HTTPS")) return t("aiEndpointInvalid");
   if (message.includes("API key is required")) return t("aiErrorKeyRequired");
   if (message.includes("Model name is required")) return t("aiErrorModelRequired");
@@ -229,9 +295,15 @@ export function AiSidebar({
   readOnly,
   csrfToken,
   serverToolsAvailable = false,
+  onOpenAccountSettings,
   onExecuteCommands
 }: AiSidebarProps) {
-  const [config, setConfig] = useState<SidebarConfig>(loadConfig);
+  const [providers, setProviders] = useState<AiProviderProfile[]>([]);
+  const [providersLoading, setProvidersLoading] = useState(false);
+  const [providersError, setProvidersError] = useState("");
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(loadSelectedProfileId);
+  const [attribution, setAttribution] = useState<AiAttribution>(loadAttribution);
+  const [language, setLanguage] = useState<string>(loadLanguage);
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
@@ -244,11 +316,57 @@ export function AiSidebar({
   const asideRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useFocusTrap(open, asideRef, {
     initialFocus: closeRef,
     onEscape: onClose
   });
+
+  useEffect(() => {
+    cleanupLegacyAiStorage();
+  }, []);
+
+  const loadProviders = useCallback(async () => {
+    if (!serverToolsAvailable) {
+      setProviders([]);
+      setProvidersError("");
+      setProvidersLoading(false);
+      return;
+    }
+    setProvidersLoading(true);
+    setProvidersError("");
+    try {
+      const res = await jsonFetch<AiProvidersResponse>("/api/account/ai/providers");
+      setProviders(res.providers);
+    } catch (err) {
+      setProvidersError(apiErrorMessage(err, tRef.current));
+    } finally {
+      setProvidersLoading(false);
+    }
+  }, [serverToolsAvailable]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (serverToolsAvailable) void loadProviders();
+  }, [open, serverToolsAvailable, loadProviders]);
+
+  useEffect(() => {
+    if (!serverToolsAvailable) return;
+    const onChange = () => void loadProviders();
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+  }, [serverToolsAvailable, loadProviders]);
+
+  useEffect(() => {
+    if (providers.length === 0) return;
+    if (!providers.some((p) => p.id === selectedProfileId)) {
+      const next = providers.find((p) => p.isDefault)?.id ?? providers[0]!.id;
+      setSelectedProfileId(next);
+      saveSelectedProfileId(next);
+    }
+  }, [providers, selectedProfileId]);
 
   useEffect(() => {
     if (!open) return;
@@ -308,10 +426,11 @@ export function AiSidebar({
     return items;
   }, [doc, fullText, t, words]);
 
-  const configured =
-    validateAiEndpoint(config.endpoint) &&
-    config.model.trim() !== "" &&
-    (config.provider === "ollama" || config.apiKey.trim() !== "");
+  const selectedProfile = useMemo(
+    () => providers.find((p) => p.id === selectedProfileId) ?? providers.find((p) => p.isDefault) ?? providers[0],
+    [providers, selectedProfileId]
+  );
+  const configured = Boolean(serverToolsAvailable && selectedProfile);
 
   useEffect(() => {
     if (!open) return;
@@ -321,15 +440,19 @@ export function AiSidebar({
 
   if (!open) return null;
 
-  const saveConfig = (next: SidebarConfig) => {
-    setConfig(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, apiKey: "" }));
-      // API key is kept in sessionStorage only (per-tab, cleared on close), never sent to TFO server.
-      sessionStorage.setItem("tfo-ai-key", next.apiKey);
-    } catch {
-      /* ignore */
-    }
+  const selectProfile = (id: string) => {
+    setSelectedProfileId(id);
+    saveSelectedProfileId(id);
+  };
+
+  const updateAttribution = (value: AiAttribution) => {
+    setAttribution(value);
+    saveAttributionToSession(value);
+  };
+
+  const updateLanguage = (value: string) => {
+    setLanguage(value);
+    saveLanguagePreference(value);
   };
 
   const ask = async (raw?: string) => {
@@ -340,9 +463,9 @@ export function AiSidebar({
       setError(t("aiReadOnly"));
       return;
     }
-    if (!configured) {
+    if (!configured || !selectedProfile) {
       setShowSettings(true);
-      setError(t("aiNoKey"));
+      setError(serverToolsAvailable ? t("aiNoKey") : t("accountAiLoginRequired"));
       return;
     }
     if (!doc) return;
@@ -368,8 +491,17 @@ export function AiSidebar({
     setTurns((prev) => [...prev, { id: newId("msg"), role: "user", content: message }]);
     setBusy(true);
     try {
+      const agentConfig: AiConfig = {
+        provider: selectedProfile.provider,
+        endpoint: selectedProfile.endpoint,
+        apiKey: "",
+        model: selectedProfile.model,
+        language,
+        attribution,
+        proxy: { profileId: selectedProfile.id, ...(csrfToken ? { csrfToken } : {}) }
+      };
       const result = await runAiAgent({
-        config,
+        config: agentConfig,
         doc,
         messages: history,
         userMessage: message,
@@ -389,7 +521,7 @@ export function AiSidebar({
       let errors: string[] = [];
       if (result.commands.length > 0) {
         if (onExecuteCommands) {
-          const outcome = await onExecuteCommands(result.commands, config.attribution);
+          const outcome = await onExecuteCommands(result.commands, attribution);
           applied = outcome.applied;
           errors = outcome.errors;
         } else {
@@ -435,8 +567,8 @@ export function AiSidebar({
       id: "translate",
       icon: <IconSwap size={15} />,
       label: t("quickTranslate"),
-      desc: t("aiTranslateDesc", { language: config.language }),
-      prompt: t("aiPromptTranslate", { language: config.language })
+      desc: t("aiTranslateDesc", { language }),
+      prompt: t("aiPromptTranslate", { language })
     },
     {
       id: "summarize",
@@ -514,19 +646,21 @@ export function AiSidebar({
           </span>
           <span
             className="agent-attribution-badge"
-            data-attribution={config.attribution}
-            title={t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : userIdentityName })}
+            data-attribution={attribution}
+            title={t("aiAttributionAs", { author: attribution === "ai" ? aiIdentityName : userIdentityName })}
           >
-            {config.attribution === "ai" ? aiIdentityName : userIdentityName}
+            {attribution === "ai" ? aiIdentityName : userIdentityName}
           </span>
         </div>
         <div className="agent-status-row" data-configured={configured ? "true" : "false"}>
           <span className="agent-status-text">
-            {configured
-              ? `${config.provider === "ollama" ? t("aiProviderOllama") : t("aiProviderOpenAiCompatible")} · ${config.model}`
-              : t("aiNotConfigured")}
+            {selectedProfile
+              ? `${selectedProfile.name} · ${selectedProfile.provider === "ollama" ? t("aiProviderOllama") : t("aiProviderOpenAiCompatible")} · ${selectedProfile.model}`
+              : providersLoading
+                ? t("loading")
+                : t("aiNotConfigured")}
           </span>
-          <span className="agent-local-pill">{t("aiLocalOnly")}</span>
+          <span className="agent-local-pill">{serverToolsAvailable ? t("aiLocalOnly") : t("aiLocalOnlyUnavailable")}</span>
         </div>
       </div>
 
@@ -534,49 +668,36 @@ export function AiSidebar({
         <div className="agent-settings" id="tfo-ai-settings" role="region" aria-label={t("aiSettings")}>
           <section className="agent-setting-card">
             <h3 className="agent-card-title">{t("aiSettingsModel")}</h3>
-            <label>
-              {t("aiEndpoint")}
-              <input
-                type="url"
-                value={config.endpoint}
-                onChange={(e) => saveConfig({ ...config, endpoint: e.target.value })}
-                aria-invalid={config.endpoint !== "" && !validateAiEndpoint(config.endpoint)}
-              />
-            </label>
-            {config.endpoint !== "" && !validateAiEndpoint(config.endpoint) && (
-              <p className="tfo-error agent-field-error">{t("aiEndpointInvalid")}</p>
-            )}
-            {config.provider !== "ollama" && (
-              <label>
-                {t("aiKey")}
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={config.apiKey}
-                  onChange={(e) => saveConfig({ ...config, apiKey: e.target.value })}
-                />
-              </label>
-            )}
-            <div className="agent-settings-grid">
-              <label>
-                {t("aiModel")}
-                <input value={config.model} onChange={(e) => saveConfig({ ...config, model: e.target.value })} />
-              </label>
+            {!serverToolsAvailable ? (
+              <p className="agent-note">{t("accountAiLoginRequired")}</p>
+            ) : providersLoading && providers.length === 0 ? (
+              <p className="agent-note">{t("loading")}</p>
+            ) : providers.length === 0 ? (
+              <p className="agent-note">{t("aiNoKey")}</p>
+            ) : (
               <label>
                 {t("aiProvider")}
-                <select
-                  value={config.provider}
-                  onChange={(e) => saveConfig({ ...config, provider: e.target.value as AiConfig["provider"] })}
-                >
-                  <option value="openai-compatible">{t("aiProviderOpenAiCompatible")}</option>
-                  <option value="ollama">{t("aiProviderOllama")}</option>
+                <select value={selectedProfile?.id ?? ""} onChange={(e) => selectProfile(e.target.value)}>
+                  {providers.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name} · {profile.provider === "ollama" ? t("aiProviderOllama") : t("aiProviderOpenAiCompatible")} · {profile.model}
+                      {profile.isDefault ? ` (${t("accountAiDefaultBadge")})` : ""}
+                    </option>
+                  ))}
                 </select>
               </label>
-            </div>
+            )}
+            {providersError && <p className="tfo-error agent-field-error">{providersError}</p>}
             <label>
               {t("aiLanguage")}
-              <input value={config.language} onChange={(e) => saveConfig({ ...config, language: e.target.value })} />
+              <input value={language} onChange={(e) => updateLanguage(e.target.value)} />
             </label>
+            {serverToolsAvailable && onOpenAccountSettings && (
+              <button type="button" className="small" onClick={onOpenAccountSettings}>
+                {t("accountAiOpenSettings")}
+              </button>
+            )}
+            <p className="agent-note">{t("aiPrivacyNote")}</p>
           </section>
           <section className="agent-setting-card agent-identity-card">
             <h3 className="agent-card-title">{t("aiSettingsIdentity")}</h3>
@@ -585,7 +706,7 @@ export function AiSidebar({
               role="radiogroup"
               aria-label={t("aiAttribution")}
               data-testid="ai-attribution-select"
-              data-value={config.attribution}
+              data-value={attribution}
               onKeyDown={(e) => {
                 if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
                 const radios = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
@@ -601,7 +722,7 @@ export function AiSidebar({
                   next = (from + delta + radios.length) % radios.length;
                 }
                 const value = radios[next]?.dataset.value === "ai" ? "ai" : "user";
-                saveConfig({ ...config, attribution: value });
+                updateAttribution(value);
                 requestAnimationFrame(() => radios[next]?.focus());
               }}
             >
@@ -609,10 +730,10 @@ export function AiSidebar({
                 type="button"
                 role="radio"
                 data-value="user"
-                tabIndex={config.attribution === "user" ? 0 : -1}
-                aria-checked={config.attribution === "user"}
-                className={config.attribution === "user" ? "is-active" : ""}
-                onClick={() => saveConfig({ ...config, attribution: "user" })}
+                tabIndex={attribution === "user" ? 0 : -1}
+                aria-checked={attribution === "user"}
+                className={attribution === "user" ? "is-active" : ""}
+                onClick={() => updateAttribution("user")}
               >
                 {t("aiAttributionUser")}
               </button>
@@ -620,16 +741,16 @@ export function AiSidebar({
                 type="button"
                 role="radio"
                 data-value="ai"
-                tabIndex={config.attribution === "ai" ? 0 : -1}
-                aria-checked={config.attribution === "ai"}
-                className={config.attribution === "ai" ? "is-active" : ""}
-                onClick={() => saveConfig({ ...config, attribution: "ai" })}
+                tabIndex={attribution === "ai" ? 0 : -1}
+                aria-checked={attribution === "ai"}
+                className={attribution === "ai" ? "is-active" : ""}
+                onClick={() => updateAttribution("ai")}
               >
                 {t("aiAttributionAi", { name: aiIdentityName })}
               </button>
             </div>
             <p className="agent-attribution-summary">
-              {t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : userIdentityName })}
+              {t("aiAttributionAs", { author: attribution === "ai" ? aiIdentityName : userIdentityName })}
             </p>
             <p className="agent-note">{t("aiAttributionNote")}</p>
           </section>
@@ -796,8 +917,15 @@ export function AiSidebar({
           <p className="tfo-error agent-error" role="alert">
             {error}
             {!configured && (
-              <button type="button" className="agent-link-btn" onClick={() => setShowSettings(true)}>
-                {t("aiConfigure")}
+              <button
+                type="button"
+                className="agent-link-btn"
+                onClick={() => {
+                  if (serverToolsAvailable && onOpenAccountSettings) onOpenAccountSettings();
+                  else setShowSettings(true);
+                }}
+              >
+                {serverToolsAvailable && onOpenAccountSettings ? t("accountAiOpenSettings") : t("aiConfigure")}
               </button>
             )}
           </p>

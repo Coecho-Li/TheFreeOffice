@@ -253,9 +253,14 @@
             "text",
             "title",
             "body",
-            "notes"
+            "notes",
+            "shape"
           ],
           "description": "Omitted for text targets (defaults to text)."
+        },
+        "shapeId": {
+          "type": "string",
+          "description": "Impress shape id when field is shape."
         },
         "row": {
           "type": "integer",

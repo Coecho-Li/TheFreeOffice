@@ -67,6 +67,56 @@ export interface CalcSheet {
 }
 
 export type SlideLayout = "title" | "title-content" | "section" | "blank";
+export type SlideShapeKind = "text-box" | "shape" | "image" | "unknown";
+export type SlidePlaceholder = "title" | "subtitle" | "body" | "other";
+
+export interface SlideImage {
+  /** Image MIME type when known (for example image/png). */
+  mime?: string;
+  /** Base64-encoded image bytes preserved for roundtrip. */
+  dataBase64?: string;
+  /** Original package part or file name (informational). */
+  name?: string;
+  /** Original relationship/href (informational). */
+  href?: string;
+}
+
+/**
+ * One real slide shape in paint order (array order = z-order).
+ * Coordinates are normalized fractions of the slide width/height (0..1).
+ * Optional fields are omitted when unset.
+ */
+export interface SlideShape {
+  id: string;
+  kind: SlideShapeKind;
+  name?: string;
+  placeholder?: SlidePlaceholder;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Rotation in degrees (-360..360). */
+  rotation?: number;
+  /** Preset geometry name (for example rect, ellipse, roundRect). */
+  geometry?: string;
+  /** Solid fill color (#rrggbb) or "none". */
+  fill?: string;
+  /** Line color (#rrggbb) or "none". */
+  stroke?: string;
+  /** Line width in points (0..100). */
+  strokeWidth?: number;
+  text?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: TextAlign;
+  color?: string;
+  verticalAlign?: "top" | "middle" | "bottom";
+  image?: SlideImage;
+  /** Bounded raw XML fragment for unmodelled / roundtrip-only shapes. */
+  rawXml?: string;
+}
 
 export interface Slide {
   id: string;
@@ -76,6 +126,12 @@ export interface Slide {
   layout?: SlideLayout;
   /** Optional slide background color (#rrggbb). */
   background?: string;
+  /**
+   * Real shape tree in paint order. When omitted, legacy title/body strings act
+   * as a compatibility projection; shape commands materialize them on demand.
+   * Title/body remain derived projections when present and are kept in sync.
+   */
+  shapes?: SlideShape[];
 }
 
 export type PaperPreset = "a3" | "a4" | "a5" | "b5" | "16k" | "32k" | "letter" | "custom";
@@ -279,6 +335,9 @@ export const DOCUMENT_COMMAND_KINDS = [
   "impress.insertSlide",
   "impress.moveSlide",
   "impress.duplicateSlide",
+  "impress.addShape",
+  "impress.updateShape",
+  "impress.deleteShape",
   "pdf.addPage",
   "pdf.insertPage",
   "pdf.deletePage",
@@ -327,7 +386,7 @@ export interface ChangedRange {
   length?: number;
 }
 
-export type FindMatchField = "text" | "title" | "body" | "notes";
+export type FindMatchField = "text" | "title" | "body" | "notes" | "shape";
 
 /** Stable location of one semantic find match (UTF-16 offset/length inside the target text field). */
 export interface FindMatchLocation {
@@ -335,6 +394,8 @@ export interface FindMatchLocation {
   targetId: string;
   /** Text field inside the target; defaults to "text" for Writer/Calc/PDF and table cells. */
   field?: FindMatchField;
+  /** Impress shape id when field is "shape". */
+  shapeId?: string;
   /** Table cell row (Writer table blocks) or Calc cell row. */
   row?: number;
   /** Table cell column (Writer table blocks) or Calc cell column. */

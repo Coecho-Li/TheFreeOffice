@@ -3,7 +3,7 @@
  * Talks only to the direct server API, host gateway API, or embedded Bearer API.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LOCALE_OPTIONS, officeFormatsForKind, ViewApiClient, type DocKind, type Locale } from "@tfo/core";
 import { EditorWorkspace } from "./EditorWorkspace.tsx";
 import {
@@ -28,11 +28,13 @@ import {
   IconCalc,
   IconCheck,
   IconClose,
+  IconDownload,
   IconFolder,
   IconGlobe,
   IconImpress,
   IconLogo,
   IconMoon,
+  IconMore,
   IconPdf,
   IconPlus,
   IconRefresh,
@@ -109,6 +111,148 @@ function KindIcon({ kind, size = 20 }: { kind: DocKind; size?: number }) {
   if (kind === "impress") return <IconImpress size={size} />;
   if (kind === "pdf") return <IconPdf size={size} />;
   return <IconWriter size={size} />;
+}
+
+interface MenuAction {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  danger?: boolean;
+  separatorBefore?: boolean;
+  onSelect: () => void;
+}
+
+function MenuButton({
+  label,
+  buttonClassName,
+  buttonTitle,
+  buttonAriaLabel,
+  buttonContent,
+  actions,
+  anchorClassName
+}: {
+  label: string;
+  buttonClassName: string;
+  buttonTitle?: string;
+  buttonAriaLabel?: string;
+  buttonContent: ReactNode;
+  actions: MenuAction[];
+  anchorClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const closeAndFocusTrigger = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (anchorRef.current && event.target instanceof Node && anchorRef.current.contains(event.target)) return;
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocusTrigger();
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [open, closeAndFocusTrigger]);
+
+  useEffect(() => {
+    if (!open) return;
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    first?.focus({ preventScroll: true });
+  }, [open]);
+
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocusTrigger();
+      return;
+    }
+    if (event.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+    if (items.length === 0) return;
+    event.preventDefault();
+    const active = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (active + 1 + items.length) % items.length
+            : (active - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  return (
+    <div ref={anchorRef} className={`tfo-menu-anchor${anchorClassName ? ` ${anchorClassName}` : ""}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={buttonClassName}
+        title={buttonTitle}
+        aria-label={buttonAriaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {buttonContent}
+      </button>
+      {open && (
+        <div
+          ref={menuRef}
+          className="tfo-menu-popover"
+          role="menu"
+          aria-label={label}
+          tabIndex={-1}
+          onKeyDown={handleMenuKeyDown}
+        >
+          {actions.map((action) => (
+            <Fragment key={action.id}>
+              {action.separatorBefore && <div className="tfo-menu-divider" role="separator" />}
+              <button
+                type="button"
+                role="menuitem"
+                className={`tfo-menu-item${action.danger ? " danger-text" : ""}`}
+                onClick={() => {
+                  setOpen(false);
+                  triggerRef.current?.focus({ preventScroll: true });
+                  action.onSelect();
+                }}
+              >
+                {action.icon && (
+                  <span className="tfo-menu-icon" aria-hidden="true">
+                    {action.icon}
+                  </span>
+                )}
+                <span className="tfo-menu-label">{action.label}</span>
+              </button>
+            </Fragment>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export interface OfficeAppProps {
@@ -378,11 +522,30 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
             {mode.user.role === "admin" && <span className="role-chip">{t("roleAdmin")}</span>}
           </button>
         ) : (
-          <div className="user-chip" title={mode.user.displayName || mode.user.username}>
-            <UserAvatar user={mode.user} />
-            <span className="user-name">{mode.user.displayName || mode.user.username}</span>
-            {mode.user.role === "admin" && <span className="role-chip">{t("roleAdmin")}</span>}
-          </div>
+          <MenuButton
+            label={t("accountMenu")}
+            anchorClassName="topbar-account-menu"
+            buttonClassName="user-chip user-chip-button"
+            buttonTitle={mode.user.displayName || mode.user.username}
+            buttonAriaLabel={`${mode.user.displayName || mode.user.username} · ${t("accountMenu")}`}
+            buttonContent={
+              <>
+                <UserAvatar user={mode.user} alt="" />
+                <span className="user-name">{mode.user.displayName || mode.user.username}</span>
+                {mode.user.role === "admin" && <span className="role-chip">{t("roleAdmin")}</span>}
+              </>
+            }
+            actions={[
+              {
+                id: "logout",
+                label: t("logout"),
+                icon: <IconUser size={15} />,
+                onSelect: () => {
+                  void logout();
+                }
+              }
+            ]}
+          />
         )
       )}
       <div className="topbar-controls">
@@ -412,12 +575,6 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
             ))}
           </select>
         </label>
-        {mode.kind !== "embed" && (
-          <button type="button" className="topbar-button" onClick={() => void logout()} aria-label={t("logout")} title={t("logout")}>
-            <IconUser size={16} />
-            <span className="topbar-button-label">{t("logout")}</span>
-          </button>
-        )}
       </div>
     </header>
   );
@@ -465,6 +622,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           username={mode.user.username}
           csrfToken={mode.csrf}
           serverToolsAvailable={mode.kind === "server"}
+          onOpenAccountSettings={mode.kind === "server" ? () => setAccountOpen(true) : undefined}
           onClose={() => setOpenDoc(null)}
           onSave={openDoc.save}
         />
@@ -496,7 +654,6 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           t={t}
           csrf={mode.csrf}
           getCsrf={() => csrfRef.current}
-          shell={shell}
           onOpen={(state) => setOpenDoc(state)}
           onError={setError}
           error={error}
@@ -506,7 +663,6 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           t={t}
           csrf={mode.csrf}
           getCsrf={() => csrfRef.current}
-          shell={shell}
           onOpen={(state) => setOpenDoc(state)}
           onError={setError}
           error={error}
@@ -1520,7 +1676,6 @@ function ServerHub({
   t,
   csrf,
   getCsrf,
-  shell,
   onOpen,
   onError,
   error
@@ -1528,7 +1683,6 @@ function ServerHub({
   t: (k: string, v?: Record<string, string | number>) => string;
   csrf: string;
   getCsrf: () => string;
-  shell: "desktop" | "mobile";
   onOpen: (s: OpenState) => void;
   onError: (s: string) => void;
   error: string;
@@ -1783,24 +1937,47 @@ function ServerHub({
                       <button type="button" className="small" onClick={() => { setShareDoc(d.id); setShareMsg(""); }}>
                         {t("share")}
                       </button>
-                      {officeFormatsForKind(d.kind).map((format) => (
-                        <button
-                          key={format}
-                          type="button"
-                          className="small"
-                          title={t("exportOfficeFormat", { format: format.toUpperCase() })}
-                          aria-label={t("exportOfficeFormat", { format: format.toUpperCase() })}
-                          onClick={() => void exportDoc(d, format)}
-                        >
-                          {format.toUpperCase()}
-                        </button>
-                      ))}
-                      <button type="button" className="small" title={t("exportTxt")} aria-label={t("exportTxt")} onClick={() => void exportDoc(d, "txt")}>
-                        TXT
-                      </button>
-                      <button type="button" className="small danger" onClick={() => void remove(d)}>
-                        <IconTrash size={14} /> {t("delete")}
-                      </button>
+                      <MenuButton
+                        label={`${t("moreActions")} ${d.title}`}
+                        anchorClassName="doc-card-menu"
+                        buttonClassName="small doc-card-menu-trigger"
+                        buttonTitle={t("moreActions")}
+                        buttonAriaLabel={`${t("moreActions")} ${d.title}`}
+                        buttonContent={
+                          <>
+                            <IconMore size={15} />
+                            <span>{t("more")}</span>
+                          </>
+                        }
+                        actions={[
+                          ...officeFormatsForKind(d.kind).map((format) => ({
+                            id: format,
+                            label: t("exportOfficeFormat", { format: format.toUpperCase() }),
+                            icon: <IconDownload size={15} />,
+                            onSelect: () => {
+                              void exportDoc(d, format);
+                            }
+                          })),
+                          {
+                            id: "txt",
+                            label: t("exportTxt"),
+                            icon: <IconDownload size={15} />,
+                            onSelect: () => {
+                              void exportDoc(d, "txt");
+                            }
+                          },
+                          {
+                            id: "delete",
+                            label: t("delete"),
+                            icon: <IconTrash size={15} />,
+                            danger: true,
+                            separatorBefore: true,
+                            onSelect: () => {
+                              void remove(d);
+                            }
+                          }
+                        ]}
+                      />
                     </div>
                   </div>
                 </li>
@@ -1808,7 +1985,6 @@ function ServerHub({
             </ul>
           )}
         </section>
-        {shell === "mobile" && <p className="tfo-muted mobile-note">{t("mobileShellSharedCore")}</p>}
 
         {shareDoc && (
           <div className="tfo-dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShareDoc(null); }}>
@@ -1870,7 +2046,6 @@ function HostHub({
   t,
   csrf,
   getCsrf,
-  shell,
   onOpen,
   onError,
   error
@@ -1878,7 +2053,6 @@ function HostHub({
   t: (k: string, v?: Record<string, string | number>) => string;
   csrf: string;
   getCsrf: () => string;
-  shell: "desktop" | "mobile";
   onOpen: (s: OpenState) => void;
   onError: (s: string) => void;
   error: string;
@@ -2096,9 +2270,30 @@ function HostHub({
                       <button type="button" className="primary small" onClick={() => void openFile(f)}>
                         {t("open")}
                       </button>
-                      <button type="button" className="small danger" onClick={() => void removeFile(f)}>
-                        <IconTrash size={14} /> {t("delete")}
-                      </button>
+                      <MenuButton
+                        label={`${t("moreActions")} ${f.name}`}
+                        anchorClassName="doc-card-menu"
+                        buttonClassName="small doc-card-menu-trigger"
+                        buttonTitle={t("moreActions")}
+                        buttonAriaLabel={`${t("moreActions")} ${f.name}`}
+                        buttonContent={
+                          <>
+                            <IconMore size={15} />
+                            <span>{t("more")}</span>
+                          </>
+                        }
+                        actions={[
+                          {
+                            id: "delete",
+                            label: t("delete"),
+                            icon: <IconTrash size={15} />,
+                            danger: true,
+                            onSelect: () => {
+                              void removeFile(f);
+                            }
+                          }
+                        ]}
+                      />
                     </div>
                   </div>
                 </li>
@@ -2106,7 +2301,6 @@ function HostHub({
             </ul>
           )}
         </section>
-        {shell === "mobile" && <p className="tfo-muted mobile-note">{t("mobileShellHostGateway")}</p>}
       </main>
     </div>
   );

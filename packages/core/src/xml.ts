@@ -235,3 +235,18 @@ export function textOf(node: XmlNode | undefined): string {
   for (const part of node.content) out += typeof part === "string" ? part : textOf(part);
   return out;
 }
+
+/** Serialize an XML element tree back to markup (prefixes/attributes preserved). */
+export function serializeXml(node: XmlNode): string {
+  const attrs = Object.entries(node.attrs)
+    .map(([key, value]) => ` ${key}="${xmlEscape(value, true)}"`)
+    .join("");
+  let inner = "";
+  if (node.content.length > 0) {
+    for (const part of node.content) inner += typeof part === "string" ? xmlEscape(part) : serializeXml(part);
+  } else {
+    inner = xmlEscape(node.text);
+  }
+  if (!inner) return `<${node.name}${attrs}/>`;
+  return `<${node.name}${attrs}>${inner}</${node.name}>`;
+}

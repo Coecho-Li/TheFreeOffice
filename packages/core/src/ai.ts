@@ -17,6 +17,7 @@ import {
   createAiTools,
   parseToolArguments,
   requestAiChatStep,
+  requestAiProxyChat,
   runAiToolCall,
   type AiProviderMessage,
   type AiToolCallRecord,
@@ -47,6 +48,64 @@ export type AiAction = "rewrite" | "translate" | "summarize";
 export type AiProviderKind = "openai-compatible" | "ollama";
 export type AiChatRole = "system" | "user" | "assistant";
 
+export interface AiProxyConfig {
+  /** Saved account AI provider profile id; the browser never receives the API key. */
+  profileId: string;
+  /** CSRF token for the same-origin server proxy (server mode only). */
+  csrfToken?: string;
+  /** Optional same-origin base URL override (tests / embedded deployments). */
+  apiBase?: string;
+}
+
+export interface AiProviderProfile {
+  id: string;
+  name: string;
+  provider: AiProviderKind;
+  endpoint: string;
+  model: string;
+  apiKeySet: boolean;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiProvidersResponse {
+  providers: AiProviderProfile[];
+  defaultProfileId: string | null;
+  maxProviders: number;
+}
+
+export interface AiProxyToolCall {
+  id: string;
+  name: string;
+  argumentsText: string;
+}
+
+export interface AiProxyMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  toolCalls?: AiProxyToolCall[];
+  toolCallId?: string;
+  toolName?: string;
+}
+
+export interface AiProxyTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface AiProxyChatRequest {
+  profileId?: string;
+  messages: AiProxyMessage[];
+  tools?: AiProxyTool[];
+}
+
+export interface AiProxyChatResponse {
+  content: string;
+  toolCalls?: AiProxyToolCall[];
+}
+
 export interface AiConfig {
   provider: AiProviderKind;
   endpoint: string;
@@ -55,6 +114,8 @@ export interface AiConfig {
   language: string;
   /** User-only content attribution switch; defaults to "user". */
   attribution?: AiAttribution;
+  /** When set, model calls go through the same-origin server account AI proxy. */
+  proxy?: AiProxyConfig;
 }
 
 export const DEFAULT_AI_CONFIG: AiConfig & { attribution: AiAttribution } = {
@@ -150,18 +211,21 @@ export const AI_DOCUMENT_COMMAND_GUIDE = [
   "- calc.deleteRows {index, count?: 1..100}: delete rows, shifting rows up.",
   "- calc.insertCols {index, count?: 1..100, cells?}: insert columns, shifting columns right.",
   "- calc.deleteCols {index, count?: 1..100}: delete columns, shifting columns left.",
-  "- slide.update {slideId, title?, body?, notes?, layout?: \"title\"|\"title-content\"|\"section\"|\"blank\"|\"\", background?: \"#rrggbb\"|\"\"}: update an Impress slide; empty layout/background clears them.",
-  "- impress.addSlide {id?, afterId?, title?, body?, notes?, layout?, background?}: add an Impress slide; omit afterId to append.",
-  "- impress.insertSlide {index?, slide: {id, title, body, notes?, layout?, background?}}: insert a full Impress slide at a zero-based index.",
+  "- slide.update {slideId, title?, body?, notes?, layout?: \"title\"|\"title-content\"|\"section\"|\"blank\"|\"\", background?: \"#rrggbb\"|\"\"}: update an Impress slide; empty layout/background clears them. On shape-based slides title/body update the matching placeholder shapes and stay synchronized with them.",
+  "- impress.addSlide {id?, afterId?, title?, body?, notes?, layout?, background?, shapes?}: add an Impress slide; omit afterId to append. shapes is an optional ordered SlideShape array in normalized coordinates.",
+  "- impress.insertSlide {index?, slide: {id, title, body, notes?, layout?, background?, shapes?}}: insert a full Impress slide at a zero-based index.",
   "- impress.deleteSlide {slideId}: delete an Impress slide (at least one slide must remain).",
   "- impress.moveSlide {slideId, direction: \"up\"|\"down\"}: move a slide up or down.",
-  "- impress.duplicateSlide {slideId, id?}: duplicate a slide right after the original.",
+  "- impress.duplicateSlide {slideId, id?}: duplicate a slide right after the original, preserving its shapes.",
+  "- impress.addShape {slideId, id?, index?, shape?: {kind?: \"text-box\"|\"shape\"|\"image\"|\"unknown\", name?, placeholder?: \"title\"|\"subtitle\"|\"body\"|\"other\", x, y, width, height (normalized 0..1), rotation?, geometry?, fill?: \"#rrggbb\"|\"none\", stroke?: \"#rrggbb\"|\"none\", strokeWidth?, text?, fontSize?, bold?, italic?, underline?, align?, color?, verticalAlign?, image?: {mime?, dataBase64?, name?, href?}, rawXml?}}: add a shape/text box at a zero-based z-order index (default top); flat shape fields are also accepted. Slide title/body legacy fields are materialized into title/body placeholder shapes first.",
+  "- impress.updateShape {slideId, shapeId, ...shapePatch}: move/resize/style/edit text of one shape; null clears optional fields. Coordinates are normalized slide fractions (x/y 0..1, width/height 0.005..1).",
+  "- impress.deleteShape {slideId, shapeId}: delete one shape/text box from a slide (title/body projections update automatically; at least one slide must remain, but all shapes may be deleted).",
   "- pdf.addPage {id?, afterId?, text?}: add a PDF page; omit afterId to append.",
   "- pdf.insertPage {index?, page: {id, text}}: insert a full PDF page at a zero-based index.",
   "- pdf.deletePage {pageId}: delete a PDF page (at least one page must remain).",
   "- pdf.movePage {pageId, direction: \"up\"|\"down\"}: move a PDF page up or down.",
   "- doc.setTitle {title}: change the document title.",
-  "- doc.find {query, caseSensitive?, wholeWord?, useRegex?, limit?, matchIndex?, direction?}: read-only semantic search across Writer blocks/tables, Calc cells, Impress slide title/body/notes and PDF page text; returns positions and count without changing rev.",
+  "- doc.find {query, caseSensitive?, wholeWord?, useRegex?, limit?, matchIndex?, direction?}: read-only semantic search across Writer blocks/tables, Calc cells, Impress slide title/body/notes or real shape text (field \"shape\" with shapeId) and PDF page text; returns positions and count without changing rev.",
   "- doc.replace {query, replacement?, caseSensitive?, wholeWord?, useRegex?, all?, matchIndex?, limit?}: replace one match (default) or all matches in one undoable transaction; plain-text replacement only.",
   "- undo {}: undo the current user's most recent transaction.",
   "- redo {}: redo the current user's most recently undone transaction."
@@ -182,9 +246,12 @@ export function buildMessages(action: AiAction, text: string, language = "en"): 
 
 /** Only HTTPS endpoints are allowed, except loopback HTTP for local Ollama. */
 export function validateAiEndpoint(endpoint: string): boolean {
+  if (typeof endpoint !== "string") return false;
+  if (!endpoint || endpoint.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(endpoint)) return false;
   try {
     const u = new URL(endpoint);
-    if (u.protocol === "https:") return true;
+    if (u.username || u.password || u.search || u.hash) return false;
+    if (u.protocol === "https:") return Boolean(u.hostname);
     if (u.protocol === "http:" && ["127.0.0.1", "localhost", "::1", "[::1]"].includes(u.hostname)) return true;
     return false;
   } catch {
@@ -217,7 +284,7 @@ export function buildAgentSystemPrompt(doc: DocData, selection?: string, options
     'Return ONLY one JSON object with this exact shape: {"message": string, "commands": [{"kind": string, "payload": object}]}. Do not wrap it in prose. Use an empty commands array when no document edit is needed.',
     `Allowed command kinds: ${AI_DOCUMENT_COMMAND_KINDS.join(", ")}.`,
     `Command reference:\n${AI_DOCUMENT_COMMAND_GUIDE}`,
-    "Rules: use exact existing IDs and offsets from the current document JSON; offsets are UTF-16 code unit positions; never invent IDs for existing objects. For page/section commands, sectionId, afterId, targetId and blockId must refer to real existing values in the current document JSON (or be omitted when the command can generate or default them). Page commands may only change page setup or header/footer content and must never attempt to change AI settings, accounts, permissions, sharing or access control. For a new block/slide, provide a unique id only if a later command in the same response must reference it, otherwise omit id (the host fills a missing id). Commands are applied in order against the current user's document history; undo/redo affect only that user's stack. Keep destructive edits minimal and preserve content the user did not ask to change.",
+    "Rules: use exact existing IDs and offsets from the current document JSON; offsets are UTF-16 code unit positions; never invent IDs for existing objects. For page/section commands, sectionId, afterId, targetId and blockId must refer to real existing values in the current document JSON (or be omitted when the command can generate or default them). Page commands may only change page setup or header/footer content and must never attempt to change AI settings, accounts, permissions, sharing or access control. For a new block/slide/shape, provide a unique id only if a later command in the same response must reference it, otherwise omit id (the host fills a missing id). For shapes, prefer the real shape IDs from the current slide shapes array and never invent IDs for existing shapes. Commands are applied in order against the current user's document history; undo/redo affect only that user's stack. Keep destructive edits minimal and preserve content the user did not ask to change.",
     "Host clock and truthfulness: " + clockLine + " This local date/time comes from the host computer clock; use the get_current_datetime tool when available if you need a specific time zone or fresh value. Never fabricate dates, times, numbers, statistics, sources, citations, URLs or quotes that are not present in the document, the user's message, the host clock, or actual tool results. If information is missing or a tool fails, do not guess: state clearly what is missing or failed and what the user can do instead. Reply in the user's language.",
     ...toolLines,
     `Current document JSON:\n${docJson}${selected}`
@@ -273,10 +340,24 @@ export function parseAiAgentReply(raw: string): { reply: string; commands: AiDoc
   return { reply: text, commands: [] };
 }
 
-async function chatCompletion(config: AiConfig, messages: AiChatMessage[], fetchImpl?: typeof fetch, signal?: AbortSignal): Promise<string> {
+function assertAiConfig(config: AiConfig): void {
+  if (config.proxy?.profileId) return;
+  if (!config.model || !config.model.trim()) throw new Error("Model name is required");
   if (!validateAiEndpoint(config.endpoint)) throw new Error("AI endpoint must use HTTPS (or loopback HTTP for Ollama)");
   if (config.provider === "openai-compatible" && !config.apiKey) throw new Error("API key is required for OpenAI-compatible endpoints");
-  if (!config.model) throw new Error("Model name is required");
+}
+
+async function chatCompletion(config: AiConfig, messages: AiChatMessage[], fetchImpl?: typeof fetch, signal?: AbortSignal): Promise<string> {
+  assertAiConfig(config);
+  if (config.proxy?.profileId) {
+    const result = await requestAiProxyChat({
+      proxy: config.proxy,
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      fetchImpl,
+      signal
+    });
+    return result.content;
+  }
   const fetchFn = fetchImpl ?? fetch;
   if (config.provider === "ollama") {
     const url = config.endpoint.replace(/\/+$/, "") + "/api/chat";
@@ -291,7 +372,11 @@ async function chatCompletion(config: AiConfig, messages: AiChatMessage[], fetch
     return data.message?.content ?? data.response ?? "";
   }
   const base = config.endpoint.replace(/\/+$/, "");
-  const url = base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+  const url = base.endsWith("/chat/completions")
+    ? base
+    : base.endsWith("/v1")
+      ? `${base}/chat/completions`
+      : `${base}/v1/chat/completions`;
   const res = await fetchFn(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
@@ -314,9 +399,7 @@ export async function runAi(req: AiRequest): Promise<string> {
 export async function runAiAgent(req: AiAgentRequest): Promise<AiAgentResponse> {
   const userMessage = req.userMessage.trim();
   if (!userMessage) throw new Error("No user message");
-  if (!validateAiEndpoint(req.config.endpoint)) throw new Error("AI endpoint must use HTTPS (or loopback HTTP for Ollama)");
-  if (req.config.provider === "openai-compatible" && !req.config.apiKey) throw new Error("API key is required for OpenAI-compatible endpoints");
-  if (!req.config.model) throw new Error("Model name is required");
+  assertAiConfig(req.config);
   const history = (req.messages ?? [])
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim() !== "")
     .slice(-16)
@@ -414,8 +497,15 @@ export async function runAiAgent(req: AiAgentRequest): Promise<AiAgentResponse> 
         });
       } catch (err) {
         const code = err instanceof AiAgentError ? err.code : "";
+        const proxyUnsupported =
+          code === "E_AI_UPSTREAM_FAILED" && err instanceof AiAgentError && /HTTP (400|404|422|501)\b/.test(err.message);
         const supportsToolsRejection =
-          step === 1 && (code === "E_AI_HTTP_400" || code === "E_AI_HTTP_404" || code === "E_AI_HTTP_422" || code === "E_AI_HTTP_501");
+          step === 1 &&
+          (code === "E_AI_HTTP_400" ||
+            code === "E_AI_HTTP_404" ||
+            code === "E_AI_HTTP_422" ||
+            code === "E_AI_HTTP_501" ||
+            proxyUnsupported);
         if (supportsToolsRejection) {
           // Provider/model does not support native tools: fall back to the single-turn v0 protocol.
           const raw = await chatCompletion(

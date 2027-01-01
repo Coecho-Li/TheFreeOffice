@@ -16,7 +16,10 @@ import type {
   HeaderFooterSlot,
   PageNumberFormat,
   Slide,
+  SlideImage,
   SlideLayout,
+  SlidePlaceholder,
+  SlideShape,
   TextAlign,
   WriterBlock,
   WriterColumns,
@@ -41,9 +44,10 @@ import {
   type PageSetupWarning,
   type ResolvedPageSetup
 } from "./page-setup.ts";
-import { CalcError, cellRef, evaluateCellValue, parseCellRef } from "./calc.ts";
+import { CalcError, cellRef, columnLabel, evaluateCellValue, parseCellRef } from "./calc.ts";
 import { createZip, readZip, resolveRelationshipTarget, zipText, type ZipEntry } from "./zip.ts";
-import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
+import { attrOf, childrenOf, descendants, firstChild, firstDescendant, parseXml, serializeXml, textOf, xmlEscape, type XmlNode } from "./xml.ts";
+import { defaultShapeBox, syncSlideProjection } from "./impress.ts";
 
 /** Structured non-fatal diagnostic returned by report-style import/export helpers. */
 export interface FormatWarning {
@@ -1732,6 +1736,118 @@ function parseXlsxStyles(xml: string | undefined): CalcCellStyle[] {
   }
 }
 
+function normalizeXlsxFormulaText(raw: string): string {
+  let text = raw.trim();
+  if (text.startsWith("=")) text = text.slice(1);
+  return text;
+}
+
+/** Shift relative A1 references in a shared formula by (rowDelta, colDelta). */
+function translateXlsxFormula(formula: string, rowDelta: number, colDelta: number): string {
+  if (rowDelta === 0 && colDelta === 0) return formula;
+  const cellPattern = /^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)/;
+  const colRangePattern = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})/;
+  const rowRangePattern = /^(\$?)([0-9]+):(\$?)([0-9]+)/;
+  const colIndex = (letters: string): number => {
+    let col = 0;
+    for (const letter of letters.toUpperCase()) col = col * 26 + (letter.charCodeAt(0) - 64);
+    return col - 1;
+  };
+  let out = "";
+  let i = 0;
+  while (i < formula.length) {
+    const ch = formula[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < formula.length) {
+        if (formula[j] === '"') {
+          if (formula[j + 1] === '"') {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+    const prev = i > 0 ? formula[i - 1]! : "";
+    const boundaryBefore = prev === "" || !/[A-Za-z0-9_.$]/.test(prev);
+    if (boundaryBefore) {
+      const colRange = colRangePattern.exec(formula.slice(i));
+      if (colRange) {
+        const end = i + colRange[0].length;
+        const next = formula[end] ?? "";
+        if (next === "" || !/[A-Za-z0-9_.]/.test(next)) {
+          const c1 = colIndex(colRange[2]!) + (colRange[1] === "$" ? 0 : colDelta);
+          const c2 = colIndex(colRange[4]!) + (colRange[3] === "$" ? 0 : colDelta);
+          if (c1 < 0 || c1 > 16383 || c2 < 0 || c2 > 16383) out += "#REF!";
+          else out += `${colRange[1]}${columnLabel(c1)}:${colRange[3]}${columnLabel(c2)}`;
+          i = end;
+          continue;
+        }
+      }
+      const rowRange = rowRangePattern.exec(formula.slice(i));
+      if (rowRange) {
+        const end = i + rowRange[0].length;
+        const next = formula[end] ?? "";
+        if (next === "" || !/[A-Za-z0-9_.]/.test(next)) {
+          const r1 = Number(rowRange[2]) - 1 + (rowRange[1] === "$" ? 0 : rowDelta);
+          const r2 = Number(rowRange[4]) - 1 + (rowRange[3] === "$" ? 0 : rowDelta);
+          if (!Number.isFinite(r1) || !Number.isFinite(r2) || r1 < 0 || r2 < 0 || r1 > 1048575 || r2 > 1048575) out += "#REF!";
+          else out += `${rowRange[1]}${r1 + 1}:${rowRange[3]}${r2 + 1}`;
+          i = end;
+          continue;
+        }
+      }
+      const m = cellPattern.exec(formula.slice(i));
+      if (m) {
+        const end = i + m[0].length;
+        const next = formula[end] ?? "";
+        const boundaryAfter = next === "" || !/[A-Za-z0-9_.(!]/.test(next);
+        if (boundaryAfter) {
+          const colAbs = m[1] === "$";
+          const rowAbs = m[3] === "$";
+          const col = colIndex(m[2]!);
+          const row = Number(m[4]) - 1;
+          const newCol = col + (colAbs ? 0 : colDelta);
+          const newRow = row + (rowAbs ? 0 : rowDelta);
+          if (!Number.isFinite(newCol) || !Number.isFinite(newRow) || newCol < 0 || newRow < 0 || newCol > 16383 || newRow > 1048575) {
+            out += "#REF!";
+          } else {
+            out += `${colAbs ? "$" : ""}${columnLabel(newCol)}${rowAbs ? "$" : ""}${newRow + 1}`;
+          }
+          i = end;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export async function importXlsx(entries: Map<string, ZipEntry>, titleFallback: string): Promise<DocData> {
   const workbookEntry = entries.get("xl/workbook.xml") ?? [...entries.values()].find((e) => /workbook\.xml$/i.test(e.name));
   if (!workbookEntry) throw new TfoError("E_IMPORT_FAILED", "XLSX package is missing xl/workbook.xml");
@@ -1763,6 +1879,16 @@ export async function importXlsx(entries: Map<string, ZipEntry>, titleFallback: 
   let maxRowSeen = -1;
   let maxColSeen = -1;
   const sheetData = firstDescendant(sheetRoot, "sheetData");
+  interface ParsedXlsxCell {
+    cellRow: number;
+    col: number;
+    type: string;
+    formulaNode: XmlNode | undefined;
+    vText: string;
+    inlineText: string;
+    styleIndex: number;
+  }
+  const parsedCells: ParsedXlsxCell[] = [];
   let rowFallback = -1;
   for (const rowNode of childrenOf(sheetData, "row")) {
     const rAttr = Number(attrOf(rowNode, "r"));
@@ -1775,29 +1901,52 @@ export async function importXlsx(entries: Map<string, ZipEntry>, titleFallback: 
       const col = parsed ? parsed.col : colFallback + 1;
       const cellRow = parsed ? parsed.row : row;
       colFallback = col;
-      const type = attrOf(cellNode, "t") ?? "";
-      const formula = firstChild(cellNode, "f");
-      let value = "";
-      if (formula) {
-        const fText = textOf(formula).trim();
-        if (fText) value = `=${fText}`;
-      }
-      if (!formula || value === "") {
-        const vText = textOf(firstChild(cellNode, "v"));
-        if (type === "s") value = shared[Number(vText)] ?? "";
-        else if (type === "inlineStr") value = descendants(firstChild(cellNode, "is"), "t").map((t) => t.text).join("");
-        else if (type === "b") value = vText.trim() === "1" ? "TRUE" : "FALSE";
-        else value = vText;
-      }
-      const styleIndex = Number(attrOf(cellNode, "s") ?? 0);
-      const style = styles[styleIndex];
-      if (value !== "") {
-        cells[`${cellRow},${col}`] = value;
-        maxRowSeen = Math.max(maxRowSeen, cellRow);
-        maxColSeen = Math.max(maxColSeen, col);
-      }
-      if (style && Object.keys(style).length > 0) cellStyles[`${cellRow},${col}`] = { ...style };
+      parsedCells.push({
+        cellRow,
+        col,
+        type: attrOf(cellNode, "t") ?? "",
+        formulaNode: firstChild(cellNode, "f"),
+        vText: textOf(firstChild(cellNode, "v")),
+        inlineText: descendants(firstChild(cellNode, "is"), "t").map((t) => t.text).join(""),
+        styleIndex: Number(attrOf(cellNode, "s") ?? 0)
+      });
     }
+  }
+  const sharedFormulas = new Map<string, { formula: string; row: number; col: number }>();
+  for (const cell of parsedCells) {
+    if (!cell.formulaNode || (attrOf(cell.formulaNode, "t") ?? "") !== "shared") continue;
+    const si = attrOf(cell.formulaNode, "si");
+    if (!si || sharedFormulas.has(si)) continue;
+    const raw = normalizeXlsxFormulaText(textOf(cell.formulaNode));
+    if (raw) sharedFormulas.set(si, { formula: raw, row: cell.cellRow, col: cell.col });
+  }
+  for (const cell of parsedCells) {
+    const formulaNode = cell.formulaNode;
+    let value = "";
+    if (formulaNode) {
+      const fType = attrOf(formulaNode, "t") ?? "";
+      let fText = normalizeXlsxFormulaText(textOf(formulaNode));
+      if (!fText && fType === "shared") {
+        const si = attrOf(formulaNode, "si");
+        const master = si ? sharedFormulas.get(si) : undefined;
+        if (master) fText = translateXlsxFormula(master.formula, cell.cellRow - master.row, cell.col - master.col);
+      }
+      if (fText) value = `=${fText}`;
+    }
+    if (value === "") {
+      const vText = cell.vText;
+      if (cell.type === "s") value = shared[Number(vText)] ?? "";
+      else if (cell.type === "inlineStr") value = cell.inlineText;
+      else if (cell.type === "b") value = vText.trim() === "1" ? "TRUE" : "FALSE";
+      else value = vText;
+    }
+    const style = styles[cell.styleIndex];
+    if (value !== "") {
+      cells[`${cell.cellRow},${cell.col}`] = value;
+      maxRowSeen = Math.max(maxRowSeen, cell.cellRow);
+      maxColSeen = Math.max(maxColSeen, cell.col);
+    }
+    if (style && Object.keys(style).length > 0) cellStyles[`${cell.cellRow},${cell.col}`] = { ...style };
   }
   maxRow = Math.max(0, maxRowSeen);
   maxCol = Math.max(0, maxColSeen);
@@ -1847,16 +1996,174 @@ function pptxGroupXml(): string {
   return '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
 }
 
-function pptxSlideXml(slide: Slide): string {
+const PPTX_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  emf: "image/x-emf",
+  wmf: "image/x-wmf"
+};
+
+const PPTX_IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/svg+xml": "svg",
+  "image/webp": "webp",
+  "image/tiff": "tiff",
+  "image/x-emf": "emf",
+  "image/x-wmf": "wmf"
+};
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  const maybeBtoa = (globalThis as unknown as { btoa?: (data: string) => string }).btoa;
+  if (typeof maybeBtoa === "function") return maybeBtoa(binary);
+  const bufferCtor = (globalThis as unknown as { Buffer?: { from: (data: Uint8Array | string, enc?: string) => { toString: (enc: string) => string } } }).Buffer;
+  if (bufferCtor) return bufferCtor.from(bytes).toString("base64");
+  return binary;
+}
+
+function base64ToBytes(data: string): Uint8Array | undefined {
+  const clean = data.replace(/\s+/g, "");
+  if (!clean) return undefined;
+  const maybeAtob = (globalThis as unknown as { atob?: (value: string) => string }).atob;
+  if (typeof maybeAtob === "function") {
+    try {
+      const binary = maybeAtob(clean);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+      return out;
+    } catch {
+      return undefined;
+    }
+  }
+  const bufferCtor = (globalThis as unknown as { Buffer?: { from: (value: string, enc: string) => Uint8Array } }).Buffer;
+  if (bufferCtor) return new Uint8Array(bufferCtor.from(clean, "base64"));
+  return undefined;
+}
+
+function pptxImageExt(image: SlideImage | undefined): { ext: string; mime: string } {
+  const mime = image?.mime?.toLowerCase();
+  if (mime && PPTX_IMAGE_EXT_BY_MIME[mime]) return { ext: PPTX_IMAGE_EXT_BY_MIME[mime]!, mime };
+  const source = image?.name ?? image?.href ?? "";
+  const match = /\.([A-Za-z0-9]+)$/.exec(source);
+  const ext = match?.[1]?.toLowerCase();
+  if (ext && PPTX_IMAGE_MIME_BY_EXT[ext]) return { ext, mime: PPTX_IMAGE_MIME_BY_EXT[ext]! };
+  return { ext: "png", mime: "image/png" };
+}
+
+interface PptxExportContext {
+  slideIndex: number;
+  rels: string[];
+  nextRel: number;
+  media: Array<{ name: string; data: Uint8Array; mime: string; ext: string }>;
+}
+
+function pptxPlaceholderType(shape: SlideShape, layout: SlideLayout): string | undefined {
+  if (shape.placeholder === "title") return layout === "title" || layout === "section" ? "ctrTitle" : "title";
+  if (shape.placeholder === "subtitle") return "subTitle";
+  if (shape.placeholder === "body") return layout === "title" || layout === "section" ? "subTitle" : "body";
+  if (shape.placeholder === "other") return "body";
+  return undefined;
+}
+
+function pptxTextStyleXml(shape: SlideShape): string {
+  const attrs: string[] = ['lang="en-US"'];
+  if (shape.fontSize) attrs.push(`sz="${Math.round(shape.fontSize * 100)}"`);
+  if (shape.bold) attrs.push('b="1"');
+  if (shape.italic) attrs.push('i="1"');
+  if (shape.underline) attrs.push('u="sng"');
+  const color = hex(shape.color);
+  const fill = color ? `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>` : "";
+  return `<a:rPr ${attrs.join(" ")}>${fill}</a:rPr>`;
+}
+
+function pptxShapeElementXml(shape: SlideShape, id: number, layout: SlideLayout, ctx: PptxExportContext): string {
+  if (shape.kind === "unknown" && shape.rawXml) return shape.rawXml;
+  const x = Math.round(shape.x * PPTX_SLIDE_CX);
+  const y = Math.round(shape.y * PPTX_SLIDE_CY);
+  const cx = Math.max(1, Math.round(shape.width * PPTX_SLIDE_CX));
+  const cy = Math.max(1, Math.round(shape.height * PPTX_SLIDE_CY));
+  const name = shape.name || shape.placeholder || (shape.kind === "image" ? "Picture" : "TextBox");
+  const rot = shape.rotation ? ` rot="${Math.round(shape.rotation * 60000)}"` : "";
+  const xfrm = `<a:xfrm${rot}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>`;
+  const geometry = `<a:prstGeom prst="${xmlEscape(shape.geometry || "rect", true)}"><a:avLst/></a:prstGeom>`;
+  const lineAttrs = shape.strokeWidth !== undefined ? ` w="${Math.round(shape.strokeWidth * 12700)}"` : "";
+  const lineInner = shape.stroke === "none" ? "<a:noFill/>" : shape.stroke ? `<a:solidFill><a:srgbClr val="${hex(shape.stroke) ?? "000000"}"/></a:solidFill>` : "";
+  const line = lineInner ? `<a:ln${lineAttrs}>${lineInner}</a:ln>` : "";
+  const fillXml = shape.fill === "none" ? "<a:noFill/>" : shape.fill ? `<a:solidFill><a:srgbClr val="${hex(shape.fill) ?? "000000"}"/></a:solidFill>` : "";
+  if (shape.kind === "image" && shape.image?.dataBase64) {
+    const bytes = base64ToBytes(shape.image.dataBase64);
+    if (bytes) {
+      const { ext, mime } = pptxImageExt(shape.image);
+      const mediaName = `image${ctx.slideIndex}-${ctx.media.length + 1}.${ext}`;
+      ctx.media.push({ name: mediaName, data: bytes, mime, ext });
+      const rid = `rId${ctx.nextRel++}`;
+      ctx.rels.push(`<Relationship Id="${rid}" Type="${R_NS}/image" Target="../media/${mediaName}"/>`);
+      return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${xmlEscape(name, true)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}${geometry}${line}</p:spPr></p:pic>`;
+    }
+  }
+  if (shape.kind === "image" && shape.image?.href) {
+    const rid = `rId${ctx.nextRel++}`;
+    ctx.rels.push(`<Relationship Id="${rid}" Type="${R_NS}/image" Target="${xmlEscape(shape.image.href, true)}" TargetMode="External"/>`);
+    return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${xmlEscape(name, true)}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:link="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm}${geometry}${line}</p:spPr></p:pic>`;
+  }
+  const phType = pptxPlaceholderType(shape, layout);
+  const ph = phType ? `<p:ph type="${phType}"/>` : "";
+  const txBox = phType || shape.kind !== "text-box" ? "" : ' txBox="1"';
+  const text = shape.text ?? "";
+  const paragraphs = text
+    .split("\n")
+    .map((line) => {
+      const pPrAlign =
+        shape.align === "center" ? "ctr" : shape.align === "right" ? "r" : shape.align === "justify" ? "just" : "l";
+      return `<a:p><a:pPr algn="${pPrAlign}"/><a:r>${pptxTextStyleXml(shape)}<a:t>${xmlEscape(line)}</a:t></a:r><a:endParaRPr lang="en-US"/></a:p>`;
+    })
+    .join("");
+  const anchor = shape.verticalAlign === "middle" ? ' anchor="ctr"' : shape.verticalAlign === "bottom" ? ' anchor="b"' : shape.verticalAlign === "top" ? ' anchor="t"' : "";
+  const includeTextBody = Boolean(phType) || shape.kind === "text-box" || text.length > 0;
+  const txBody = includeTextBody ? `<p:txBody><a:bodyPr wrap="square"${anchor}/><a:lstStyle/>${paragraphs || '<a:p><a:endParaRPr lang="en-US"/></a:p>'}</p:txBody>` : "";
+  const spPr = `<p:spPr>${xfrm}${geometry}${fillXml}${line}</p:spPr>`;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xmlEscape(name, true)}"/><p:cNvSpPr${txBox}/><p:nvPr>${ph}</p:nvPr></p:nvSpPr>${spPr}${txBody}</p:sp>`;
+}
+
+function pptxSlideXml(slide: Slide, ctx?: PptxExportContext): string {
   const layout: SlideLayout = slide.layout ?? "title-content";
   const shapes: string[] = [];
-  const titleY = layout === "title" || layout === "section" ? 2286000 : 457200;
-  const bodyY = layout === "title" || layout === "section" ? 3810000 : 1905000;
-  const titleH = layout === "title" || layout === "section" ? 1371600 : 1143000;
-  const bodyH = PPTX_SLIDE_CY - bodyY - 457200;
-  if (slide.title) shapes.push(pptxShapeXml(2, "Title", layout === "title" ? "ctrTitle" : "title", 685800, titleY, PPTX_SLIDE_CX - 1371600, titleH, slide.title, true, layout === "title" ? 40 : 32));
-  if (slide.body) shapes.push(pptxShapeXml(3, "Body", layout === "title" ? "subTitle" : "body", 685800, bodyY, PPTX_SLIDE_CX - 1371600, Math.max(457200, bodyH), slide.body, false, 20));
-  if (shapes.length === 0) shapes.push(pptxShapeXml(2, "Content", undefined, 685800, 914400, PPTX_SLIDE_CX - 1371600, PPTX_SLIDE_CY - 1828800, ""));
+  if (Array.isArray(slide.shapes) && ctx) {
+    const usedIds = new Set<number>([1]);
+    slide.shapes.forEach((shape, index) => {
+      const match = /(?:^|-)(\d+)$/.exec(shape.id);
+      let shapeId = match ? Number(match[1]) : index + 2;
+      if (!Number.isInteger(shapeId) || shapeId < 2 || usedIds.has(shapeId)) {
+        shapeId = index + 2;
+        while (usedIds.has(shapeId)) shapeId++;
+      }
+      usedIds.add(shapeId);
+      shapes.push(pptxShapeElementXml(shape, shapeId, layout, ctx));
+    });
+  } else {
+    const titleY = layout === "title" || layout === "section" ? 2286000 : 457200;
+    const bodyY = layout === "title" || layout === "section" ? 3810000 : 1905000;
+    const titleH = layout === "title" || layout === "section" ? 1371600 : 1143000;
+    const bodyH = PPTX_SLIDE_CY - bodyY - 457200;
+    if (slide.title) shapes.push(pptxShapeXml(2, "Title", layout === "title" ? "ctrTitle" : "title", 685800, titleY, PPTX_SLIDE_CX - 1371600, titleH, slide.title, true, layout === "title" ? 40 : 32));
+    if (slide.body) shapes.push(pptxShapeXml(3, "Body", layout === "title" ? "subTitle" : "body", 685800, bodyY, PPTX_SLIDE_CX - 1371600, Math.max(457200, bodyH), slide.body, false, 20));
+    if (shapes.length === 0) shapes.push(pptxShapeXml(2, "Content", undefined, 685800, 914400, PPTX_SLIDE_CX - 1371600, PPTX_SLIDE_CY - 1828800, ""));
+  }
   const bgColor = hex(slide.background);
   const bg = bgColor ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgColor}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : "";
   return `${XML_HEADER}<p:sld xmlns:a="${A_NS}" xmlns:r="${R_NS}" xmlns:p="${P_NS}"><p:cSld>${bg}<p:spTree>${pptxGroupXml()}${shapes.join("")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
@@ -1904,18 +2211,23 @@ export function exportPptx(doc: DocData): Uint8Array {
   const sldIds: string[] = [];
   let nextRel = 2;
   const hasNotes = slides.some((slide) => Boolean(slide.notes));
+  const mediaDefaults = new Map<string, string>();
+  const mediaFiles: Array<{ name: string; data: Uint8Array }> = [];
   slides.forEach((slide, index) => {
     const slideRelId = `rId${nextRel++}`;
     presRels.push(`<Relationship Id="${slideRelId}" Type="${R_NS}/slide" Target="slides/slide${index + 1}.xml"/>`);
     sldIds.push(`<p:sldId id="${256 + index}" r:id="${slideRelId}"/>`);
     overrides.push(`<Override PartName="/ppt/slides/slide${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
-    files.push({ name: `ppt/slides/slide${index + 1}.xml`, data: pptxSlideXml(slide) });
-    const slideRels = [
-      `<Relationship Id="rId1" Type="${R_NS}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`
-    ];
+    const slideCtx: PptxExportContext = {
+      slideIndex: index + 1,
+      rels: [`<Relationship Id="rId1" Type="${R_NS}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`],
+      nextRel: 2,
+      media: []
+    };
+    files.push({ name: `ppt/slides/slide${index + 1}.xml`, data: pptxSlideXml(slide, slideCtx) });
     if (slide.notes) {
-      const notesRelId = `rId2`;
-      slideRels.push(`<Relationship Id="${notesRelId}" Type="${R_NS}/notesSlide" Target="../notesSlides/notesSlide${index + 1}.xml"/>`);
+      const notesRelId = `rId${slideCtx.nextRel++}`;
+      slideCtx.rels.push(`<Relationship Id="${notesRelId}" Type="${R_NS}/notesSlide" Target="../notesSlides/notesSlide${index + 1}.xml"/>`);
       overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
       files.push({ name: `ppt/notesSlides/notesSlide${index + 1}.xml`, data: pptxNotesXml(slide.notes) });
       files.push({
@@ -1923,9 +2235,13 @@ export function exportPptx(doc: DocData): Uint8Array {
         data: `${XML_HEADER}<Relationships xmlns="${REL_NS}"><Relationship Id="rId1" Type="${R_NS}/notesMaster" Target="../notesMasters/notesMaster1.xml"/><Relationship Id="rId2" Type="${R_NS}/slide" Target="../slides/slide${index + 1}.xml"/></Relationships>`
       });
     }
+    for (const media of slideCtx.media) {
+      mediaFiles.push({ name: `ppt/media/${media.name}`, data: media.data });
+      mediaDefaults.set(media.ext, media.mime);
+    }
     files.push({
       name: `ppt/slides/_rels/slide${index + 1}.xml.rels`,
-      data: `${XML_HEADER}<Relationships xmlns="${REL_NS}">${slideRels.join("")}</Relationships>`
+      data: `${XML_HEADER}<Relationships xmlns="${REL_NS}">${slideCtx.rels.join("")}</Relationships>`
     });
   });
   if (hasNotes) {
@@ -1942,7 +2258,8 @@ export function exportPptx(doc: DocData): Uint8Array {
   presRels.push(`<Relationship Id="rIdTableStyles" Type="${R_NS}/tableStyles" Target="tableStyles.xml"/>`);
 
   const presentationXml = `${XML_HEADER}<p:presentation xmlns:a="${A_NS}" xmlns:r="${R_NS}" xmlns:p="${P_NS}" saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>${hasNotes ? '<p:notesMasterIdLst><p:notesMasterId r:id="rIdNotesMaster"/></p:notesMasterIdLst>' : ""}<p:sldIdLst>${sldIds.join("")}</p:sldIdLst><p:sldSz cx="${PPTX_SLIDE_CX}" cy="${PPTX_SLIDE_CY}" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
-  const contentTypes = `${XML_HEADER}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${overrides.join("")}</Types>`;
+  const contentTypes = `${XML_HEADER}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${[...mediaDefaults.entries()].map(([ext, mime]) => `<Default Extension="${ext}" ContentType="${mime}"/>`).join("")}${overrides.join("")}</Types>`;
+  files.push(...mediaFiles);
   files.push(
     { name: "ppt/presentation.xml", data: presentationXml },
     { name: "ppt/_rels/presentation.xml.rels", data: `${XML_HEADER}<Relationships xmlns="${REL_NS}">${presRels.join("")}</Relationships>` },
@@ -1972,27 +2289,298 @@ function pptxShapeText(shape: XmlNode): string {
     .join("\n");
 }
 
-function parsePptxSlide(xml: string): { title: string; body: string; background?: string; layout?: SlideLayout } {
+interface PptxImportContext {
+  slideCx: number;
+  slideCy: number;
+  entries: Map<string, ZipEntry>;
+  slidePath: string;
+  rels: Map<string, { target: string; type: string }>;
+}
+
+interface PptxImportTransform {
+  ox: number;
+  oy: number;
+  sx: number;
+  sy: number;
+}
+
+interface PptxEmuBox {
+  x: number;
+  y: number;
+  cx: number;
+  cy: number;
+}
+
+interface PptxXfrmInfo {
+  off?: { x: number; y: number };
+  ext?: { cx: number; cy: number };
+  chOff?: { x: number; y: number };
+  chExt?: { cx: number; cy: number };
+  rot?: number;
+}
+
+function pptxNum(value: string | undefined): number | undefined {
+  if (value === undefined || value.trim() === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function pptxXfrm(node: XmlNode | undefined): PptxXfrmInfo | undefined {
+  if (!node) return undefined;
+  const offNode = firstChild(node, "off");
+  const extNode = firstChild(node, "ext");
+  const chOffNode = firstChild(node, "chOff");
+  const chExtNode = firstChild(node, "chExt");
+  const rotAttr = pptxNum(attrOf(node, "rot"));
+  const info: PptxXfrmInfo = {};
+  if (offNode) info.off = { x: pptxNum(attrOf(offNode, "x")) ?? 0, y: pptxNum(attrOf(offNode, "y")) ?? 0 };
+  if (extNode) info.ext = { cx: pptxNum(attrOf(extNode, "cx")) ?? 0, cy: pptxNum(attrOf(extNode, "cy")) ?? 0 };
+  if (chOffNode) info.chOff = { x: pptxNum(attrOf(chOffNode, "x")) ?? 0, y: pptxNum(attrOf(chOffNode, "y")) ?? 0 };
+  if (chExtNode) info.chExt = { cx: pptxNum(attrOf(chExtNode, "cx")) ?? 0, cy: pptxNum(attrOf(chExtNode, "cy")) ?? 0 };
+  if (rotAttr !== undefined) info.rot = rotAttr / 60000;
+  return info;
+}
+
+function pptxXfrmOf(element: XmlNode): PptxXfrmInfo | undefined {
+  const local = element.local;
+  if (local === "graphicFrame") return pptxXfrm(firstChild(element, "xfrm"));
+  if (local === "grpSp") return pptxXfrm(firstChild(firstChild(element, "grpSpPr"), "xfrm"));
+  if (local === "pic") return pptxXfrm(firstChild(firstChild(element, "spPr"), "xfrm"));
+  return pptxXfrm(firstChild(firstChild(element, "spPr"), "xfrm")) ?? pptxXfrm(firstChild(firstChild(element, "cxnSpPr"), "xfrm"));
+}
+
+function pptxShapeFill(container: XmlNode | undefined): string | undefined {
+  if (!container) return undefined;
+  if (firstChild(container, "noFill")) return "none";
+  const solid = firstChild(container, "solidFill");
+  if (!solid) return undefined;
+  const srgb = firstDescendant(solid, "srgbClr");
+  const value = hex(attrOf(srgb, "val"));
+  return value ? `#${value.toLowerCase()}` : undefined;
+}
+
+function pptxPlaceholderOf(ph: XmlNode | undefined, name: string): SlidePlaceholder | undefined {
+  const type = (attrOf(ph, "type") ?? "").toLowerCase();
+  if (type === "title" || type === "ctrtitle") return "title";
+  if (type === "subtitle") return "subtitle";
+  if (type === "body" || type === "obj" || type === "tbl" || type === "chart" || type === "dgm" || type === "media" || type === "pic" || type === "clipArt") return "body";
+  if (type) return "other";
+  if (/^title$/i.test(name)) return "title";
+  if (/^subtitle$/i.test(name)) return "subtitle";
+  if (/^body$/i.test(name)) return "body";
+  return undefined;
+}
+
+function pptxTextStyleOf(txBody: XmlNode | undefined): Pick<SlideShape, "fontSize" | "bold" | "italic" | "underline" | "color" | "align" | "verticalAlign"> {
+  const style: Pick<SlideShape, "fontSize" | "bold" | "italic" | "underline" | "color" | "align" | "verticalAlign"> = {};
+  if (!txBody) return style;
+  const pPr = firstDescendant(txBody, "pPr");
+  const algn = (attrOf(pPr, "algn") ?? "").toLowerCase();
+  if (algn === "ctr" || algn === "r" || algn === "just" || algn === "dist") style.align = algn === "r" ? "right" : algn === "just" || algn === "dist" ? "justify" : "center";
+  const bodyPr = firstChild(txBody, "bodyPr");
+  const anchor = (attrOf(bodyPr, "anchor") ?? "").toLowerCase();
+  if (anchor === "ctr") style.verticalAlign = "middle";
+  else if (anchor === "b") style.verticalAlign = "bottom";
+  else if (anchor === "t") style.verticalAlign = "top";
+  const rPr = firstDescendant(txBody, "rPr") ?? firstDescendant(txBody, "defRPr");
+  if (!rPr) return style;
+  const sz = pptxNum(attrOf(rPr, "sz"));
+  if (sz && sz >= 400) style.fontSize = Math.min(400, sz / 100);
+  const bold = attrOf(rPr, "b");
+  if (bold !== undefined) style.bold = docxBoolAttr(bold);
+  const italic = attrOf(rPr, "i");
+  if (italic !== undefined) style.italic = docxBoolAttr(italic);
+  const underline = attrOf(rPr, "u");
+  if (underline !== undefined) style.underline = underline.toLowerCase() !== "none";
+  const color = pptxShapeFill(rPr);
+  if (color && color !== "none") style.color = color;
+  return style;
+}
+
+function pptxNormalizeBox(box: PptxEmuBox, ctx: PptxImportContext, fallback?: PptxEmuBox): { x: number; y: number; width: number; height: number } {
+  const source = box.cx > 0 || box.cy > 0 ? box : (fallback ?? box);
+  const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
+  return {
+    x: round(Math.max(0, Math.min(1, source.x / ctx.slideCx))),
+    y: round(Math.max(0, Math.min(1, source.y / ctx.slideCy))),
+    width: round(Math.max(0.005, Math.min(1, Math.abs(source.cx) / ctx.slideCx))),
+    height: round(Math.max(0.005, Math.min(1, Math.abs(source.cy) / ctx.slideCy)))
+  };
+}
+
+function pptxMapBox(box: PptxEmuBox, transform: PptxImportTransform): PptxEmuBox {
+  return {
+    x: transform.ox + box.x * transform.sx,
+    y: transform.oy + box.y * transform.sy,
+    cx: box.cx * transform.sx,
+    cy: box.cy * transform.sy
+  };
+}
+
+function pptxImageOf(element: XmlNode, ctx: PptxImportContext): SlideImage | undefined {
+  const blip = firstDescendant(element, "blip");
+  if (!blip) return undefined;
+  const embed = attrOf(blip, "embed") ?? attrOf(blip, "link");
+  const rel = embed ? ctx.rels.get(embed) : undefined;
+  if (!rel) return undefined;
+  const target = rel.target;
+  const image: SlideImage = { href: target };
+  if (/^https?:/i.test(target)) {
+    image.href = target;
+    return image;
+  }
+  const partPath = resolveRelationshipTarget(ctx.slidePath, target);
+  const entry = ctx.entries.get(partPath);
+  const baseName = partPath.split("/").pop();
+  if (baseName) image.name = baseName;
+  const extMatch = /\.([A-Za-z0-9]+)$/.exec(baseName ?? target);
+  const mime = extMatch ? PPTX_IMAGE_MIME_BY_EXT[extMatch[1]!.toLowerCase()] : undefined;
+  if (mime) image.mime = mime;
+  if (entry && entry.data.length > 0) image.dataBase64 = bytesToBase64(entry.data);
+  return image;
+}
+
+function parsePptxSlide(xml: string, ctx: PptxImportContext): {
+  title: string;
+  body: string;
+  background?: string;
+  layout?: SlideLayout;
+  shapes: SlideShape[];
+} {
   const root = parseXml(xml);
-  let title = "";
-  const bodies: string[] = [];
+  const rootNamespaces: Record<string, string> = {};
+  for (const [key, value] of Object.entries(root.attrs)) {
+    if (key === "xmlns" || key.startsWith("xmlns:")) rootNamespaces[key] = value;
+  }
+  const shapes: SlideShape[] = [];
+  const usedIds = new Set<string>();
   const bgClr = firstDescendant(firstChild(firstChild(root, "cSld"), "bg"), "srgbClr");
   const backgroundHex = hex(attrOf(bgClr, "val"));
   const spTree = firstDescendant(root, "spTree");
-  for (const sp of childrenOf(spTree, "sp")) {
-    const nv = firstChild(sp, "nvSpPr");
-    const ph = firstDescendant(nv, "ph");
-    const phType = attrOf(ph, "type") ?? "";
-    const name = attrOf(firstDescendant(nv, "cNvPr"), "name") ?? "";
-    const text = pptxShapeText(sp);
-    if (!text) continue;
-    const isTitle = phType === "title" || phType === "ctrTitle" || /^title$/i.test(name);
-    if (isTitle && !title) title = text;
-    else bodies.push(text);
-  }
+
+  const collect = (container: XmlNode | undefined, transform: PptxImportTransform) => {
+    if (!container) return;
+    for (const element of container.children) {
+      const local = element.local;
+      if (local === "nvGrpSpPr" || local === "grpSpPr") continue;
+      if (local === "grpSp") {
+        const info = pptxXfrmOf(element);
+        let next = transform;
+        if (info?.off && info.ext) {
+          const chOffX = info.chOff?.x ?? 0;
+          const chOffY = info.chOff?.y ?? 0;
+          const chCx = info.chExt?.cx ?? 0;
+          const chCy = info.chExt?.cy ?? 0;
+          const sx = chCx > 0 && info.ext.cx > 0 ? info.ext.cx / chCx : 1;
+          const sy = chCy > 0 && info.ext.cy > 0 ? info.ext.cy / chCy : 1;
+          next = {
+            ox: transform.ox + transform.sx * info.off.x - transform.sx * sx * chOffX,
+            oy: transform.oy + transform.sy * info.off.y - transform.sy * sy * chOffY,
+            sx: transform.sx * sx,
+            sy: transform.sy * sy
+          };
+        }
+        collect(element, next);
+        continue;
+      }
+      if (!["sp", "pic", "graphicFrame", "cxnSp"].includes(local)) {
+        if (local === "extLst") continue;
+        continue;
+      }
+      const nvLocal = local === "sp" ? "nvSpPr" : local === "pic" ? "nvPicPr" : local === "graphicFrame" ? "nvGraphicFramePr" : "nvCxnSpPr";
+      const nv = firstChild(element, nvLocal);
+      const cNvPr = firstDescendant(nv, "cNvPr");
+      const name = attrOf(cNvPr, "name") ?? (local === "pic" ? "Picture" : local === "graphicFrame" ? "Object" : "Shape");
+      const rawId = attrOf(cNvPr, "id");
+      const baseId = rawId && /^\d+$/.test(rawId) ? `shape-${rawId}` : `shape-${shapes.length + 1}`;
+      let shapeId = baseId;
+      let dup = 2;
+      while (usedIds.has(shapeId)) shapeId = `${baseId}-${dup++}`;
+      usedIds.add(shapeId);
+      const ph = firstDescendant(nv, "ph");
+      const placeholder = pptxPlaceholderOf(ph, name);
+      const xfrmInfo = pptxXfrmOf(element);
+      let box: PptxEmuBox | undefined;
+      if (xfrmInfo?.off && xfrmInfo.ext) {
+        box = pptxMapBox({ x: xfrmInfo.off.x, y: xfrmInfo.off.y, cx: xfrmInfo.ext.cx, cy: xfrmInfo.ext.cy }, transform);
+      }
+      const layoutGuess = placeholder === "title" ? "title" : "title-content";
+      const fallbackNorm = defaultShapeBox(layoutGuess, placeholder);
+      const fallbackEmu: PptxEmuBox = {
+        x: fallbackNorm.x * ctx.slideCx,
+        y: fallbackNorm.y * ctx.slideCy,
+        cx: fallbackNorm.width * ctx.slideCx,
+        cy: fallbackNorm.height * ctx.slideCy
+      };
+      const normBox = box ? pptxNormalizeBox(box, ctx, fallbackEmu) : pptxNormalizeBox(fallbackEmu, ctx);
+      const shape: SlideShape = {
+        id: shapeId,
+        kind: "unknown",
+        name,
+        ...(placeholder ? { placeholder } : {}),
+        ...normBox
+      };
+      if (xfrmInfo?.rot) shape.rotation = Math.max(-360, Math.min(360, Math.round(xfrmInfo.rot * 1000) / 1000));
+
+      if (local === "graphicFrame") {
+        shape.kind = "unknown";
+        // Carry namespace declarations with the fragment so rawXml remains
+        // self-contained when re-exported under our fixed slide root prefixes.
+        const serialized = serializeXml({ ...element, attrs: { ...rootNamespaces, ...element.attrs } });
+        if (serialized.length <= 65_000) shape.rawXml = serialized;
+        const tableText = descendants(element, "t").map((t) => t.text).join("");
+        if (tableText) shape.text = tableText;
+        shapes.push(shape);
+        continue;
+      }
+
+      const spPr = firstChild(element, "spPr");
+      if (local === "pic") {
+        shape.kind = "image";
+        const image = pptxImageOf(element, ctx);
+        if (image) shape.image = image;
+        const geometry = attrOf(firstDescendant(spPr, "prstGeom"), "prst");
+        if (geometry) shape.geometry = geometry;
+        shapes.push(shape);
+        continue;
+      }
+
+      const prstGeom = attrOf(firstDescendant(spPr, "prstGeom"), "prst");
+      if (prstGeom) shape.geometry = prstGeom.slice(0, 64);
+      else if (firstDescendant(spPr, "custGeom")) shape.geometry = "custom";
+      const fill = pptxShapeFill(spPr);
+      if (fill !== undefined) shape.fill = fill;
+      const ln = firstChild(spPr, "ln");
+      if (ln) {
+        const stroke = pptxShapeFill(ln);
+        if (stroke !== undefined) shape.stroke = stroke;
+        const widthEmu = pptxNum(attrOf(ln, "w"));
+        if (widthEmu !== undefined && widthEmu >= 0) shape.strokeWidth = Math.min(100, widthEmu / 12700);
+      }
+      const txBody = firstChild(element, "txBody");
+      const text = local === "sp" || local === "cxnSp" ? pptxShapeText(element) : "";
+      if (text) shape.text = text.slice(0, 100_000);
+      Object.assign(shape, pptxTextStyleOf(txBody));
+      const txBoxAttr = attrOf(firstChild(nv, "cNvSpPr"), "txBox");
+      const isTextBox = (txBoxAttr !== undefined && docxBoolAttr(txBoxAttr)) || placeholder === "title" || placeholder === "subtitle" || placeholder === "body";
+      if (local === "cxnSp") shape.kind = "shape";
+      else if (isTextBox) shape.kind = "text-box";
+      else shape.kind = "shape";
+      shapes.push(shape);
+    }
+  };
+
+  collect(spTree, { ox: 0, oy: 0, sx: 1, sy: 1 });
+
+  const titleShape = shapes.find((shape) => shape.placeholder === "title" && (shape.text ?? "").length > 0);
+  const title = titleShape?.text ?? "";
+  const body = shapes
+    .filter((shape) => shape !== titleShape && (shape.text ?? "").length > 0)
+    .map((shape) => shape.text ?? "")
+    .join("\n");
   const background = backgroundHex ? `#${backgroundHex.toLowerCase()}` : undefined;
-  const layout: SlideLayout = title && bodies.length > 0 ? "title-content" : title ? "title" : "blank";
-  return { title, body: bodies.join("\n"), ...(background ? { background } : {}), layout };
+  const layout: SlideLayout = title && body ? "title-content" : title ? "title" : "blank";
+  return { title, body, ...(background ? { background } : {}), layout, shapes };
 }
 
 export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: string): Promise<DocData> {
@@ -2001,6 +2589,9 @@ export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: 
   const root = parseXml(zipText(entries, presEntry.name) ?? "");
   const relsPath = presEntry.name.replace(/presentation\.xml$/i, "_rels/presentation.xml.rels");
   const rels = readRels(zipText(entries, relsPath));
+  const sldSz = descendants(root, "sldSz")[0];
+  const slideCx = pptxNum(attrOf(sldSz, "cx")) || PPTX_SLIDE_CX;
+  const slideCy = pptxNum(attrOf(sldSz, "cy")) || PPTX_SLIDE_CY;
   const slideIds = descendants(root, "sldId");
   const slides: Slide[] = [];
   for (const sld of slideIds) {
@@ -2010,10 +2601,16 @@ export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: 
     const slidePath = resolveRelationshipTarget(presEntry.name, rel.target);
     const slideXml = zipText(entries, slidePath);
     if (!slideXml) continue;
-    const parsed = parsePptxSlide(slideXml);
-    let notes = "";
     const slideRelsPath = slidePath.replace(/([^/]+)$/, "_rels/$1.rels");
     const slideRels = readRels(zipText(entries, slideRelsPath));
+    const parsed = parsePptxSlide(slideXml, {
+      slideCx,
+      slideCy,
+      entries,
+      slidePath,
+      rels: slideRels
+    });
+    let notes = "";
     for (const [, srel] of slideRels) {
       if (!/notesSlide$/i.test(srel.type)) continue;
       const notesPath = resolveRelationshipTarget(slidePath, srel.target);
@@ -2021,9 +2618,9 @@ export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: 
       if (!notesXml) continue;
       try {
         const notesRoot = parseXml(notesXml);
-        const shapes = childrenOf(firstDescendant(notesRoot, "spTree"), "sp");
+        const noteShapes = childrenOf(firstDescendant(notesRoot, "spTree"), "sp");
         const parts: string[] = [];
-        for (const sp of shapes) {
+        for (const sp of noteShapes) {
           const ph = firstDescendant(firstChild(sp, "nvSpPr"), "ph");
           if (attrOf(ph, "type") === "body") parts.push(pptxShapeText(sp));
         }
@@ -2032,14 +2629,18 @@ export async function importPptx(entries: Map<string, ZipEntry>, titleFallback: 
         /* ignore malformed notes */
       }
     }
-    slides.push({
+    const slide: Slide = {
       id: newId("s"),
       title: parsed.title,
       body: parsed.body,
       ...(notes ? { notes } : {}),
       ...(parsed.layout ? { layout: parsed.layout } : {}),
-      ...(parsed.background ? { background: parsed.background } : {})
-    });
+      ...(parsed.background ? { background: parsed.background } : {}),
+      ...(parsed.shapes.length > 0 ? { shapes: parsed.shapes } : {})
+    };
+    // Keep title/body projections identical to what syncSlideProjection derives.
+    syncSlideProjection(slide);
+    slides.push(slide);
   }
   if (slides.length === 0) slides.push({ id: newId("s"), title: titleFallback, body: "", notes: "" });
   let title = titleFallback;

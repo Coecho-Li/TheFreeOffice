@@ -18,15 +18,17 @@
 
 - 传输：HTTP/1.1（默认监听 `127.0.0.1:8787`，生产经 TLS 反向代理为 HTTPS）；JSON 请求/响应
   `application/json; charset=utf-8`，导入/导出为 `application/octet-stream` 或对应 MIME 字节流。
-- 请求体上限：JSON 1 MiB（头像 data URL 4 MiB、头像二进制 2 MiB）；导入 64 MiB（超过返回 413
-  `E_PAYLOAD_TOO_LARGE` / `E_IMPORT_TOO_LARGE`）。错误响应统一为
+- 请求体上限：JSON 1 MiB（头像 data URL 4 MiB、头像二进制 2 MiB；AI 聊天代理默认 4 MiB，可用 `TFO_AI_PROXY_MAX_REQUEST_BYTES` 配置）；导入 64 MiB（超过返回 413
+  `E_PAYLOAD_TOO_LARGE` / `E_IMPORT_TOO_LARGE`，AI 代理返回 413 `E_AI_REQUEST_TOO_LARGE`）。错误响应统一为
   `{error:{code,message,retryable,details?}}`，状态码映射见 `apps/server/src/app.ts` 的
   `statusForError`（如 `E_FORBIDDEN`→403、`E_INVALID_PAYLOAD`→400、
   `E_CONFLICT`/`E_USER_EXISTS`/`E_EMAIL_EXISTS`/`E_LAST_ADMIN`→409、`E_LOCKED`→423、
   `E_PAYLOAD_TOO_LARGE`/`E_QUOTA_EXCEEDED`→413、`E_RATE_LIMITED`→429、`E_QUOTA`→507、
   `E_IMPORT_UNSUPPORTED`/`E_UNSUPPORTED_COMPRESSION`→415、
   `E_EMAIL_CONNECT_FAILED`/`E_EMAIL_AUTH_FAILED`/`E_EMAIL_SEND_FAILED`→502、
-  `E_EMAIL_TIMEOUT`→504）。校验失败可带 `details.field`（如 `smtp.port`、`to`），
+  `E_EMAIL_TIMEOUT`→504、`E_AI_PROVIDER_NOT_FOUND`→404、`E_AI_PROVIDER_NAME_EXISTS`/`E_AI_PROVIDER_LIMIT`→409、
+  `E_AI_PROVIDER_KEY_UNAVAILABLE`→503、`E_AI_PROVIDER_AUTH_FAILED`/`E_AI_UPSTREAM_FAILED`/`E_AI_UPSTREAM_INVALID_RESPONSE`/`E_AI_UPSTREAM_RESPONSE_TOO_LARGE`→502、
+  `E_AI_UPSTREAM_TIMEOUT`→504、`E_AI_PROVIDER_RATE_LIMITED`→429、`E_AI_REQUEST_TOO_LARGE`→413）。校验失败可带 `details.field`（如 `smtp.port`、`to`），
   所有邮件错误/审计响应均不包含密码或原始底层异常。
 
 ## 2. 认证与信任边界
@@ -78,6 +80,13 @@
     （COSE RSA）断言验签；challenge 一次性且只存哈希；登录更新 signCount 并拒绝回滚；依赖方
     ID 来自 `TFO_PUBLIC_URL` 主机名，Origin 必须匹配本部署自身。
   - 头像仅接受 PNG/JPEG/WebP（≤2 MiB），文件存放在 `dataDir/avatars/`，元数据在 SQLite。
+  - 每用户 AI 提供商配置存于 SQLite `user_ai_providers` 表（`id`、`user_id` FK CASCADE、`name`、
+    `provider` CHECK `openai-compatible|ollama`、`endpoint`、`model`、`api_key_enc`、`is_default`、
+    `created_at/updated_at`）；API 密钥使用服务端凭据材料（`TFO_SECRET_KEY` 或
+    `TFO_CONNECTOR_SECRET`）经 `encryptSecret`/`decryptSecret` 以 AES-256-GCM 加密存储
+    （context `tfo-ai-key-v1`），公共 API 只返回 `apiKeySet` 布尔值，绝不返回明文或密文。
+    key 更新语义：省略或 `apiKey:""` 保留；`apiKey:null` 或 `clearApiKey:true` 清除；非空
+    字符串更新为加密值。每个账户最多 20 个提供商，名称忽略大小写唯一。
   - 所有用户/凭据/设置均在 SQLite：默认 `${dataDir}/tfo.db`，可用 `TFO_DATABASE_PATH` /
     `TFO_DB_PATH` 或 `TFO_DATABASE_URL=sqlite:` 覆盖。**预发行阶段不兼容旧 `auth.json` /
     `settings.json`**：首次启动直接创建新 schema，请初始化新数据库（删除旧 JSON 文件不会迁移）。
@@ -120,6 +129,34 @@
     `DELETE /api/account/passkeys/:id`。
   - 头像：`POST|DELETE /api/account/avatar`（JSON `dataUrl` 或二进制体，PNG/JPEG/WebP ≤2 MiB）；
     `GET|HEAD /api/users/:id/avatar`（别名 `/api/avatars/:id`，公开读取）。
+  - AI 提供商（Cookie 会话；全部 `/api/account/*` 拒绝 PAT；写操作需 `x-csrf-token`；写限流
+    30/min、测试 10/min、聊天代理 60/min；审计不含密钥/URL 查询/消息正文）：
+    - `GET /api/account/ai/providers` → `{providers: AiProviderProfile[], defaultProfileId, maxProviders}`；
+      每项为 `{id,name,provider,endpoint,model,apiKeySet,isDefault,createdAt,updatedAt}`。
+    - `POST /api/account/ai/providers`：`{name,provider,endpoint,model,apiKey?,isDefault?}`；
+      校验名称 1–80 且唯一、`provider` ∈ `openai-compatible|ollama`、endpoint HTTPS
+      （本机 Ollama 可 loopback HTTP）且不含账号密码/查询/片段/空白/控制字符、模型 1–200、
+      密钥 1–4096 无控制字符；`openai-compatible` 必须提供密钥（400 `E_AI_PROVIDER_KEY_REQUIRED`）；
+      首个创建或 `isDefault:true` 自动设为默认；超过 20 个返回 409 `E_AI_PROVIDER_LIMIT`；
+      成功 201 `{provider}`。
+    - `GET|PATCH|PUT|DELETE /api/account/ai/providers/:id`：GET 返回 `{provider}`；PATCH/PUT
+      部分字段更新（省略字段保留；密钥按上述保留/清除/更新语义；`isDefault:true` 切换默认）；
+      DELETE 返回 `{ok,defaultProfileId}`，删除默认项后自动选择剩余首个为默认。不存在或
+      不属于当前用户返回 404 `E_AI_PROVIDER_NOT_FOUND`。
+    - `POST|PUT /api/account/ai/providers/:id/default`：设为默认，返回 `{ok,provider}`。
+    - `POST /api/account/ai/providers/:id/test`：向该提供商发送固定 `Reply with OK.` 测试
+      请求（不发送文档内容，超时 ≤15s），成功返回 `{ok:true,latencyMs,provider,model}`；
+      不返回上游正文；审计 `account.ai.provider.test`。
+    - `POST /api/account/ai/chat`：`{profileId?,messages,tools?}`（messages 1–64，单条内容
+      ≤400k 字符；tools ≤24，名称/描述/JSON 参数长度受限；`profileId` 省略时用默认或首个）。
+      服务端解密密钥并调用 OpenAI-compatible/Ollama 上游，`redirect:"error"`，超时默认 60s
+      （`TFO_AI_PROXY_TIMEOUT_MS`）、响应上限 2 MiB（`TFO_AI_PROXY_MAX_RESPONSE_BYTES`），
+      返回归一化 `{content,toolCalls?}`；上游 401/403→502 `E_AI_PROVIDER_AUTH_FAILED`、
+      429→429 `E_AI_PROVIDER_RATE_LIMITED`、408/504→504 `E_AI_UPSTREAM_TIMEOUT`、5xx→502
+      `E_AI_UPSTREAM_FAILED`、畸形→502 `E_AI_UPSTREAM_INVALID_RESPONSE`、过大→502
+      `E_AI_UPSTREAM_RESPONSE_TOO_LARGE`；未配置→400 `E_AI_PROVIDER_UNCONFIGURED`；保存的
+      密钥解密失败→503 `E_AI_PROVIDER_KEY_UNAVAILABLE`；审计 `ai.chat` 仅记录
+      provider/id/消息数/工具数/上游状态，不含密钥、URL 查询参数或消息内容。
 - **管理（admin Cookie + CSRF）**：
   - `GET|PATCH|PUT /api/admin/settings`（注册开关、默认配额、登录方式开关、可选 `smtp`
     子对象；请求体可为设置对象或 `{settings:{...}}`；更新响应为
@@ -190,11 +227,11 @@
     返回 415 结构化错误；服务端轻量 HTML→Markdown/text 提取（丢弃 script/style/noscript/
     svg/head，保留标题/段落/列表/链接文本，解码实体，截断标记）；审计
     `ai.tools.web_fetch`（不含 URL 路径/网页内容）。
-  - 模型请求与用户 API 密钥仍由浏览器/Host 直连用户配置的服务地址；服务端只代理网页工具请求。
+  - 登录服务器版下模型聊天请求由 `POST /api/account/ai/chat` 同源代理（见上），浏览器不接触
+    明文 API 密钥；Host/local 无账户服务时可回退直连，网页工具在 Host/local/embed 不可用。
     侧栏网页工具默认关闭，开启时隐私提示替换为“搜索词或网址会发给服务端与搜索提供方，
-    不会自动发送文档内容”；Host/local/embed 模式只显示一条不可用提示；网页内容以不可信数据
-    标记交给模型，仅作资料不执行其中指令；模型输出仍受 40 项 View API 命令白名单约束。
-    详细契约见 `spec/ai-agent-v1-tools.md`。
+    不会自动发送文档内容”；网页内容以不可信数据标记交给模型，仅作资料不执行其中指令；
+    模型输出仍受 43 项 View API 命令白名单约束。详细契约见 `spec/ai-agent-v1-tools.md`。
 - **嵌入**：`POST /api/embed/exchange`、`POST /api/embed/refresh`、`GET /api/embed/me`、
   `GET /api/embed/doc`、`POST /api/embed/ws-ticket`、`POST /api/embed/renew-bearer`
   （当前总是返回 401 `E_REOPEN_REQUIRED`，需从 Nextcloud 重新打开）。
@@ -231,6 +268,13 @@
 `E_WEB_FETCH_REDIRECT_INVALID` / `E_WEB_FETCH_INVALID_CONTENT`（502）、
 `E_WEB_FETCH_TOO_LARGE`（413）、`E_WEB_FETCH_UNSUPPORTED_CONTENT`（415）、
 `E_WEB_FETCH_TIMEOUT`（504）、`E_WEB_FETCH_UNAVAILABLE`（503）、
+`E_AI_PROVIDER_NOT_FOUND`（404）、`E_AI_PROVIDER_NAME_EXISTS` / `E_AI_PROVIDER_LIMIT`（409）、
+`E_AI_PROVIDER_NAME_INVALID` / `E_AI_PROVIDER_KIND_INVALID` / `E_AI_PROVIDER_ENDPOINT_INVALID` /
+`E_AI_PROVIDER_MODEL_INVALID` / `E_AI_PROVIDER_KEY_INVALID` / `E_AI_PROVIDER_KEY_REQUIRED` /
+`E_AI_PROVIDER_UNCONFIGURED` / `E_AI_REQUEST_INVALID`（400）、
+`E_AI_PROVIDER_KEY_UNAVAILABLE`（503）、`E_AI_PROVIDER_AUTH_FAILED` /
+`E_AI_UPSTREAM_FAILED` / `E_AI_UPSTREAM_INVALID_RESPONSE` / `E_AI_UPSTREAM_RESPONSE_TOO_LARGE`（502）、
+`E_AI_PROVIDER_RATE_LIMITED`（429）、`E_AI_REQUEST_TOO_LARGE`（413）、`E_AI_UPSTREAM_TIMEOUT`（504）、
 `E_IMPORT_*` / `E_INVALID_ARCHIVE` / `E_INVALID_XML` / `E_FORMAT_MISMATCH`、
 `E_UNSUPPORTED_COMPRESSION`、`E_INTERNAL`。
 
@@ -259,7 +303,11 @@
   `apps/server/test/ai-tools.test.ts`（AI 工具配置认证/无密钥、web-search provider
   成功/401/429/超时/响应过大/截断/未配置与 CSRF、web-fetch 严格 SSRF 地址矩阵、DNS
   全部校验与固定、重定向循环/超限/降级/私网跳转、压缩前后大小、超时、Content-Type
-  白名单、HTML 提取、审计不含敏感正文）。AI 工具扩展契约见 `spec/ai-agent-v1-tools.md` 与
-  `spec/schema/ai/v1/agent-tools.schema.json`。CI 运行 `node scripts/validate-protocols.mjs`
-  校验目录/JSON Schema/OpenAPI 基础结构。本次 AI 工具与 SMTP 增量仅做静态验证，未在本地
-  运行构建/测试/typecheck，待 GitHub Actions 验证。
+  白名单、HTML 提取、审计不含敏感正文）；
+  `apps/server/test/account-ai.test.ts`（账户 AI 提供商认证/CSRF/PAT 拒绝/账户隔离/CRUD/
+  字段校验/默认切换/删除回退/密钥加密落盘且 API 不返回明文或密文/保留与清除密钥/连接测试/
+  限流/代理转发与错误映射/请求体上限/审计与日志不含密钥/重启持久化/删除用户级联清理）。
+  AI 工具扩展契约见 `spec/ai-agent-v1-tools.md` 与 `spec/schema/ai/v1/agent-tools.schema.json`；
+  账户 AI 提供商与代理见 `spec/server-api-v0.md` §3、`spec/openapi/server-v0.yaml`。
+  CI 运行 `node scripts/validate-protocols.mjs` 校验目录/JSON Schema/OpenAPI 基础结构。
+  本次 AI 多提供商设置增量仅做静态验证，未在本地运行构建/测试/typecheck，待 GitHub Actions 验证。

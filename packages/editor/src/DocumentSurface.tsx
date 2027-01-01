@@ -19,6 +19,7 @@ import {
   type PageNumberFormat,
   type Permission,
   type ResolvedPageSetup,
+  type SlideShape,
   type TextAlign,
   type WriterBlock,
   type WriterSection,
@@ -30,10 +31,12 @@ export interface SurfaceProps {
   permission: Permission;
   locale: string;
   selectedId: string;
+  selectedShapeId?: string | null;
   activeMatch?: FindMatch | null;
   zoom: number;
   t: (key: string, values?: Record<string, string | number>) => string;
   onSelect: (id: string) => void;
+  onSelectShape?: (shapeId: string | null) => void;
   replaceText: (targetId: string, next: string) => void;
   updateBlock: (targetId: string, patch: Record<string, unknown>) => void;
   setTableCell: (targetId: string, row: number, col: number, value: string) => void;
@@ -41,6 +44,9 @@ export interface SurfaceProps {
   deleteBlock: (targetId: string) => void;
   setCell: (row: number, col: number, value: string, select?: boolean) => void;
   updateSlide: (slideId: string, patch: { title?: string; body?: string; notes?: string; layout?: string | null; background?: string | null }) => void;
+  updateShape?: (slideId: string, shapeId: string, patch: Record<string, unknown>) => void;
+  addShape?: (slideId: string, patch?: Record<string, unknown>) => void;
+  deleteShape?: (slideId: string, shapeId: string) => void;
 }
 
 /* ---------------------------------- shared --------------------------------- */
@@ -830,8 +836,56 @@ function CalcSurface(props: SurfaceProps) {
 
 /* --------------------------------- Impress --------------------------------- */
 
+export function shapeImageSrc(shape: SlideShape): string | undefined {
+  const image = shape.image;
+  if (!image) return undefined;
+  if (image.dataBase64) return `data:${image.mime ?? "image/png"};base64,${image.dataBase64.replace(/\s+/g, "")}`;
+  return image.href || undefined;
+}
+
+export function slideShapeStyle(shape: SlideShape): CSSProperties {
+  const style: CSSProperties = {
+    left: `${shape.x * 100}%`,
+    top: `${shape.y * 100}%`,
+    width: `${shape.width * 100}%`,
+    height: `${shape.height * 100}%`,
+    ...(shape.rotation ? { transform: `rotate(${shape.rotation}deg)` } : {}),
+    ...(shape.fill === "none" ? { background: "transparent" } : shape.fill ? { background: shape.fill } : {}),
+    ...(shape.stroke && shape.stroke !== "none"
+      ? { border: `${shape.strokeWidth ?? 1}px solid ${shape.stroke}` }
+      : shape.stroke === "none"
+        ? { border: "none" }
+        : {}),
+    ...(shape.color ? { color: shape.color } : {}),
+    ...(shape.fontSize ? { fontSize: `clamp(7px, ${((shape.fontSize / 720) * 100).toFixed(3)}cqw, 160px)` } : {}),
+    fontWeight: shape.bold ? 700 : undefined,
+    fontStyle: shape.italic ? "italic" : undefined,
+    textDecoration: shape.underline ? "underline" : undefined,
+    textAlign: shape.align,
+    justifyContent: shape.verticalAlign === "middle" ? "center" : shape.verticalAlign === "bottom" ? "flex-end" : "flex-start",
+    ...((shape.geometry ?? "").toLowerCase() === "ellipse" ||
+    (shape.geometry ?? "").toLowerCase() === "circle" ||
+    (shape.geometry ?? "").toLowerCase() === "oval"
+      ? { borderRadius: "50%" }
+      : {})
+  };
+  return style;
+}
+
 function ImpressSurface(props: SurfaceProps) {
-  const { doc, permission, selectedId, activeMatch, t, onSelect, updateSlide } = props;
+  const {
+    doc,
+    permission,
+    selectedId,
+    selectedShapeId,
+    activeMatch,
+    t,
+    onSelect,
+    onSelectShape,
+    updateSlide,
+    updateShape,
+    deleteShape
+  } = props;
   const readonly = permission === "viewer";
   const slides = doc.impress?.slides ?? [];
   const slide = slides.find((s) => s.id === selectedId) ?? slides[0];
@@ -842,36 +896,113 @@ function ImpressSurface(props: SurfaceProps) {
   const titleFindActive = slideHasMatch && (activeMatch?.field ?? "title") === "title";
   const bodyFindActive = slideHasMatch && activeMatch?.field === "body";
   const notesFindActive = slideHasMatch && activeMatch?.field === "notes";
+  const hasShapeModel = Array.isArray(slide.shapes);
+  const shapes = hasShapeModel ? slide.shapes! : [];
   return (
     <div className="impress-surface" data-testid="impress-surface">
       <div className="impress-stage">
         <div
-          className={`slide-card${slideHasMatch ? " has-find-match" : ""}`}
+          className={`slide-card${slideHasMatch ? " has-find-match" : ""}${hasShapeModel ? " has-shape-model" : ""}`}
           data-slide-id={slide.id}
           data-layout={slide.layout ?? "title-content"}
           style={slideStyle}
           role="group"
           aria-label={`${t("slideOf", { page: slideIndex + 1, total: slides.length })}`}
+          onMouseDown={(e) => {
+            if (!hasShapeModel) return;
+            const target = e.target as Element | null;
+            if (target && target.closest(".slide-shape")) return;
+            onSelectShape?.(null);
+          }}
         >
           <div className="slide-accent" aria-hidden="true" />
-          <AutoTextarea
-            className={`slide-title-input${titleFindActive ? " is-find-active" : ""}`}
-            value={slide.title}
-            readOnly={readonly}
-            ariaLabel={t("slideTitle")}
-            placeholder={t("slideTitle")}
-            onFocus={() => onSelect(slide.id)}
-            onChange={(v) => updateSlide(slide.id, { title: v })}
-          />
-          <AutoTextarea
-            className={`slide-body-input${bodyFindActive ? " is-find-active" : ""}`}
-            value={slide.body}
-            readOnly={readonly}
-            ariaLabel={t("slideBody")}
-            placeholder={t("slideBody")}
-            onFocus={() => onSelect(slide.id)}
-            onChange={(v) => updateSlide(slide.id, { body: v })}
-          />
+          {hasShapeModel ? (
+            <div className="slide-shapes">
+              {shapes.map((shape) => {
+                const selected = selectedShapeId === shape.id;
+                const shapeFindActive = slideHasMatch && activeMatch?.field === "shape" && activeMatch.shapeId === shape.id;
+                const imageSrc = shape.kind === "image" ? shapeImageSrc(shape) : undefined;
+                const editableText = shape.kind === "text-box" || shape.kind === "shape" || Boolean(shape.placeholder);
+                return (
+                  <div
+                    key={shape.id}
+                    className={`slide-shape slide-shape-${shape.kind}${selected ? " is-selected" : ""}${shapeFindActive ? " is-find-active" : ""}`}
+                    data-shape-id={shape.id}
+                    data-shape-kind={shape.kind}
+                    style={slideShapeStyle(shape)}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      onSelect(slide.id);
+                      onSelectShape?.(shape.id);
+                    }}
+                  >
+                    {shape.kind === "image" ? (
+                      imageSrc ? (
+                        <img className="slide-shape-image" src={imageSrc} alt={shape.name ?? ""} draggable={false} />
+                      ) : (
+                        <span className="slide-shape-unknown-label">{shape.name ?? t("insertImage")}</span>
+                      )
+                    ) : editableText ? (
+                      <textarea
+                        className="slide-shape-input"
+                        aria-label={`${t("shapeText")}${shape.name ? `: ${shape.name}` : ""}`}
+                        value={shape.text ?? ""}
+                        readOnly={readonly}
+                        placeholder={shape.placeholder === "title" ? t("slideTitle") : shape.placeholder === "body" || shape.placeholder === "subtitle" ? t("slideBody") : t("shapeText")}
+                        spellCheck
+                        onFocus={() => {
+                          onSelect(slide.id);
+                          onSelectShape?.(shape.id);
+                        }}
+                        onChange={(e) => updateShape?.(slide.id, shape.id, { text: e.target.value })}
+                      />
+                    ) : (
+                      <span className="slide-shape-text">{shape.text ?? shape.name ?? ""}</span>
+                    )}
+                    {selected && !readonly && (
+                      <button
+                        type="button"
+                        className="slide-shape-delete"
+                        aria-label={t("deleteShape")}
+                        title={t("deleteShape")}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteShape?.(slide.id, shape.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              <AutoTextarea
+                className={`slide-title-input${titleFindActive ? " is-find-active" : ""}`}
+                value={slide.title}
+                readOnly={readonly}
+                ariaLabel={t("slideTitle")}
+                placeholder={t("slideTitle")}
+                onFocus={() => onSelect(slide.id)}
+                onChange={(v) => updateSlide(slide.id, { title: v })}
+              />
+              <AutoTextarea
+                className={`slide-body-input${bodyFindActive ? " is-find-active" : ""}`}
+                value={slide.body}
+                readOnly={readonly}
+                ariaLabel={t("slideBody")}
+                placeholder={t("slideBody")}
+                onFocus={() => onSelect(slide.id)}
+                onChange={(v) => updateSlide(slide.id, { body: v })}
+              />
+            </>
+          )}
           <div className="slide-number" aria-hidden="true">
             {slideIndex + 1}
           </div>

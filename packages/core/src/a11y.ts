@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import type { DocData } from "./types.ts";
+import { effectiveSlideShapes } from "./impress.ts";
 
 export interface A11yNode {
   id: string;
@@ -69,12 +70,29 @@ export function buildA11yMirror(doc: DocData): A11yNode[] {
           id: rootId,
           role: "list",
           name: doc.title,
-          children: slides.map((s, i) => ({
-            id: s.id,
-            role: "listitem",
-            name: `Slide ${i + 1}: ${s.title || "Untitled"}`,
-            text: [s.title, s.body, s.notes ? `Notes: ${s.notes}` : ""].filter(Boolean).join("\n")
-          }))
+          children: slides.map((s, i) => {
+            const hasShapeModel = Array.isArray(s.shapes);
+            const shapes = effectiveSlideShapes(s);
+            const shapeText = shapes.map((shape) => shape.text ?? "").filter(Boolean).join("\n");
+            const slideText = hasShapeModel ? shapeText : [s.title, s.body].filter(Boolean).join("\n");
+            const shapeChildren: A11yNode[] = hasShapeModel
+              ? shapes
+                  .filter((shape) => Boolean(shape.text?.trim()))
+                  .map((shape) => ({
+                    id: `${s.id}:shape:${shape.id}`,
+                    role: "paragraph" as const,
+                    name: shape.name ?? shape.placeholder ?? shape.kind,
+                    text: shape.text ?? ""
+                  }))
+              : [];
+            return {
+              id: s.id,
+              role: "listitem" as const,
+              name: `Slide ${i + 1}: ${s.title || "Untitled"}`,
+              text: [slideText, s.notes ? `Notes: ${s.notes}` : ""].filter(Boolean).join("\n"),
+              ...(shapeChildren.length > 0 ? { children: shapeChildren } : {})
+            };
+          })
         }
       ];
     }

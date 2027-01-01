@@ -191,8 +191,9 @@ archived; no high/critical findings.
 Deliverables:
 - Complete Writer/Calc/Impress/PDF client+server capability matrix (0027 + 0047)
   on real LOK, including comments/tracked changes, old formats, export/print,
-  local/cloud collaboration switching, AI sidebar with Host Keychain/Keystore
-  key handling and local provider validation.
+  local/cloud collaboration switching, AI sidebar with per-user encrypted
+  account AI provider settings (multi-provider, same-origin proxy) and Host
+  Keychain/Keystore key handling plus local provider validation.
 - Full a11y: WCAG 2.1 AA 50-criterion evidence matrix, semantic mirror/input
   proxy QA, manual Orca/NVDA/TalkBack/keyboard/zoom/high-contrast/reduced-motion
   audits, platform ACR + EN 301 549 self-assessment, S0/S1 zero and no in-scope

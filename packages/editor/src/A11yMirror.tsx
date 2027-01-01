@@ -11,17 +11,26 @@ import { buildA11yMirror } from "@tfo/core";
 export interface A11yMirrorProps {
   doc: DocData;
   selectedId?: string;
+  selectedShapeId?: string | null;
   onSelect?: (id: string) => void;
+  onSelectShape?: (slideId: string, shapeId: string) => void;
   t: (key: string, values?: Record<string, string | number>) => string;
 }
 
-export function A11yMirror({ doc, selectedId, onSelect, t }: A11yMirrorProps) {
+export function A11yMirror({ doc, selectedId, selectedShapeId, onSelect, onSelectShape, t }: A11yMirrorProps) {
   const nodes = buildA11yMirror(doc);
   return (
     <div className="tfo-a11y-mirror" role="document" aria-label={doc.title} data-testid="a11y-mirror">
       <div className="tfo-visually-hidden">
         {nodes.map((n) => (
-          <SemanticNode key={n.id} node={n} selectedId={selectedId} onSelect={onSelect} />
+          <SemanticNode
+            key={n.id}
+            node={n}
+            selectedId={selectedId}
+            selectedShapeId={selectedShapeId}
+            onSelect={onSelect}
+            onSelectShape={onSelectShape}
+          />
         ))}
       </div>
       <span className="tfo-visually-hidden">{t("a11yCanvas")}</span>
@@ -29,7 +38,19 @@ export function A11yMirror({ doc, selectedId, onSelect, t }: A11yMirrorProps) {
   );
 }
 
-function SemanticNode({ node, selectedId, onSelect }: { node: ReturnType<typeof buildA11yMirror>[number]; selectedId?: string; onSelect?: (id: string) => void }) {
+function SemanticNode({
+  node,
+  selectedId,
+  selectedShapeId,
+  onSelect,
+  onSelectShape
+}: {
+  node: ReturnType<typeof buildA11yMirror>[number];
+  selectedId?: string;
+  selectedShapeId?: string | null;
+  onSelect?: (id: string) => void;
+  onSelectShape?: (slideId: string, shapeId: string) => void;
+}) {
   const common = {
     id: `a11y-${node.id}`,
     "aria-label": node.name,
@@ -68,11 +89,45 @@ function SemanticNode({ node, selectedId, onSelect }: { node: ReturnType<typeof 
   if (node.role === "list") {
     return (
       <ul role="list" aria-label={node.name}>
-        {node.children?.map((c) => (
-          <li key={c.id} role="listitem" aria-label={c.name} data-selected={c.id === selectedId ? "true" : undefined}>
-            {c.text}
-          </li>
-        ))}
+        {node.children?.map((c) => {
+          const shapePrefix = `${c.id}:shape:`;
+          return (
+            <li
+              key={c.id}
+              role="listitem"
+              aria-label={c.name}
+              data-selected={c.id === selectedId ? "true" : undefined}
+              onClick={() => onSelect?.(c.id)}
+            >
+              {c.text}
+              {c.children?.map((child) => {
+                const shapeId = child.id.startsWith(shapePrefix) ? child.id.slice(shapePrefix.length) : undefined;
+                const childSelected = Boolean(
+                  shapeId && c.id === selectedId && selectedShapeId && shapeId === selectedShapeId
+                );
+                return (
+                  <span
+                    key={child.id}
+                    role="paragraph"
+                    aria-label={child.name}
+                    data-selected={childSelected ? "true" : child.id === selectedId ? "true" : undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (shapeId && onSelectShape) {
+                        onSelect?.(c.id);
+                        onSelectShape(c.id, shapeId);
+                      } else {
+                        onSelect?.(child.id);
+                      }
+                    }}
+                  >
+                    {child.text}
+                  </span>
+                );
+              })}
+            </li>
+          );
+        })}
       </ul>
     );
   }

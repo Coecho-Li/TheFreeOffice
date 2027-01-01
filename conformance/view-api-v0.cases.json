@@ -165,7 +165,7 @@
     },
     {
       "id": "ai.allowlist-page-commands",
-      "expected": "AI allowlist equals all 40 DOCUMENT_COMMAND_KINDS including the five Writer page/section commands and doc.find/doc.replace; config/account/permission/sharing commands are still discarded",
+      "expected": "AI allowlist equals all 43 DOCUMENT_COMMAND_KINDS including the five Writer page/section commands, Impress shape commands and doc.find/doc.replace; config/account/permission/sharing commands are still discarded",
       "evidence": "packages/core/test/core.test.ts, packages/core/test/page-format.test.ts"
     },
     {
@@ -180,7 +180,7 @@
     },
     {
       "id": "find.calc-impress-pdf",
-      "expected": "doc.find covers Calc cell keys with row/col, Impress title/body/notes fields, and PDF page text fields",
+      "expected": "doc.find covers Calc cell keys with row/col, Impress title/body/notes fields, shape slides' real shape fields and PDF page text fields",
       "evidence": "packages/core/test/find-replace.test.ts"
     },
     {

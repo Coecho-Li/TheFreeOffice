@@ -15,7 +15,9 @@ import {
   getCurrentDateTime,
   isValidIanaTimeZone,
   loadAiToolServerConfig,
+  runAi,
   runAiAgent,
+  validateAiEndpoint,
   validateToolArguments,
   type DocData
 } from "../src/index.ts";
@@ -526,4 +528,179 @@ test("Host mode without server proxy degrades config probe gracefully", async ()
   assert.equal(live.webSearch.provider, "tavily");
   assert.equal(live.webFetch.enabled, true);
   assert.equal("tavilyApiKey" in live.webSearch, false);
+});
+
+test("account AI proxy mode: browser sends no key, uses same-origin chat with CSRF and runs tool loops", async () => {
+  const doc = createDocData("writer", "Proxy");
+  const proxyConfig = {
+    provider: "openai-compatible" as const,
+    // Intentionally invalid direct endpoint/key: proxy mode must skip direct validation.
+    endpoint: "not-a-url",
+    apiKey: "",
+    model: "ignored",
+    language: "en",
+    proxy: { profileId: "aip_test", csrfToken: "csrf-123" }
+  };
+  const requests: { url: string; init: RequestInit; body: Record<string, unknown> }[] = [];
+  let step = 0;
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    requests.push({ url, init: init ?? {}, body });
+    step += 1;
+    if (step === 1) {
+      return jsonResponse({
+        content: "",
+        toolCalls: [{ id: "call_1", name: "get_current_datetime", argumentsText: JSON.stringify({ timeZone: "Asia/Shanghai" }) }]
+      });
+    }
+    return jsonResponse({
+      content: JSON.stringify({
+        message: "Proxy tool loop complete.",
+        commands: [{ kind: "doc.setTitle", payload: { title: "Proxied" } }]
+      }),
+      toolCalls: []
+    });
+  };
+  const result = await runAiAgent({
+    config: proxyConfig,
+    doc,
+    messages: [{ role: "user", content: "Earlier" }],
+    userMessage: "What is today's date?",
+    fetchImpl: fakeFetch,
+    tools: {
+      enabled: { datetime: true },
+      now: new Date("2027-01-01T15:04:05.000Z"),
+      timeZone: "Asia/Shanghai"
+    }
+  });
+  assert.equal(requests.length, 2);
+  for (const req of requests) {
+    assert.equal(req.url, "/api/account/ai/chat");
+    assert.equal(req.init.method, "POST");
+    assert.equal(req.init.credentials, "same-origin");
+    const headers = req.init.headers as Record<string, string>;
+    assert.equal(headers["x-csrf-token"], "csrf-123");
+    assert.equal("authorization" in headers, false);
+    assert.equal(JSON.stringify(req.body).includes("apiKey"), false);
+    assert.equal(JSON.stringify(req.body).includes("user-key"), false);
+    assert.equal(req.body.profileId, "aip_test");
+  }
+  assert.ok(Array.isArray(requests[0]!.body.tools));
+  assert.equal(requests[0]!.body.tool_choice, undefined);
+  assert.equal(requests[1]!.body.tool_choice, undefined);
+  const secondMessages = requests[1]!.body.messages as Array<Record<string, unknown>>;
+  const assistant = secondMessages.find((m) => m.role === "assistant");
+  assert.ok(assistant);
+  assert.deepEqual(assistant!.toolCalls, [
+    { id: "call_1", name: "get_current_datetime", argumentsText: JSON.stringify({ timeZone: "Asia/Shanghai" }) }
+  ]);
+  const toolMessage = secondMessages.find((m) => m.role === "tool");
+  assert.ok(toolMessage);
+  assert.equal(toolMessage!.toolCallId, "call_1");
+  assert.match(String(toolMessage!.content), /"localDate":"2027-01-01"/);
+  assert.equal(result.protocol, "tfo-ai-agent.v1");
+  assert.equal(result.reply, "Proxy tool loop complete.");
+  assert.deepEqual(result.commands, [{ kind: "doc.setTitle", payload: { title: "Proxied" } }]);
+  assert.equal(result.toolCalls?.length, 1);
+  assert.equal(result.toolCalls?.[0]?.status, "done");
+
+  // Simple runAi rewrite also goes through the proxy without tools.
+  const rewriteRequests: Record<string, unknown>[] = [];
+  const rewriteFetch: typeof fetch = async (_input, init) => {
+    rewriteRequests.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+    return jsonResponse({ content: "Rewritten text." });
+  };
+  const rewritten = await runAi({
+    config: proxyConfig,
+    action: "rewrite",
+    text: "Original text",
+    fetchImpl: rewriteFetch
+  });
+  assert.equal(rewritten, "Rewritten text.");
+  assert.equal(rewriteRequests.length, 1);
+  assert.equal("tools" in rewriteRequests[0]!, false);
+  assert.equal(rewriteRequests[0]!.profileId, "aip_test");
+});
+
+test("account AI proxy mode maps structured errors and falls back to v0 when the model rejects tools", async () => {
+  const doc = createDocData("writer", "ProxyFallback");
+  const proxyConfig = {
+    provider: "openai-compatible" as const,
+    endpoint: "",
+    apiKey: "",
+    model: "ignored",
+    language: "en",
+    proxy: { profileId: "aip_test" }
+  };
+
+  const unconfiguredFetch: typeof fetch = async () =>
+    jsonResponse({ error: { code: "E_AI_PROVIDER_UNCONFIGURED", message: "No provider", retryable: false } }, 400);
+  await assert.rejects(
+    () =>
+      runAiAgent({
+        config: proxyConfig,
+        doc,
+        messages: [],
+        userMessage: "Hi",
+        fetchImpl: unconfiguredFetch
+      }),
+    (err: unknown) => err instanceof AiAgentError && err.code === "E_AI_PROVIDER_UNCONFIGURED" && err.retryable === false
+  );
+
+  const rateLimitedFetch: typeof fetch = async () =>
+    jsonResponse({ error: { code: "E_AI_PROVIDER_RATE_LIMITED", message: "Slow down", retryable: true } }, 429);
+  await assert.rejects(
+    () =>
+      runAiAgent({
+        config: proxyConfig,
+        doc,
+        messages: [],
+        userMessage: "Hi",
+        fetchImpl: rateLimitedFetch
+      }),
+    (err: unknown) => err instanceof AiAgentError && err.code === "E_AI_PROVIDER_RATE_LIMITED" && err.retryable === true
+  );
+
+  // Proxy maps upstream tool rejection to E_AI_UPSTREAM_FAILED with HTTP 400 in the message.
+  const finalContent = JSON.stringify({ message: "Legacy reply", commands: [] });
+  const bodies: Record<string, unknown>[] = [];
+  let calls = 0;
+  const rejectingFetch: typeof fetch = async (_input, init) => {
+    calls += 1;
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    bodies.push(body);
+    if (calls === 1) {
+      assert.ok(Array.isArray(body.tools));
+      return jsonResponse(
+        { error: { code: "E_AI_UPSTREAM_FAILED", message: "AI provider returned HTTP 400", retryable: true } },
+        502
+      );
+    }
+    assert.equal("tools" in body, false);
+    return jsonResponse({ content: finalContent, toolCalls: [] });
+  };
+  const fallback = await runAiAgent({
+    config: proxyConfig,
+    doc,
+    messages: [],
+    userMessage: "Use tools",
+    fetchImpl: rejectingFetch,
+    tools: { enabled: { datetime: true } }
+  });
+  assert.equal(fallback.protocol, "tfo-ai-agent.v0");
+  assert.equal(fallback.reply, "Legacy reply");
+  assert.equal(fallback.toolCalls?.length, 0);
+  assert.equal(calls, 2);
+});
+
+test("validateAiEndpoint rejects credentials, whitespace, control characters and query-like malformed input", () => {
+  assert.equal(validateAiEndpoint("https://api.example.com/v1"), true);
+  assert.equal(validateAiEndpoint("http://127.0.0.1:11434"), true);
+  assert.equal(validateAiEndpoint("http://localhost:11434"), true);
+  assert.equal(validateAiEndpoint("https://user:pass@api.example.com"), false);
+  assert.equal(validateAiEndpoint("https://api.example.com/v1\n"), false);
+  assert.equal(validateAiEndpoint("https://api.example.com/v 1"), false);
+  assert.equal(validateAiEndpoint("http://remote.example.com"), false);
+  assert.equal(validateAiEndpoint("file:///etc/passwd"), false);
 });
