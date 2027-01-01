@@ -36,7 +36,7 @@
         "spec/schema/view/v0/rev-committed.schema.json"
       ],
       "conformance": "conformance/view-api-v0.cases.json",
-      "notes": "MVP shape implemented incl. AI attribution metadata; v0 message schemas added for handshake/attach/sync/view lifecycle/ack/error/event/snapshot plus existing input-command/rev-committed; binary tile frame IDL (spec/idl/view-frame-v0.md) and AsyncAPI 3 discovery document (spec/asyncapi/view-v0.yaml) added. Executable schema/AsyncAPI conformance runner and shared binary golden-vector fixtures pending; a11y message stream still unimplemented (a11y capability is negotiated only). Host local gateway reuses the protocol with local=true/path, omits doc.sync seq, replays without replay.complete and does not implement view.close/session.closed/permission.changed; these differences are documented in the spec."
+      "notes": "MVP shape implemented incl. AI attribution metadata; v0 message schemas added for handshake/attach/sync/view lifecycle/ack/error/event/snapshot plus existing input-command/rev-committed; binary tile frame IDL (spec/idl/view-frame-v0.md) and AsyncAPI 3 discovery document (spec/asyncapi/view-v0.yaml) added. Executable schema/AsyncAPI conformance runner and shared binary golden-vector fixtures pending; a11y message stream still unimplemented (a11y capability is negotiated only). Host local gateway reuses the protocol with local=true/path, omits doc.sync seq, replays without replay.complete and does not implement view.close/session.closed/permission.changed; these differences are documented in the spec. Additive v0 minor 1 find/replace capability (find_replace=1): doc.find (read-only, allowed for viewers, no rev/seq/event) and doc.replace (atomic single undoable transaction, literal replacement, no-op on zero/identical matches) with case-sensitive/Unicode whole-word/safe regex options, matchIndex/direction wrapping, limit/truncation result metadata and ack.result schema; AI allowlist parity at 40 commands."
     },
     {
       "id": "tfo-host-api",
@@ -96,7 +96,7 @@
         "spec/schema/common/v0/error.schema.json"
       ],
       "conformance": "apps/server/test/server.test.ts",
-      "notes": "Embedded server /api/auth/*, /api/docs/*, /api/embed/*, /api/connectors/* and /api/health implemented in apps/server/src/app.ts; OpenAPI 3.1 and shared error schema added. /api/embed/renew-bearer currently always returns E_REOPEN_REQUIRED; WOPI endpoints remain tracked under wopi-nextcloud."
+      "notes": "Embedded server /api/auth/*, /api/account/*, /api/admin/*, /api/docs/*, /api/embed/*, /api/connectors/* and /api/health implemented in apps/server/src/app.ts; OpenAPI 3.1 and shared error schema added/updated. Admin SMTP/mail management: GET/PATCH/PUT/DELETE /api/admin/mail, POST /api/admin/mail/reset, POST /api/admin/mail/test with encrypted write-only password, dynamic runtime precedence (admin settings > outbox > TFO_SMTP_URL > none), STARTTLS/implicit TLS/plain, per-IP test rate limit, audit without credentials, and admin UI in packages/editor (AccountAdmin.tsx); tests in apps/server/test/auth-features.test.ts and apps/server/test/mail-settings.test.ts. /api/embed/renew-bearer currently always returns E_REOPEN_REQUIRED; WOPI endpoints remain tracked under wopi-nextcloud."
     },
     {
       "id": "tfo-engine-ipc",
@@ -239,10 +239,34 @@
       "spec": "spec/ai-agent-v0.md",
       "schemas": [
         "spec/schema/ai/v0/agent-reply.schema.json",
+        "spec/schema/ai/v1/agent-tools.schema.json",
         "spec/schema/view/v0/input-command.schema.json"
       ],
       "conformance": "conformance/ai-agent-v0.cases.json",
-      "notes": "Conversational whole-document agent and content attribution implemented in core/editor/server/local Host; provider streaming/extension adapter pending."
+      "notes": "Conversational whole-document agent and content attribution implemented in core/editor/server/local Host; provider streaming/extension adapter pending. Backward-compatible v1 tool extension (protocol tfo-ai-agent.v1) adds native OpenAI/Ollama tool calling, local date/time tool, same-origin server web-search/web-fetch proxies with SSRF/limits, sidebar tool switches/privacy/cancel UI; legacy v0 single-turn remains default/fallback."
+    },
+    {
+      "id": "tfo-ai-agent",
+      "version": "1",
+      "status": "draft",
+      "visibility": "public",
+      "boundary": "AI sidebar <-> user-configured provider tool calling + same-origin server web tool proxy (/api/ai/tools/*)",
+      "transport": "HTTPS OpenAI-compatible /chat/completions and Ollama /api/chat native tool calling (tools/tool_choice/tool_calls/role tool); same-origin HTTP JSON POST web-search/web-fetch and GET config",
+      "standards": [
+        "OpenAI-compatible tool calling",
+        "Ollama tool calling",
+        "JSON Schema 2020-12",
+        "OpenAPI 3.1"
+      ],
+      "auth": "User model API key remains client-side only; server tool proxy requires top-level cookie session + x-csrf-token or PAT; search provider credentials are server-only env and never returned by config; web data marked untrusted and filtered; final commands remain under View API allowlist",
+      "spec": "spec/ai-agent-v1-tools.md",
+      "schemas": [
+        "spec/schema/ai/v1/agent-tools.schema.json",
+        "spec/schema/ai/v0/agent-reply.schema.json",
+        "spec/schema/common/v0/error.schema.json"
+      ],
+      "conformance": "conformance/ai-agent-v0.cases.json",
+      "notes": "Additive backward-compatible extension of tfo-ai-agent.v0: at most 6 steps / 4 calls per step / 16 total / 2 repeated calls, total timeout 60s and cancellation; weak-model structured tool errors; host clock injection and anti-fabrication rules; get_current_datetime; server web-search (Tavily preferred, Brave/SearXNG env) and web-fetch strict SSRF with DNS validation/pinning, manual <=5 redirects, downgrade block, size/timeout/content-type limits and clean-room HTML extraction; Host/local mode degrades gracefully and falls back to v0 single-turn. Server never proxies/stores model keys or chats."
     },
     {
       "id": "tfo-office-formats",

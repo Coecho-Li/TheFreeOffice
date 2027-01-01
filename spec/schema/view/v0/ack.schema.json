@@ -2,38 +2,283 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/view/v0/ack.schema.json",
   "title": "TheFreeOffice View API v0 ack",
-  "description": "Transaction acknowledgement for input.command. status ok carries rev/seq and optional duplicate; status rejected carries error and does not advance rev/seq.",
+  "description": "Transaction acknowledgement for input.command. status ok carries rev/seq, optional duplicate and (for doc.find/doc.replace) an additive result object; status rejected carries error and does not advance rev/seq. doc.find and no-match doc.replace acknowledge without rev.committed/tiles.invalidated.",
   "type": "object",
   "additionalProperties": true,
-  "required": ["type", "txn_id", "status"],
+  "required": [
+    "type",
+    "txn_id",
+    "status"
+  ],
   "properties": {
-    "type": { "const": "ack" },
-    "txn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "status": { "type": "string", "enum": ["ok", "rejected"] },
-    "rev": { "type": "integer", "minimum": 1 },
-    "seq": { "type": "integer", "minimum": 0 },
-    "duplicate": { "type": "boolean" },
+    "type": {
+      "const": "ack"
+    },
+    "txn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "rejected"
+      ]
+    },
+    "rev": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": "object",
+      "description": "Additive v0 minor 1 result for doc.find (kind=find) and doc.replace (kind=replace). Older clients ignore this field.",
+      "additionalProperties": true,
+      "required": [
+        "kind",
+        "query",
+        "options",
+        "capabilities",
+        "rev"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "find",
+            "replace"
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "replacement": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/findMatch"
+          }
+        },
+        "match_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replaced": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "options": {
+          "$ref": "#/$defs/findOptions"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/findCapabilities"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "find"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "matches",
+              "match_count",
+              "active_index",
+              "truncated",
+              "rev"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "replace"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "replacement",
+              "replaced",
+              "match_count",
+              "matches",
+              "truncated",
+              "rev"
+            ]
+          }
+        }
+      ]
+    },
     "error": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["code", "message"],
+      "required": [
+        "code",
+        "message"
+      ],
       "properties": {
-        "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" },
-        "message": { "type": "string", "minLength": 1 },
-        "retryable": { "type": "boolean", "default": false },
-        "retry_after_ms": { "type": "integer", "minimum": 0 },
-        "details": { "type": "object", "additionalProperties": true }
+        "code": {
+          "type": "string",
+          "pattern": "^E_[A-Z0-9_]+$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean",
+          "default": false
+        },
+        "retry_after_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
       }
     }
   },
   "if": {
-    "properties": { "status": { "const": "ok" } },
-    "required": ["status"]
+    "properties": {
+      "status": {
+        "const": "ok"
+      }
+    },
+    "required": [
+      "status"
+    ]
   },
   "then": {
-    "required": ["rev", "seq"]
+    "required": [
+      "rev",
+      "seq"
+    ]
   },
   "else": {
-    "required": ["error"]
+    "required": [
+      "error"
+    ]
+  },
+  "$defs": {
+    "findOptions": {
+      "type": "object",
+      "required": [
+        "caseSensitive",
+        "wholeWord",
+        "useRegex"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "caseSensitive": {
+          "type": "boolean"
+        },
+        "wholeWord": {
+          "type": "boolean"
+        },
+        "useRegex": {
+          "type": "boolean"
+        }
+      }
+    },
+    "findCapabilities": {
+      "type": "object",
+      "required": [
+        "regex",
+        "wholeWord",
+        "caseSensitive"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "regex": {
+          "type": "boolean"
+        },
+        "wholeWord": {
+          "type": "boolean"
+        },
+        "caseSensitive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "findMatch": {
+      "type": "object",
+      "required": [
+        "targetId",
+        "offset",
+        "length",
+        "text"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "targetId": {
+          "type": "string",
+          "description": "Writer block id, Calc cell key row,col, Impress slide id or PDF page id."
+        },
+        "field": {
+          "type": "string",
+          "enum": [
+            "text",
+            "title",
+            "body",
+            "notes"
+          ],
+          "description": "Omitted for text targets (defaults to text)."
+        },
+        "row": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "col": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-16 code unit offset inside the target text field."
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "UTF-16 code unit length; zero-length regex matches are skipped."
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
   }
 }

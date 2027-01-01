@@ -92,10 +92,65 @@ export interface AdminUser extends PublicUser {
   recoveryCodesRemaining: number;
 }
 
+export type SmtpSecurity = "tls" | "starttls" | "none";
+
+export interface SmtpSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  from: string;
+  passwordSet: boolean;
+}
+
 export interface ServerSettings {
   registration: { enabled: boolean; requireEmailVerification: boolean };
   defaultQuotaBytes: number;
   methods: { password: boolean; oidc: boolean; passkey: boolean; totp: boolean; emailCode: boolean };
+  smtp: SmtpSettings;
+}
+
+export interface MailFromHeader {
+  raw: string;
+  displayName: string | null;
+  address: string;
+}
+
+export interface MailStatus {
+  configured: boolean;
+  source: "settings" | "env" | "outbox" | "none";
+  enabled: boolean;
+  host: string | null;
+  port: number | null;
+  security: SmtpSecurity | null;
+  username: string;
+  from: MailFromHeader;
+  passwordSet: boolean;
+  fallback: { envConfigured: boolean; outboxConfigured: boolean; available: boolean };
+  capabilities: { registrationEmailVerification: boolean; emailCodeLogin: boolean; emailChangeVerification: boolean };
+}
+
+export interface MailStatusResponse {
+  mail: MailStatus;
+}
+
+export interface MailSettingsResponse {
+  settings: ServerSettings;
+  mail: MailStatus;
+}
+
+export interface MailTestResult {
+  ok: true;
+  mode: "connection" | "send";
+  source: "settings" | "env" | "outbox" | "draft";
+  to: string | null;
+  host: string | null;
+  port: number | null;
+  security: SmtpSecurity | null;
+  authenticated: boolean;
+  sent: boolean;
+  latencyMs: number;
 }
 
 export interface AuditEvent {
@@ -110,7 +165,12 @@ export interface AuditEvent {
   metadata?: Record<string, string | number | boolean>;
 }
 
-export type ApiError = Error & { status?: number; code?: string; retryable?: boolean };
+export type ApiError = Error & {
+  status?: number;
+  code?: string;
+  retryable?: boolean;
+  details?: Record<string, unknown>;
+};
 
 export async function jsonFetch<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const res = await fetch(url, {
@@ -126,11 +186,16 @@ export async function jsonFetch<T>(url: string, init: RequestInit & { timeoutMs?
     data = undefined;
   }
   if (!res.ok) {
-    const err = (data as { error?: { code?: string; message?: string; retryable?: boolean } } | undefined)?.error;
+    const err = (
+      data as {
+        error?: { code?: string; message?: string; retryable?: boolean; details?: Record<string, unknown> };
+      } | undefined
+    )?.error;
     const e = new Error(err?.message ?? `HTTP ${res.status}`) as ApiError;
     e.status = res.status;
     e.code = err?.code;
     e.retryable = err?.retryable;
+    if (err?.details && typeof err.details === "object") e.details = err.details;
     throw e;
   }
   return data as T;
@@ -152,6 +217,9 @@ const ERROR_KEYS: Record<string, string> = {
   E_EMAIL_INVALID: "authErrorEmailInvalid",
   E_EMAIL_NOT_CONFIGURED: "authErrorEmailNotConfigured",
   E_EMAIL_SEND_FAILED: "authErrorEmailSendFailed",
+  E_EMAIL_CONNECT_FAILED: "authErrorEmailConnectFailed",
+  E_EMAIL_AUTH_FAILED: "authErrorEmailAuthFailed",
+  E_EMAIL_TIMEOUT: "authErrorEmailTimeout",
   E_EMAIL_EXISTS: "authErrorEmailExists",
   E_REGISTRATION_DISABLED: "authErrorRegistrationDisabled",
   E_REGISTRATION_EXPIRED: "authErrorRegistrationExpired",
@@ -162,6 +230,7 @@ const ERROR_KEYS: Record<string, string> = {
   E_PASSKEY_EXISTS: "authErrorPasskeyExists",
   E_FORBIDDEN: "authErrorForbidden",
   E_CONFLICT: "authErrorConflict",
+  E_FILE_EXISTS: "authErrorFileExists",
   E_LAST_ADMIN: "authErrorLastAdmin",
   E_COOKIE_REQUIRED: "authErrorCookieRequired",
   E_UNAUTHORIZED: "authErrorUnauthorized",
@@ -173,8 +242,66 @@ const ERROR_KEYS: Record<string, string> = {
   E_LOCKED: "authErrorAccountLocked",
   E_COOKIE_NOT_ACCEPTED: "authErrorCookieNotAccepted",
   E_USER_NOT_FOUND: "authErrorUserNotFound",
+  E_NOT_FOUND: "authErrorNotFound",
+  E_DOC_NOT_FOUND: "authErrorNotFound",
+  E_TARGET_NOT_FOUND: "authErrorNotFound",
+  E_ORIGIN: "authErrorOrigin",
+  E_TICKET_INVALID: "authErrorTicketInvalid",
+  E_REOPEN_REQUIRED: "authErrorTicketInvalid",
+  E_BEARER_REQUIRED: "authErrorTicketInvalid",
+  E_BEARER_INVALID: "authErrorTicketInvalid",
+  E_IMPORT_FAILED: "authErrorImportFailed",
+  E_IMPORT_UNSUPPORTED: "authErrorImportUnsupported",
+  E_FORMAT_MISMATCH: "authErrorImportUnsupported",
+  E_IMPORT_TOO_LARGE: "authErrorPayloadTooLarge",
+  E_INVALID_XML: "authErrorFileCorrupt",
+  E_INVALID_ARCHIVE: "authErrorFileCorrupt",
+  E_UNSUPPORTED_COMPRESSION: "authErrorUnsupportedCompression",
+  E_OIDC_DISABLED: "authErrorOidcDisabled",
+  E_OIDC_DISCOVERY: "authErrorOidc",
+  E_OIDC_STATE: "authErrorOidc",
+  E_OIDC_TOKEN: "authErrorOidc",
+  E_CONNECTOR_SIGNATURE: "authErrorConnector",
+  E_INVALID_CONNECTOR: "authErrorConnector",
+  E_INVALID_ORIGIN: "authErrorOrigin",
+  E_INVALID_MESSAGE: "authErrorInvalidPayload",
+  E_QUOTA: "authErrorQuotaExceeded",
   E_QUOTA_EXCEEDED: "authErrorQuotaExceeded",
+  E_FORMAT_UNSUPPORTED: "authErrorImportUnsupported",
+  E_DOC_CORRUPT: "authErrorFileCorrupt",
+  E_INVALID_DOC_ID: "authErrorNotFound",
+  E_VIEW_NOT_FOUND: "authErrorNotFound",
+  E_DOC_DELETED: "authErrorNotFound",
+  E_PATH_TRAVERSAL: "authErrorForbidden",
+  E_STORE_NOT_READY: "authErrorInternal",
+  E_TICKET_REQUIRED: "authErrorTicketInvalid",
+  E_SESSION_REVOKED: "authErrorUnauthorized",
+  E_NOT_AUTHENTICATED: "authErrorUnauthorized",
+  E_DISCONNECTED: "authErrorNetwork",
+  E_CONNECT_TIMEOUT: "authErrorNetwork",
+  E_FRAME_INVALID: "authErrorInternal",
+  E_FRAME_LENGTH: "authErrorInternal",
+  E_FRAME_MAGIC: "authErrorInternal",
+  E_FRAME_TOO_SHORT: "authErrorInternal",
+  E_FRAME_VERSION: "authErrorInternal",
+  E_UNKNOWN_MESSAGE: "authErrorInternal",
+  E_UNEXPECTED_BINARY: "authErrorInternal",
   E_INTERNAL: "authErrorInternal"
+};
+
+const ACTION_ERROR_KEYS: Record<string, string> = {
+  E_TARGET_NOT_FOUND: "commandErrorTargetNotFound",
+  E_NOT_FOUND: "commandErrorTargetNotFound",
+  E_DOC_NOT_FOUND: "commandErrorTargetNotFound",
+  E_VIEW_NOT_FOUND: "commandErrorTargetNotFound",
+  E_DOC_DELETED: "commandErrorTargetNotFound",
+  E_INVALID_PAYLOAD: "commandErrorInvalidPayload",
+  E_INVALID_MESSAGE: "commandErrorInvalidMessage",
+  E_INVALID_PATTERN: "commandErrorInvalidPattern",
+  E_PAYLOAD_TOO_LARGE: "commandErrorPayloadTooLarge",
+  E_COMMAND_UNSUPPORTED: "commandErrorUnsupported",
+  E_UNKNOWN_MESSAGE: "commandErrorInvalidMessage",
+  E_UNEXPECTED_BINARY: "commandErrorInvalidMessage"
 };
 
 export function retryAfterSeconds(err: unknown, fallback = 30): number {
@@ -186,7 +313,13 @@ export function retryAfterSeconds(err: unknown, fallback = 30): number {
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
   }
-  if (e.code === "E_RATE_LIMITED") return fallback;
+  if (e.code === "E_RATE_LIMITED") {
+    const rawMs = e.details?.retryAfterMs;
+    if (typeof rawMs === "number" && Number.isFinite(rawMs) && rawMs > 0) {
+      return Math.max(1, Math.ceil(rawMs / 1000));
+    }
+    return fallback;
+  }
   return 0;
 }
 
@@ -199,10 +332,29 @@ export function apiErrorMessage(err: unknown, t: Translate): string {
   const key = e?.code ? ERROR_KEYS[e.code] : undefined;
   if (key) return t(key);
   if (e?.status === 401) return t("authErrorUnauthorized");
+  if (e?.status === 403) return t("authErrorForbidden");
+  if (e?.status === 404) return t("authErrorNotFound");
+  if (e?.status === 413) return t("authErrorPayloadTooLarge");
   if (e?.status === 429) return t("authErrorRateLimited");
   if (e instanceof TypeError) return t("authErrorNetwork");
-  if (e?.message && !/^HTTP \d+$/.test(e.message)) return e.message;
+  if (e?.message && /[\u4e00-\u9fff]/.test(e.message)) return e.message;
   return t("authErrorGeneric");
+}
+
+/** Localized message for document/View API operations (never leaks raw English server errors). */
+export function actionErrorMessage(err: unknown, t: Translate): string {
+  const e = err as ApiError | undefined;
+  if (e?.code && ACTION_ERROR_KEYS[e.code]) return t(ACTION_ERROR_KEYS[e.code]!);
+  const message = e?.message ?? "";
+  if (message === "View API not connected") return t("viewErrorNotConnected");
+  if (message === "No active view") return t("viewErrorNoActiveView");
+  if (message === "No previous connection options") return t("viewErrorNoConnectionOptions");
+  if (message === "Malformed server message") return t("viewErrorMalformedMessage");
+  if (e?.code && ERROR_KEYS[e.code]) return apiErrorMessage(err, t);
+  if (e instanceof TypeError) return t("authErrorNetwork");
+  if (message && /[\u4e00-\u9fff]/.test(message)) return message;
+  if (!e?.code && e?.status && e.status >= 400) return apiErrorMessage(err, t);
+  return t("commandErrorGeneric");
 }
 
 export function formatBytes(bytes: number, locale?: string): string {

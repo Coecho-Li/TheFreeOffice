@@ -105,7 +105,7 @@ export const DEFAULT_CONFLICT_OPTIONS: ConflictOptions = { defaultChoice: "ask" 
 export interface ConflictDialogState {
   open: boolean;
   fileName: string;
-  /** Default focused button is always defer (搁置问题/回到上一级). */
+  /** Default focused button is always defer (稍后决定). */
   defaultButton: ConflictChoice;
   choices: ConflictChoice[];
 }

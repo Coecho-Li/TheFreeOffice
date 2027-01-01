@@ -146,14 +146,45 @@ export interface RegistrationSettings {
   requireEmailVerification: boolean;
 }
 
+export type SmtpSecurity = "tls" | "starttls" | "none";
+
+export const DEFAULT_SMTP_FROM = "TheFreeOffice <no-reply@localhost>";
+export const DEFAULT_SMTP_PORT = 587;
+export const DEFAULT_SMTP_SECURITY: SmtpSecurity = "starttls";
+
+/** Public (non-secret) SMTP configuration exposed through the admin API. */
+export interface SmtpSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  from: string;
+  /** Whether an encrypted password is persisted; never exposes the password itself. */
+  passwordSet: boolean;
+}
+
+/** SMTP fields persisted in the SQLite settings JSON; password is encrypted separately. */
+export interface PersistedSmtpSettings {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  security?: SmtpSecurity;
+  username?: string;
+  from?: string;
+  passwordEnc?: string;
+}
+
 export interface ServerSettings {
   registration: RegistrationSettings;
   defaultQuotaBytes: number;
   methods: AuthMethodSettings;
+  smtp: SmtpSettings;
 }
 
 export interface PersistedSettings {
   registration?: Partial<RegistrationSettings>;
   defaultQuotaBytes?: number;
   methods?: Partial<AuthMethodSettings>;
+  smtp?: PersistedSmtpSettings;
 }

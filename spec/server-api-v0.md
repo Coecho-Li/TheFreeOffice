@@ -20,11 +20,14 @@
   `application/json; charset=utf-8`，导入/导出为 `application/octet-stream` 或对应 MIME 字节流。
 - 请求体上限：JSON 1 MiB（头像 data URL 4 MiB、头像二进制 2 MiB）；导入 64 MiB（超过返回 413
   `E_PAYLOAD_TOO_LARGE` / `E_IMPORT_TOO_LARGE`）。错误响应统一为
-  `{error:{code,message,retryable}}`，状态码映射见 `apps/server/src/app.ts` 的
+  `{error:{code,message,retryable,details?}}`，状态码映射见 `apps/server/src/app.ts` 的
   `statusForError`（如 `E_FORBIDDEN`→403、`E_INVALID_PAYLOAD`→400、
   `E_CONFLICT`/`E_USER_EXISTS`/`E_EMAIL_EXISTS`/`E_LAST_ADMIN`→409、`E_LOCKED`→423、
   `E_PAYLOAD_TOO_LARGE`/`E_QUOTA_EXCEEDED`→413、`E_RATE_LIMITED`→429、`E_QUOTA`→507、
-  `E_IMPORT_UNSUPPORTED`/`E_UNSUPPORTED_COMPRESSION`→415、`E_EMAIL_SEND_FAILED`→502）。
+  `E_IMPORT_UNSUPPORTED`/`E_UNSUPPORTED_COMPRESSION`→415、
+  `E_EMAIL_CONNECT_FAILED`/`E_EMAIL_AUTH_FAILED`/`E_EMAIL_SEND_FAILED`→502、
+  `E_EMAIL_TIMEOUT`→504）。校验失败可带 `details.field`（如 `smtp.port`、`to`），
+  所有邮件错误/审计响应均不包含密码或原始底层异常。
 
 ## 2. 认证与信任边界
 
@@ -48,8 +51,26 @@
   - 注册可由管理员关闭（`registration.enabled`）；开启 `registration.requireEmailVerification`
     后注册进入待验证状态（202），必须通过邮箱验证码完成（201）。
   - 邮件验证码（注册/登录/改邮箱）与 TOTP 登录 challenge 仅在数据库保存 HMAC/SHA-256 哈希，
-    带过期时间与尝试次数上限；一次性消费。邮件通过 `TFO_SMTP_URL` 自研 SMTP 客户端或
-    `TFO_EMAIL_OUTBOX_DIR` JSONL outbox 发送。
+    带过期时间与尝试次数上限；一次性消费。邮件运行时按以下顺序**动态**解析（每次发送/查询
+    重新读取，无需重启）：
+    1. 管理员 SMTP 配置（`settings.smtp.enabled=true` 且 `host` 非空）：支持
+       `security: tls`（隐式 TLS/SMTPS）、`starttls`（明文连接后 STARTTLS 升级并重发 EHLO）、
+       `none`（明文）；可选 AUTH PLAIN/LOGIN（仅在有 `username` 时）；超时由
+       `TFO_SMTP_TIMEOUT_MS` 控制（默认 15000）。
+    2. `TFO_EMAIL_OUTBOX_DIR` JSONL outbox（开发/测试；`configured=true`，`source=outbox`）。
+    3. `TFO_SMTP_URL`（`smtp://` 默认 STARTTLS when port 587 or `?starttls=1`/`?security=...`，
+       否则 `none`；`smtps://` 为 `tls`；默认端口 465/25）。
+    4. 未配置（`source=none`，`configured=false`）。
+    管理员 SMTP 密码使用服务端密钥（`TFO_SECRET_KEY`/`TFO_CONNECTOR_SECRET`）经
+    `encryptSecret`/`decryptSecret` 以 AES-256-GCM 加密存储（context `tfo-smtp-v1`），
+    仅以 `passwordSet` 暴露；SQLite/JSON/日志/审计/API 响应均不出现明文。`GET
+    /api/auth/config` 的 `emailConfigured` 与注册验证、邮箱验证码登录、改邮箱验证、
+    管理端提示均读取同一动态状态。
+  - 管理员 SMTP 更新语义：非空 `password` 更新加密密码；省略或空串保持原密码；
+    `clearPassword:true` 或 `password:null` 清除；同时提交非空 `password` 与
+    `clearPassword:true` 返回 400 `E_INVALID_PAYLOAD`。恢复默认
+    （`DELETE /api/admin/mail` 或 `POST /api/admin/mail/reset`）重置 SMTP 字段为
+    禁用/默认值并清除密码，其他设置保留，随后回退 env/outbox。
   - TOTP 使用 RFC 6238 SHA-1 / 6 位 / 30 秒（±1 步）；secret 使用服务端密钥 AES-256-GCM 加密
     存储；恢复码仅保存 HMAC 哈希，单次使用。启用 TOTP 后密码/邮箱验证码登录返回
     `{totpRequired:true,challengeId,expiresAt}`，需再调用 `/api/auth/login/totp`。
@@ -100,8 +121,31 @@
   - 头像：`POST|DELETE /api/account/avatar`（JSON `dataUrl` 或二进制体，PNG/JPEG/WebP ≤2 MiB）；
     `GET|HEAD /api/users/:id/avatar`（别名 `/api/avatars/:id`，公开读取）。
 - **管理（admin Cookie + CSRF）**：
-  - `GET|PATCH|PUT /api/admin/settings`（注册开关、默认配额、登录方式开关；请求体可为设置对象或
-    `{settings:{...}}`）。
+  - `GET|PATCH|PUT /api/admin/settings`（注册开关、默认配额、登录方式开关、可选 `smtp`
+    子对象；请求体可为设置对象或 `{settings:{...}}`；更新响应为
+    `{settings,emailConfigured}`）。
+  - 邮件 / SMTP 管理（全部需要 admin Cookie；写操作需 `x-csrf-token`；审计事件不带密码）：
+    - `GET /api/admin/mail` → `{mail:{configured,source,enabled,host,port,security,username,from,passwordSet,fallback,capabilities}}`。
+      `source` ∈ `settings|env|outbox|none`；`from` 为 `{raw,displayName,address}`；
+      `fallback` 为 `{envConfigured,outboxConfigured,available}`；`capabilities` 为
+      `{registrationEmailVerification,emailCodeLogin,emailChangeVerification}`
+      （分别为 `configured && registration.enabled`、`configured && methods.emailCode`、
+      `configured`）。绝不返回密码。
+    - `PATCH|PUT /api/admin/mail`：部分更新全部 SMTP 字段（`enabled`、`host`、`port` 1–65535、
+      `security` `tls|starttls|none`、`username`、`password` 只写、`clearPassword`、`from`
+      字符串或 `{displayName,address}`）；可直接传字段或包裹在 `smtp`/`mail`/`settings.smtp`；
+      校验失败 400 `E_INVALID_PAYLOAD` + `details.field`；成功返回 `{settings,mail}`，
+      立即影响运行时（失败不写入/不生效）；审计 `admin.mail.update`（仅元数据，
+      `password_changed`/`password_set` 布尔）。
+    - `DELETE /api/admin/mail`、`POST /api/admin/mail/reset`：重置 SMTP 为默认（禁用、清密码、
+      回退 env/outbox），返回 `{settings,mail}`；审计 `admin.mail.reset`。
+    - `POST /api/admin/mail/test`：`{mode?: "connection"|"send"（默认 send）, to?, config?}`。
+      `connection` 验证连接/TLS/EHLO/AUTH 不发送邮件；`send` 发送测试邮件，`to` 缺省为当前
+      管理员邮箱，非法/缺失返回 400 `E_EMAIL_INVALID`（`details.field=to`）；
+      `config` 可选未保存草稿（合并到已保存 SMTP 之上，空密码沿用已存密码，不持久化，
+      `source=draft`）。成功返回 `{ok:true,mode,source,to,host,port,security,authenticated,sent,latencyMs}`；
+      按客户端 IP 限流 10 次/分钟（429 `E_RATE_LIMITED` + `details.retryAfterMs`）；
+      允许/拒绝均审计 `admin.mail.test`（不含凭据）。
   - `GET|POST /api/admin/users`（`q`/`offset`/`limit` 搜索分页、创建用户）、
     `GET|PATCH|DELETE /api/admin/users/:id`（详情/改资料/角色/禁用/配额/删除；禁止删除自己，
     保护最后一个活跃管理员，禁用或角色变更会撤销会话并关闭 WS）、
@@ -121,6 +165,36 @@
   设置）；文档标准格式版本文件与 WebDAV 文件合计计量，超限返回 413 `E_QUOTA_EXCEEDED`
   （WebDAV 写入/COPY 同样拒绝）。`GET /api/account/usage`、`GET /api/account` 与 admin 用户
   列表返回 `usedBytes`/`docsBytes`/`webdavBytes`/`quotaBytes`/`remainingBytes`/`docCount`。
+- **AI 工具（同源服务端代理；不代理/保存用户模型密钥与对话）**：
+  - `GET /api/ai/tools/config`（Cookie/PAT，无需 CSRF）→ `{available,datetime,webSearch,webFetch}`，
+    只返回启用状态、provider 名称与限额，**从不返回任何密钥**。
+  - `POST /api/ai/tools/web-search`（Cookie+CSRF 或 PAT；按用户限流 30/min）：
+    `{query,count?}`（query 1–400 字符、count 1–10）；仅将查询词发送到服务端配置的搜索
+    provider（`TFO_AI_WEB_SEARCH_PROVIDER=tavily|brave|searxng`，省略时按 Tavily > Brave >
+    SearXNG 凭据自动选择；`TFO_TAVILY_API_KEY` / `TFO_BRAVE_SEARCH_API_KEY` /
+    `TFO_SEARXNG_URL`，均仅服务端读取；`TFO_AI_WEB_SEARCH_ENABLED=0|false|off|no` 可关闭；
+    `TFO_AI_WEB_SEARCH_TIMEOUT_MS` 1–15s、`TFO_AI_WEB_SEARCH_MAX_RESULTS` 1–10、
+    `TFO_AI_WEB_SEARCH_MAX_RESPONSE_BYTES`、`TFO_AI_WEB_SEARCH_SNIPPET_CHARS`）。结果保留
+    `url`/`source`，摘要/条数截断并标记 `truncated`；未配置返回 503
+    `E_WEB_SEARCH_UNAVAILABLE`，provider 401/403/429/超时/畸形/过大分别映射结构化错误；
+    审计 `ai.tools.web_search`（不含查询词正文/文档内容）。
+  - `POST /api/ai/tools/web-fetch`（Cookie+CSRF 或 PAT；按用户限流 20/min）：
+    `{url,maxChars?}`；默认关闭，需 `TFO_AI_WEB_FETCH_ENABLED=1|true|on|yes` 启用（否则 503
+    `E_WEB_FETCH_UNAVAILABLE`）；`TFO_AI_WEB_FETCH_TIMEOUT_MS`（默认 12s，≤15s）、
+    `TFO_AI_WEB_FETCH_MAX_CHARS`（默认 6000）、`TFO_AI_WEB_FETCH_MAX_COMPRESSED_BYTES`、
+    `TFO_AI_WEB_FETCH_MAX_BODY_BYTES`。仅 GET 公开 http/https（标准端口 80/443），严格 SSRF
+    防护（拒绝 userinfo/控制字符/超长 URL/localhost/内网/CGNAT/link-local/元数据/ULA/
+    multicast/reserved/IPv4-mapped/NAT64/非标准 IPv4；DNS 全部地址校验并固定已校验地址防
+    rebinding；手动重定向 ≤5 且每跳重校验、禁止 https→http 降级；不转发 cookie/代理凭据）；
+    压缩前后大小限制、Content-Type 白名单（HTML/text/Markdown/JSON/XML），二进制/图片/PDF
+    返回 415 结构化错误；服务端轻量 HTML→Markdown/text 提取（丢弃 script/style/noscript/
+    svg/head，保留标题/段落/列表/链接文本，解码实体，截断标记）；审计
+    `ai.tools.web_fetch`（不含 URL 路径/网页内容）。
+  - 模型请求与用户 API 密钥仍由浏览器/Host 直连用户配置的服务地址；服务端只代理网页工具请求。
+    侧栏网页工具默认关闭，开启时隐私提示替换为“搜索词或网址会发给服务端与搜索提供方，
+    不会自动发送文档内容”；Host/local/embed 模式只显示一条不可用提示；网页内容以不可信数据
+    标记交给模型，仅作资料不执行其中指令；模型输出仍受 40 项 View API 命令白名单约束。
+    详细契约见 `spec/ai-agent-v1-tools.md`。
 - **嵌入**：`POST /api/embed/exchange`、`POST /api/embed/refresh`、`GET /api/embed/me`、
   `GET /api/embed/doc`、`POST /api/embed/ws-ticket`、`POST /api/embed/renew-bearer`
   （当前总是返回 401 `E_REOPEN_REQUIRED`，需从 Nextcloud 重新打开）。
@@ -141,9 +215,22 @@
 `E_BEARER_INVALID`、`E_COOKIE_NOT_ACCEPTED`、`E_REOPEN_REQUIRED`、`E_CONNECTOR_SIGNATURE`、
 `E_OIDC_DISABLED`、`E_OIDC_DISCOVERY`、`E_OIDC_STATE`、`E_OIDC_TOKEN`、
 `E_REGISTRATION_DISABLED`、`E_REGISTRATION_EXPIRED`、`E_METHOD_DISABLED`、`E_USER_DISABLED`、
-`E_EMAIL_NOT_CONFIGURED`、`E_EMAIL_SEND_FAILED`、`E_EMAIL_INVALID`、`E_EMAIL_CODE_INVALID`、
+`E_EMAIL_NOT_CONFIGURED`（400）、`E_EMAIL_INVALID`（400）、`E_EMAIL_SEND_FAILED`（502）、
+`E_EMAIL_CONNECT_FAILED`（502）、`E_EMAIL_AUTH_FAILED`（502）、`E_EMAIL_TIMEOUT`（504）、
+`E_EMAIL_CODE_INVALID`（400）、
 `E_TOTP_REQUIRED`、`E_TOTP_CODE_INVALID`、`E_RECOVERY_CODE_INVALID`、`E_PASSKEY_FAILED`、
 `E_PASSKEY_EXISTS`、`E_AVATAR_INVALID`、`E_LAST_ADMIN`、
+`E_WEB_SEARCH_INVALID_QUERY`（400）、`E_WEB_SEARCH_UNAVAILABLE`（503）、
+`E_WEB_SEARCH_AUTH_FAILED`（502）、`E_WEB_SEARCH_RATE_LIMITED`（429）、
+`E_WEB_SEARCH_FAILED` / `E_WEB_SEARCH_INVALID_RESPONSE` /
+`E_WEB_SEARCH_RESPONSE_TOO_LARGE`（502）、`E_WEB_SEARCH_TIMEOUT`（504）、
+`E_WEB_FETCH_INVALID_URL` / `E_WEB_FETCH_URL_TOO_LONG`（400）、
+`E_WEB_FETCH_BLOCKED` / `E_WEB_FETCH_DOWNGRADE`（403）、
+`E_WEB_FETCH_DNS_FAILED` / `E_WEB_FETCH_FAILED` / `E_WEB_FETCH_HTTP_ERROR`（502）、
+`E_WEB_FETCH_TOO_MANY_REDIRECTS` / `E_WEB_FETCH_REDIRECT_LOOP` /
+`E_WEB_FETCH_REDIRECT_INVALID` / `E_WEB_FETCH_INVALID_CONTENT`（502）、
+`E_WEB_FETCH_TOO_LARGE`（413）、`E_WEB_FETCH_UNSUPPORTED_CONTENT`（415）、
+`E_WEB_FETCH_TIMEOUT`（504）、`E_WEB_FETCH_UNAVAILABLE`（503）、
 `E_IMPORT_*` / `E_INVALID_ARCHIVE` / `E_INVALID_XML` / `E_FORMAT_MISMATCH`、
 `E_UNSUPPORTED_COMPRESSION`、`E_INTERNAL`。
 
@@ -164,5 +251,15 @@
 - 错误 schema：`spec/schema/common/v0/error.schema.json`
 - 一致性证据：`apps/server/test/server.test.ts`（认证、文档、导入导出、embed、connector、
   WebDAV、View WS）；`apps/server/test/auth-features.test.ts`（SQLite 持久化、邮箱验证/
-  验证码登录、TOTP+恢复码、Passkey ES256/RS256、头像、配额、admin/审计）；CI 运行
-  `node scripts/validate-protocols.mjs` 校验目录/JSON Schema/OpenAPI 基础结构。
+  验证码登录、TOTP+恢复码、Passkey ES256/RS256、头像、配额、admin/审计）；
+  `apps/server/test/mail-settings.test.ts`（管理员 SMTP 完整字段/校验/权限/CSRF/密码加密与
+  脱敏/保留/清除/重启持久化/恢复默认、env/outbox 回退与动态生效、`/api/auth/config`
+  `emailConfigured`、outbox 与本地 fake SMTP 服务器的连接/发送/认证失败/连接失败/超时测试、
+  草稿测试、默认/显式/非法收件人与限流 429、审计元数据不含密码）；
+  `apps/server/test/ai-tools.test.ts`（AI 工具配置认证/无密钥、web-search provider
+  成功/401/429/超时/响应过大/截断/未配置与 CSRF、web-fetch 严格 SSRF 地址矩阵、DNS
+  全部校验与固定、重定向循环/超限/降级/私网跳转、压缩前后大小、超时、Content-Type
+  白名单、HTML 提取、审计不含敏感正文）。AI 工具扩展契约见 `spec/ai-agent-v1-tools.md` 与
+  `spec/schema/ai/v1/agent-tools.schema.json`。CI 运行 `node scripts/validate-protocols.mjs`
+  校验目录/JSON Schema/OpenAPI 基础结构。本次 AI 工具与 SMTP 增量仅做静态验证，未在本地
+  运行构建/测试/typecheck，待 GitHub Actions 验证。

@@ -15,6 +15,8 @@ export interface Capabilities {
   heartbeat_ms: number;
   /** Optional page-format model capability version; 1 means structured page setup and section commands are supported. */
   page_format?: number;
+  /** Optional semantic find/replace capability version; 1 means doc.find/doc.replace are supported (including case/whole-word/regex). */
+  find_replace?: number;
   [key: string]: unknown;
 }
 
@@ -26,7 +28,8 @@ export const SERVER_CAPABILITIES: Capabilities = {
   replay: true,
   max_frame_bytes: 8 * 1024 * 1024,
   heartbeat_ms: 15000,
-  page_format: 1
+  page_format: 1,
+  find_replace: 1
 };
 
 export interface CapabilityNegotiationResult {
@@ -70,6 +73,16 @@ export function negotiateCapabilities(offered: Partial<Capabilities> | undefined
     } else {
       warnings.push("page_format not supported; using server defaults");
       result.page_format = supported.page_format;
+    }
+  }
+  if (typeof supported.find_replace === "number") {
+    if (offered.find_replace === undefined) {
+      result.find_replace = supported.find_replace;
+    } else if (typeof offered.find_replace === "number" && Number.isFinite(offered.find_replace) && offered.find_replace >= 1) {
+      result.find_replace = Math.min(supported.find_replace, Math.trunc(offered.find_replace));
+    } else {
+      warnings.push("find_replace not supported; using server defaults");
+      result.find_replace = supported.find_replace;
     }
   }
   return { capabilities: result, warnings };

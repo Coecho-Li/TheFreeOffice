@@ -9,6 +9,8 @@ export type ShellPreference = Shell | "auto";
 
 /** Keep in sync with the responsive breakpoint in editor.css. */
 export const MOBILE_MAX_WIDTH = 760;
+/** Extra width kept before leaving mobile, avoiding shell flapping near the breakpoint. */
+const MOBILE_EXIT_HYSTERESIS = 20;
 
 type LegacyMediaQueryList = MediaQueryList & {
   addListener?: (listener: (event: MediaQueryListEvent) => void) => void;
@@ -25,9 +27,10 @@ type LegacyMediaQueryList = MediaQueryList & {
  * 4. Any touch capability (navigator.maxTouchPoints > 0, including hybrid
  *    touch laptops) is mobile.
  */
-export function detectShell(): Shell {
+export function detectShell(previous?: Shell): Shell {
   if (typeof window === "undefined") return "desktop";
-  if (window.innerWidth <= MOBILE_MAX_WIDTH) return "mobile";
+  const exitWidth = previous === "mobile" ? MOBILE_MAX_WIDTH + MOBILE_EXIT_HYSTERESIS : MOBILE_MAX_WIDTH;
+  if (window.innerWidth <= exitWidth) return "mobile";
   if (typeof window.matchMedia === "function") {
     if (window.matchMedia("(pointer: coarse)").matches) return "mobile";
     if (window.matchMedia("(hover: none)").matches) return "mobile";
@@ -51,22 +54,36 @@ export function useDetectedShell(preference: ShellPreference | undefined = "auto
   const [shell, setShell] = useState<Shell>(() => resolveShell(preference));
 
   useEffect(() => {
-    const resolved = resolveShell(preference);
-    setShell((previous) => (previous === resolved ? previous : resolved));
-    if (preference !== "auto") return;
+    if (preference !== "auto") {
+      const resolved = resolveShell(preference);
+      setShell((previous) => (previous === resolved ? previous : resolved));
+      return;
+    }
     if (typeof window === "undefined") return;
 
     const update = () => {
-      const next = detectShell();
-      setShell((previous) => (previous === next ? previous : next));
+      setShell((previous) => {
+        const next = detectShell(previous);
+        return previous === next ? previous : next;
+      });
     };
+    let frame = 0;
+    const scheduleUpdate = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    };
+    update();
 
     const cleanups: (() => void)[] = [];
-    window.addEventListener("resize", update);
-    window.addEventListener("orientationchange", update);
+    window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("orientationchange", scheduleUpdate);
     cleanups.push(() => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("orientationchange", update);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("orientationchange", scheduleUpdate);
+      if (frame) window.cancelAnimationFrame(frame);
     });
 
     if (typeof window.matchMedia === "function") {
@@ -78,11 +95,11 @@ export function useDetectedShell(preference: ShellPreference | undefined = "auto
       for (const query of queries) {
         const mql = window.matchMedia(query) as LegacyMediaQueryList;
         if (typeof mql.addEventListener === "function") {
-          mql.addEventListener("change", update);
-          cleanups.push(() => mql.removeEventListener("change", update));
+          mql.addEventListener("change", scheduleUpdate);
+          cleanups.push(() => mql.removeEventListener("change", scheduleUpdate));
         } else {
-          mql.addListener?.(update);
-          cleanups.push(() => mql.removeListener?.(update));
+          mql.addListener?.(scheduleUpdate);
+          cleanups.push(() => mql.removeListener?.(scheduleUpdate));
         }
       }
     }

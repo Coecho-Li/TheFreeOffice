@@ -57,6 +57,7 @@ import {
   validateAiEndpoint,
   validateInputCommand,
   TfoError,
+  ViewApiClient,
   type DocData
 } from "../src/index.ts";
 import { createZip, crc32, readZip } from "../src/zip.ts";
@@ -230,9 +231,9 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
     "table.addColumn", "table.deleteColumn", "calc.set", "calc.format", "calc.insertRows", "calc.deleteRows",
     "calc.insertCols", "calc.deleteCols", "slide.update", "impress.addSlide", "impress.deleteSlide",
     "impress.insertSlide", "impress.moveSlide", "impress.duplicateSlide", "pdf.addPage", "pdf.insertPage",
-    "pdf.deletePage", "pdf.movePage", "doc.setTitle", "undo", "redo"
+    "pdf.deletePage", "pdf.movePage", "doc.setTitle", "doc.find", "doc.replace", "undo", "redo"
   ];
-  assert.equal(DOCUMENT_COMMAND_KINDS.length, 38);
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 40);
   assert.deepEqual([...DOCUMENT_COMMAND_KINDS].sort(), allKinds.sort());
   assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
 
@@ -285,8 +286,13 @@ test("AI agent: identity rules, attributed edits and command-only replies", asyn
   });
   assert.equal(agent.reply, "Updated");
   assert.equal(agent.commands.length, 1);
+  assert.equal(agent.protocol, "tfo-ai-agent.v0");
+  const sentBody = JSON.parse(requestBody) as Record<string, unknown>;
+  assert.equal("tools" in sentBody, false);
+  assert.equal("tool_choice" in sentBody, false);
   assert.match(requestBody, /user-only settings/);
   assert.match(requestBody, /Current document JSON/);
+  assert.match(requestBody, /Current local date\/time from the host clock/);
 });
 
 
@@ -820,4 +826,263 @@ test("clean-room office format detection, export validation and text imports", a
     () => importDocumentFile("broken.docx", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4])),
     (err: unknown) => err instanceof TfoError && err.code === "E_INVALID_ARCHIVE"
   );
+});
+
+class FakeViewSocket {
+  static instances: FakeViewSocket[] = [];
+  readyState = 0;
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev?: unknown) => void) | null = null;
+  onclose: ((ev: { code?: number }) => void) | null = null;
+  sent: Record<string, unknown>[] = [];
+  constructor(public url: string) {
+    FakeViewSocket.instances.push(this);
+  }
+  send(data: string): void {
+    if (this.readyState !== 1) throw new Error("socket not open");
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+  close(): void {
+    this.readyState = 3;
+  }
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  receive(msg: Record<string, unknown>): void {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+  serverClose(code: number): void {
+    this.readyState = 3;
+    this.onclose?.({ code });
+  }
+}
+
+const viewTestTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+async function waitForViewSocket(count: number, timeoutMs = 2500): Promise<FakeViewSocket> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (FakeViewSocket.instances.length >= count) return FakeViewSocket.instances[count - 1]!;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for fake view socket #${count}`);
+}
+
+async function answerViewHandshake(ws: FakeViewSocket, snapshot: { rev: number; data: DocData }, viewId: string, permission = "editor"): Promise<void> {
+  ws.open();
+  assert.equal(ws.sent[0]?.type, "hello");
+  ws.receive({ type: "welcome", protocol: { name: "tfo-view", major: 0, minor: 1 }, capabilities: { ...SERVER_CAPABILITIES } });
+  await viewTestTick();
+  const attach = ws.sent[1];
+  assert.equal(attach?.type, "doc.attach");
+  ws.receive({
+    type: "doc.attached",
+    request_id: attach?.request_id,
+    doc_id: "doc-1",
+    rev: snapshot.rev,
+    permission,
+    readonly: permission === "viewer",
+    snapshot: { rev: snapshot.rev, parentRev: null, hash: `h${snapshot.rev}`, ts: 1, author: "alice", data: snapshot.data }
+  });
+  await viewTestTick();
+  const create = ws.sent[2];
+  assert.equal(create?.type, "view.create");
+  ws.receive({ type: "view.created", request_id: create?.request_id, view_id: viewId, permission });
+  await viewTestTick();
+  const sync = ws.sent[3];
+  assert.equal(sync?.type, "doc.sync");
+  ws.receive({
+    type: "doc.sync",
+    request_id: sync?.request_id,
+    rev: snapshot.rev,
+    snapshot: { rev: snapshot.rev, parentRev: null, hash: `h${snapshot.rev}`, ts: 1, author: "alice", data: snapshot.data }
+  });
+  await viewTestTick();
+}
+
+test("ViewApiClient: reconnect with fresh ticket, waitConnected, typed disconnect errors and fatal close", async () => {
+  FakeViewSocket.instances = [];
+  const data = createDocData("writer", "Doc");
+  const firstSnap = { rev: 1, data };
+  const secondData = { ...data, title: "Remote" };
+  const secondSnap = { rev: 2, data: secondData };
+  let ticketCalls = 0;
+  const client = new ViewApiClient();
+  const states: string[] = [];
+  const attachedRevs: number[] = [];
+  client.on("state", (s) => states.push(s));
+  client.on("attached", (info) => attachedRevs.push(info.rev));
+  assert.throws(
+    () => client.sendCommand("doc.setTitle", { title: "x" }),
+    (err: unknown) => (err as { code?: string }).code === "E_DISCONNECTED"
+  );
+  await assert.rejects(
+    () => client.waitConnected(10),
+    (err: unknown) => (err as { code?: string }).code === "E_DISCONNECTED"
+  );
+
+  const connectPromise = client.connect({
+    baseUrl: "http://127.0.0.1:1234",
+    ticket: "initial-ticket",
+    docId: "doc-1",
+    webSocketImpl: FakeViewSocket as unknown as typeof WebSocket,
+    ticketProvider: async () => {
+      ticketCalls += 1;
+      return { ticket: `fresh-${ticketCalls}`, docId: "doc-1" };
+    }
+  });
+  const first = FakeViewSocket.instances[0]!;
+  await answerViewHandshake(first, firstSnap, "view-1");
+  await connectPromise;
+  assert.equal(client.state, "connected");
+  assert.equal(client.viewId, "view-1");
+  assert.equal(first.sent[0]?.ticket, "initial-ticket");
+
+  const pendingCommand = client.requestCommand("doc.setTitle", { title: "Offline" });
+  const cmd = first.sent[first.sent.length - 1];
+  assert.equal(cmd?.type, "input.command");
+  first.serverClose(1006);
+  const disconnectError = await pendingCommand.then(
+    () => undefined,
+    (err: unknown) => err as { code?: string; retryable?: boolean }
+  );
+  assert.equal(disconnectError?.code, "E_DISCONNECTED");
+  assert.equal(disconnectError?.retryable, true);
+  assert.equal(client.state, "reconnecting");
+  assert.equal(ticketCalls, 0);
+
+  const reconnected = client.waitConnected(3000);
+  const second = await waitForViewSocket(2, 2500);
+  assert.equal(ticketCalls, 1);
+  await answerViewHandshake(second, secondSnap, "view-2");
+  await reconnected;
+  assert.equal(client.state, "connected");
+  assert.equal(client.viewId, "view-2");
+  assert.equal(client.snapshot?.rev, 2);
+  assert.equal(second.sent[0]?.ticket, "fresh-1");
+  assert.deepEqual(second.sent.slice(1, 4).map((m) => m.type), ["doc.attach", "view.create", "doc.sync"]);
+  assert.deepEqual(attachedRevs, [1, 2]);
+  assert.ok(states.includes("reconnecting"));
+
+  second.serverClose(4401);
+  assert.equal(client.state, "disconnected");
+  assert.equal(ticketCalls, 1);
+  client.disconnect();
+  assert.equal(client.state, "disconnected");
+});
+
+test("ViewApiClient: waitConnected times out while connecting and cleans up on disconnect", async () => {
+  FakeViewSocket.instances = [];
+  const client = new ViewApiClient();
+  const connectPromise = client.connect({
+    baseUrl: "http://127.0.0.1:1234",
+    ticket: "ticket",
+    docId: "doc-1",
+    autoReconnect: false,
+    webSocketImpl: FakeViewSocket as unknown as typeof WebSocket
+  });
+  const ws = FakeViewSocket.instances[0]!;
+  ws.open();
+  const timeoutError = await client.waitConnected(20).then(
+    () => undefined,
+    (err: unknown) => err as { code?: string }
+  );
+  assert.equal(timeoutError?.code, "E_CONNECT_TIMEOUT");
+  const connectResult = connectPromise.catch((err: unknown) => err as { code?: string });
+  client.disconnect();
+  assert.equal((await connectResult)?.code, "E_DISCONNECTED");
+  assert.equal(client.state, "disconnected");
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  assert.equal(FakeViewSocket.instances.length, 1);
+});
+
+test("ViewApiClient: auto reconnect caps at five attempts and manual reconnect can retry", async () => {
+  FakeViewSocket.instances = [];
+  const data = createDocData("writer", "Doc");
+  const snap = { rev: 1, data };
+  let ticketCalls = 0;
+  const client = new ViewApiClient();
+  const connectPromise = client.connect({
+    baseUrl: "http://127.0.0.1:1234",
+    ticket: "initial-ticket",
+    docId: "doc-1",
+    webSocketImpl: FakeViewSocket as unknown as typeof WebSocket,
+    reconnectBaseDelayMs: 1,
+    reconnectMaxDelayMs: 2,
+    ticketProvider: async () => {
+      ticketCalls += 1;
+      return { ticket: `fresh-${ticketCalls}`, docId: "doc-1" };
+    }
+  });
+  const first = FakeViewSocket.instances[0]!;
+  await answerViewHandshake(first, snap, "view-1");
+  await connectPromise;
+  assert.equal(client.state, "connected");
+
+  first.serverClose(1006);
+  assert.equal(client.state, "reconnecting");
+  const waiter = client.waitConnected(3000);
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const ws = await waitForViewSocket(attempt + 1, 1500);
+    ws.serverClose(1006);
+  }
+  const waitError = await waiter.then(
+    () => undefined,
+    (err: unknown) => err as { code?: string }
+  );
+  assert.equal(waitError?.code, "E_DISCONNECTED");
+  assert.equal(client.state, "disconnected");
+  assert.equal(ticketCalls, 5);
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  assert.equal(FakeViewSocket.instances.length, 6);
+
+  // Manual failure does not start an automatic loop and can be retried without limit.
+  const failedManual = client.manualReconnect();
+  assert.equal(client.state, "connecting");
+  const manualSocket = await waitForViewSocket(7, 1000);
+  manualSocket.serverClose(1006);
+  const manualError = await failedManual.then(
+    () => undefined,
+    (err: unknown) => err as { code?: string }
+  );
+  assert.equal(manualError?.code, "E_DISCONNECTED");
+  assert.equal(client.state, "disconnected");
+  assert.equal(ticketCalls, 6);
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  assert.equal(FakeViewSocket.instances.length, 7);
+  await assert.rejects(
+    () => client.waitConnected(10),
+    (err: unknown) => (err as { code?: string }).code === "E_DISCONNECTED"
+  );
+
+  // A later manual click succeeds with a fresh ticket and resets the auto retry budget.
+  const manualSuccess = client.manualReconnect();
+  const nextSocket = await waitForViewSocket(8, 1000);
+  await answerViewHandshake(nextSocket, { rev: 2, data: { ...data, title: "Recovered" } }, "view-2");
+  await manualSuccess;
+  assert.equal(client.state, "connected");
+  assert.equal(client.viewId, "view-2");
+  assert.equal(ticketCalls, 7);
+  assert.equal(nextSocket.sent[0]?.ticket, "fresh-7");
+  assert.equal(client.snapshot?.rev, 2);
+
+  // Closing stale sockets must not disturb the new connection.
+  first.serverClose(4401);
+  manualSocket.serverClose(4401);
+  assert.equal(client.state, "connected");
+
+  // Fresh disconnect after success restarts automatic reconnect from attempt 1.
+  nextSocket.serverClose(1006);
+  const reset = client.waitConnected(3000);
+  const recovered = await waitForViewSocket(9, 1500);
+  assert.equal(ticketCalls, 8);
+  assert.equal(recovered.sent[0]?.ticket, "fresh-8");
+  await answerViewHandshake(recovered, snap, "view-3");
+  await reset;
+  assert.equal(client.state, "connected");
+  client.disconnect();
+  assert.equal(client.state, "disconnected");
 });

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { useEffect, useMemo, useState } from "react";
-import { createI18n, detectLocale, isLocale, localeDir, type Locale, type ViewApiClient } from "@tfo/core";
+import { createI18n, detectLocale, isLocale, localeDir, type Locale, type ViewApiClient, type ViewState } from "@tfo/core";
 
 const LOCALE_KEY = "tfo-locale";
 
@@ -75,7 +75,7 @@ export function useViewConnection(
   const [permission, setPermission] = useState<string>("viewer");
   const [rev, setRev] = useState(0);
   useEffect(() => {
-    const offState = client.on("state", (s) => setState(s));
+    const offState = client.on("state", (s: ViewState) => setState(s));
     const offAttached = client.on("attached", (info) => {
       setPermission(info.permission);
       setRev(info.rev);
@@ -98,11 +98,14 @@ export function useViewConnection(
           .sync()
           .then((snap) => onSnapshot(snap.data, snap.rev))
           .catch(() => undefined);
+      } else if (msg.type === "permission.changed") {
+        setPermission(client.permission);
       }
     });
     connect().catch((err) => {
       console.error("connect failed", err);
-      setState("disconnected");
+      // Keep the real client state: automatic reconnect may already be scheduled.
+      setState(client.state);
     });
     return () => {
       offState();

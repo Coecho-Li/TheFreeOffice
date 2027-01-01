@@ -92,6 +92,11 @@
           "type": "integer",
           "const": 1,
           "description": "Optional page-format model capability version (present with value 1 on v0 minor 1 servers; old clients ignore it)."
+        },
+        "find_replace": {
+          "type": "integer",
+          "const": 1,
+          "description": "Optional semantic find/replace capability version (present with value 1 on v0 minor 1 servers; old clients ignore it). Supports doc.find/doc.replace and result.capabilities option flags."
         }
       }
     },

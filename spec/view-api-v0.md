@@ -1,6 +1,6 @@
 # View API v0 规范（草案，供实现与一致性套件使用）
 
-状态：v0 基线（v0 minor 1：Writer 页面格式模型、38 条语义命令与可选 `page_format: 1` 能力）。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
+状态：v0 基线（v0 minor 1：Writer 页面格式模型、40 条语义命令与可选 `page_format: 1`、`find_replace: 1` 能力）。许可证：CC BY-SA 4.0（文档），实现为 LGPL-3.0-or-later。
 
 ## 1. 传输与连接
 
@@ -40,7 +40,8 @@
     "replay": true,
     "max_frame_bytes": 8388608,
     "heartbeat_ms": 15000,
-    "page_format": 1
+    "page_format": 1,
+    "find_replace": 1
   },
   "warnings": []
 }
@@ -49,9 +50,9 @@
 - 消息、字段与状态以 `spec/schema/view/v0/*.schema.json` 为准；当前 schema 覆盖 handshake（`hello`、`welcome`）、文档 attach/sync、view 生命周期、`input.command`/`ack`、`error` 通用事件信封、`snapshot` 与 `rev.committed`。
 - 二进制帧（服务器→客户端 tile 帧）的规范性线格式见 [`spec/idl/view-frame-v0.md`](idl/view-frame-v0.md)；AsyncAPI 3 通道/消息发现文档见 [`spec/asyncapi/view-v0.yaml`](asyncapi/view-v0.yaml)。AsyncAPI 仅用于发现/文档，规范载荷仍以 `spec/schema/` 与 IDL 为准。
 
-能力协商：`tile_sizes` 与 `compression` 取双方交集，空交集时回退服务端默认并写入 `welcome.warnings`；`max_frame_bytes` 按 `min(服务端上限, max(4096, trunc(客户端值)))` 收敛；客户端将 `command_extensions` 或 `a11y` 显式置为 `false` 时服务端对应能力降级为 `false`；未知能力字段被忽略。`replay: true`、`heartbeat_ms: 15000` 与 `page_format: 1` 当前由服务端固定宣告；`a11y: true` 目前仅是能力协商标志，**`/view` 的 a11y 消息流尚未实现**（可访问性镜像由 `packages/core/src/a11y.ts` 与编辑器本地构建，不通过网络传输），客户端不得因 `a11y: true` 假定额外消息存在。`page_format: 1` 是可选能力：服务端在 v0 minor 1 的 `welcome.capabilities` 中宣告，表示支持结构化页面设置、页眉页脚槽位、分栏、多节与分页/分节符命令；旧客户端可忽略该字段。客户端省略该能力时服务端仍提供 1；客户端提供非法/非正整数时服务端记录 warning（`page_format not supported; using server defaults`）并回退服务端默认。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
+能力协商：`tile_sizes` 与 `compression` 取双方交集，空交集时回退服务端默认并写入 `welcome.warnings`；`max_frame_bytes` 按 `min(服务端上限, max(4096, trunc(客户端值)))` 收敛；客户端将 `command_extensions` 或 `a11y` 显式置为 `false` 时服务端对应能力降级为 `false`；未知能力字段被忽略。`replay: true`、`heartbeat_ms: 15000`、`page_format: 1` 与 `find_replace: 1` 当前由服务端固定宣告；`a11y: true` 目前仅是能力协商标志，**`/view` 的 a11y 消息流尚未实现**（可访问性镜像由 `packages/core/src/a11y.ts` 与编辑器本地构建，不通过网络传输），客户端不得因 `a11y: true` 假定额外消息存在。`page_format: 1` 是可选能力：服务端在 v0 minor 1 的 `welcome.capabilities` 中宣告，表示支持结构化页面设置、页眉页脚槽位、分栏、多节与分页/分节符命令；旧客户端可忽略该字段。客户端省略该能力时服务端仍提供 1；客户端提供非法/非正整数时服务端记录 warning（`page_format not supported; using server defaults`）并回退服务端默认。`find_replace: 1` 是可选能力：服务端宣告表示支持 `doc.find`/`doc.replace` 及其 caseSensitive/wholeWord/regex 选项与结果对象；旧客户端可忽略该字段。客户端省略该能力时服务端仍提供 1；提供非法/非正整数时记录 warning（`find_replace not supported; using server defaults`）并回退服务端默认。协议主版本不匹配返回 `E_PROTOCOL_VERSION`。
 
-版本策略：本规范采用 `tfo-view` v0 向后兼容 minor 升级（`major: 0`，`minor: 0 → 1`），不升 v1。所有改动均为新增可选字段、新增命令 kind、放宽枚举与新增可选 capability；旧 33 条命令和旧 `writer.setPageSetup` payload 语义、范围与截断规则保持不变。服务端接受省略 `protocol.minor` 或携带 `minor: 0` 的旧客户端，并按 v0 minor 1 响应；客户端与服务端主版本必须一致，次要版本按“主版本一致且服务端 minor ≥ 客户端已知 minor”协商，客户端必须忽略未知 capability 字段和未知 payload 键。破坏性替换（删除旧字段、改变旧 payload 语义或错误码含义）才需要 v1。
+版本策略：本规范采用 `tfo-view` v0 向后兼容 minor 升级（`major: 0`，`minor: 0 → 1`），不升 v1。所有改动均为新增可选字段、新增命令 kind、放宽枚举与新增可选 capability；旧 38 条命令（含 Writer 页面/节命令）和旧 `writer.setPageSetup` payload 语义、范围与截断规则保持不变，`doc.find`/`doc.replace` 作为新增命令与可选结果字段向后兼容。服务端接受省略 `protocol.minor` 或携带 `minor: 0` 的旧客户端，并按 v0 minor 1 响应；客户端与服务端主版本必须一致，次要版本按“主版本一致且服务端 minor ≥ 客户端已知 minor”协商，客户端必须忽略未知 capability 字段和未知 payload 键。破坏性替换（删除旧字段、改变旧 payload 语义或错误码含义）才需要 v1。
 
 ## 2. 控制消息（JSON 文本帧）
 
@@ -95,7 +96,7 @@
 }
 ```
 
-命令种类（v0.1，共 38 项；“AI 用户可编辑语义命令集”完整等于本列表）：
+命令种类（v0.1，共 40 项；“AI 用户可编辑语义命令集”完整等于本列表）：
 
 - `text.insert` / `text.delete`：Writer block、PDF page 文本。
 - `format.block`：Writer 样式局部更新，支持 `blockType`、`level`、`bold`、`italic`、`underline`、`strike`、`align`、`fontSize`、`fontFamily`、`color`、`highlight`、`superscript`、`subscript`、`indent`、`lineSpacing`、`spaceBefore`、`spaceAfter`、`listStyle`；未提供字段保持原值。
@@ -128,15 +129,17 @@
 - `pdf.deletePage`：`{pageId}`；删除页面并保留逆操作数据。
 - `pdf.movePage`：`{pageId, direction: "up" | "down"}`；移动页面并返回反向移动的逆操作。
 - `doc.setTitle`：`{title}`。
+- `doc.find`：只读语义查找，见 §3.2；允许只读 `viewer` 连接，不推进 rev/seq、不产生事件或撤销记录。
+- `doc.replace`：语义替换，见 §3.2；按匹配结果替换单个（`matchIndex`/`direction`）或全部（`all:true`），作为单个原子可撤销事务提交，需要写权限。
 - `undo` / `redo`：**每用户独立** 撤销/重做栈，不撤销其他用户事务；上述新增结构命令与页面/节命令必须提供可逆 payload，撤销栈与重做栈保持一致。`writer.setPageSetup`、`writer.updateSection`、`writer.addSectionBreak`、`writer.deleteSectionBreak` 的逆 payload 必须携带完整规范化页面/节数据，禁止依赖当前全局状态推断旧值；逆操作再次正向执行幂等。`pageBreak`/`sectionBreak` 节点不参与格式命令：`text.insert`/`text.delete`/`format.block` 以 break 节点为目标返回 `E_TARGET_NOT_FOUND`。
 
-所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举（38 条，与 `DOCUMENT_COMMAND_KINDS` 一致；payload 保持开放 object 以兼容前向扩展）；页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。只读连接（权限 `viewer`）对全部写入命令（含扩展后的 `writer.setPageSetup` 与上方 5 条新命令）一律由服务器权威权限校验拒绝 `E_FORBIDDEN`；AI 输出的命令经过同一白名单与权限校验，不得修改 AI 配置/密钥/署名开关、账号、权限或共享。
+所有命令的 payload 由 `spec/schema/view/v0/input-command.schema.json` 约束命令 `kind` 枚举（40 条，与 `DOCUMENT_COMMAND_KINDS` 一致；payload 保持开放 object 以兼容前向扩展）；`doc.find`/`doc.replace` 的 options/limit/matchIndex/正则校验在 `packages/core/src/document.ts` 中执行。页面初始化/引擎适配细节见 `docs/architecture/feature-audit.md`。只读连接（权限 `viewer`）对全部写入命令（含扩展后的 `writer.setPageSetup`、上方 5 条页面/节命令与 `doc.replace`）一律由服务器权威权限校验拒绝 `E_FORBIDDEN`；唯一允许只读连接的命令是只读查询 `doc.find`。AI 输出的命令经过同一白名单与权限校验，不得修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 ### 3.1 AI 内容署名与 AI Agent
 
 - `input.command` 可带可选 `attribution`：`"user"`（默认）或 `"ai"`；其他值返回 `E_INVALID_MESSAGE`。真实用户名规则为 `^[a-zA-Z0-9.-]{3,64}$`（允许 `-`，禁止 `_`；`_` 保留给系统身份扩展）。
 - `attribution:"ai"` 时，服务器以已认证用户名派生非账号伪身份 `${username}_AI` 作为 `author`；`rev.committed` 与快照同时记录 `attribution:"ai"`。普通编辑保持现有账号作者行为与 `attribution:"user"`。完整契约见 `spec/ai-agent-v0.md`。
-- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含表格、扩展页面设置与页眉页脚/分栏/页码/分页分节符命令、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置/密钥/署名开关、账号、权限或共享。
+- “AI 内容署名”是仅由用户在本机控制的前端设置；AI 模型输出只能提出用户可用的语义文档命令（与 §3 命令集一致，含 `doc.find`/`doc.replace`、表格、扩展页面设置与页眉页脚/分栏/页码/分页分节符命令、Calc 行列/格式、Impress 版式/复制移动、PDF 页面操作及 `undo`/`redo`），经客户端白名单过滤后按普通 `input.command` 事务提交，不能修改 AI 配置/密钥/署名开关、账号、权限或共享。
 
 确认规则：
 
@@ -145,6 +148,49 @@
 - 幂等：`(view_id, txn_id)` 重复提交返回原 ack，标记 `duplicate: true`，不重复应用。
 - 权限：命令到达时服务器重新读取权威文档权限并与票据权限取最小值；只读连接写入返回 `E_FORBIDDEN`。
 - 顺序：单文档单一权威事件流；`seq` 单调递增。客户端以 `rev` 判断状态新旧。
+
+### 3.2 语义查找与替换（`doc.find` / `doc.replace`）
+
+两个命令均要求能力 `find_replace: 1`（服务端在 v0 minor 1 宣告；旧客户端省略视为 1）。结果作为 `ack.result` 的可选新增字段返回，旧客户端可忽略。
+
+**共同选项与限制**
+
+- `query: string` 必填，长度 ≤ 4096（超限 `E_INVALID_PAYLOAD`）；空字符串匹配 0 项（`doc.find` 返回空结果，`doc.replace` 为显式 no-op）。
+- `caseSensitive?: boolean`（默认 `false`）、`wholeWord?: boolean`（默认 `false`）、`useRegex?: boolean`（默认 `false`）；类型错误返回 `E_INVALID_PAYLOAD`。
+- `limit?: integer` 1..5000（默认 1000），表示 `result.matches` 返回的最大条目数；`match_count` 始终报告截断前的全部匹配数；`truncated = match_count > matches.length`（`doc.replace` 为 `replaced > matches.length`）。
+- `matchIndex?: integer` 非负安全整数；对 `doc.find` 表示活动匹配索引，对 `doc.replace`（`all:false`）表示待替换匹配；两者都按 `match_count` 取模回绕。省略时按 `direction` 解析：`next`（默认）选第一个匹配（索引 0），`previous` 选最后一个匹配（索引 `match_count - 1`）。
+- `direction?: "next" | "previous"`（默认 `"next"`）。`match_count === 0` 时 `active_index` 为 0，不报错。
+- 字面模式（`useRegex:false`）对 `query` 做正则转义，按字面文本查找；正则模式固定使用安全标志 `gu`（区分大小写）或 `giu`（不区分大小写，Unicode 码点），不接受客户端提供标志。
+- 正则安全检查：语法非法、反向引用（`\1`、`\k<name>`）、嵌套量词（如 `(a+)+`）与带量词的择一分支组（如 `(a|aa)+`）统一返回 `E_INVALID_PATTERN`，不执行也不改变文档。模式长度 ≤ 1024。零长度匹配被跳过，并按 Unicode 码点向前推进扫描（不会死循环；如 `^|$` 不产生零长度匹配）。
+- `wholeWord:true` 使用 Unicode 词字符边界：匹配前后一个码点若属于 `[\p{L}\p{N}_]` 则不算整词边界；CJK 字母属于词字符，因此 `中` 在 `中文` 中不算整词匹配。
+- 非法数值/类型/超限 `limit` 或 `matchIndex` 返回 `E_INVALID_PAYLOAD`。结果同时携带规范化后的 `options: {caseSensitive, wholeWord, useRegex}` 与 `capabilities: {regex:true, wholeWord:true, caseSensitive:true}`。
+
+**搜索范围与 `FindMatch`**
+
+按文档类型枚举可见文本字段：
+
+- Writer：非 `pageBreak`/`sectionBreak` 块的 `text`；表格块逐单元格，`targetId` 为表格块 id，并携带零基 `row`/`col`，`offset` 为单元格文本内的 UTF-16 码元偏移。
+- Calc：`sheet.cells` 中非空单元格，`targetId` 为 `row,col` 键，并携带零基 `row`/`col`，`offset` 为原始单元格文本内的偏移（搜索原始值，不搜索求值结果）。
+- Impress：每张幻灯片的字段依次为 `title`、`body`、`notes`，`targetId` 为幻灯片 id，`field` 标明字段名（`"title" | "body" | "notes"`）。
+- PDF：每个页面的 `text`，`targetId` 为页面 id；文本目标缺省 `field` 为 `"text"`。
+
+`FindMatch` 为 `{targetId, field?, row?, col?, offset, length, text}`：`offset`/`length` 为 UTF-16 码元偏移与长度（`length >= 1`），`text` 为匹配到的原文片段。匹配顺序为字段枚举顺序、字段内偏移递增；先按 `limit` 截断。`active_index` 始终索引返回的 `matches`：当解析出的活动索引超过截断后的 `matches.length - 1` 时收敛到最后一个已返回匹配（被截断隐藏的匹配不会出现在 `matches` 中）。客户端在 `truncated:true` 时前后导航应仅在已返回的 `matches` 间循环，或提高 `limit` 重新查询。
+
+**`doc.find`**
+
+- 只读查询：返回 `result = {kind:"find", query, matches, match_count, active_index, truncated, options, capabilities, rev}`，其中 `result.rev` 与 `ack.rev` 均为当前文档 rev；不推进 rev/seq、不广播 `rev.committed`/`tiles.invalidated`、不写入撤销栈。幂等键 `(view_id, txn_id)` 仍缓存并返回 `duplicate:true`。
+- 只读 `viewer` 允许调用 `doc.find`；其它只读写入命令仍被拒绝。首个编辑前 rev 可为 0（`ack.rev`/`result.rev` 最小值 0）。
+- 重复查找结果不自动合并为一次编辑；`doc.find` 永不产生 `ApplyResult` 变更。
+
+**`doc.replace`**
+
+- payload 在共同选项外增加：`replacement?: string`（默认 `""`，长度 ≤ 100000，超限 `E_INVALID_PAYLOAD`）、`all?: boolean`（默认 `false`）。替换文本严格按字面写入，不展开 `$1`/`$&` 等捕获引用（正则模式同样如此）。
+- 选择规则：`all:true` 选择全部匹配；`all:false` 仅选择 `matchIndex` 解析出的单个匹配（`direction:"previous"` 且未给 `matchIndex` 时替换最后一个匹配）。若所选匹配的 `text` 与 `replacement` 完全相同，则该匹配视为无变化并从实际替换集合中过滤（例如大小写不敏感查找时原文已等于目标大小写）。
+- 结果 `result = {kind:"replace", query, replacement, replaced, match_count, matches, truncated, options, capabilities, rev}`：`match_count` 为替换前总匹配数；`replaced` 为实际发生变更的匹配数；`matches` 为发生变更的匹配在替换前的位置（按原顺序，最多 `limit` 条）；`truncated` 表示 `replaced > matches.length`；`all:true` 时仍替换全部变更匹配（`matches` 截断只影响结果列表，不影响实际替换数量）。
+- 无匹配、空查询、或所选匹配全部与 `replacement` 相同：返回 `status:"ok"` 的显式 no-op 结果（`replaced:0`），不推进 rev/seq、不广播事件、不写撤销栈；这是正常结果而非错误。
+- 有实际变更时：所有替换按目标字段分组、字段内从后向前（偏移降序）一次性应用，避免偏移漂移；整个 `doc.replace` 为单个原子事务，rev 仅 +1，广播一条 `rev.committed` 并在 `changed_ranges` 中列出所有替换位置（同一目标/单元格去重）：Writer 文本块/PDF 页面为 `{targetId, offset, length}`（替换前偏移与原匹配长度），Writer 表格单元格为 `{targetId, offset: row, length: col}`（与 `table.setCell` 一致），Calc/Impress 为 `{targetId}`。该事务在每用户撤销栈中仅占一条记录，单次 `undo` 恢复替换前完整文档，`redo` 重新应用。
+- 替换只修改文本内容：Calc 单元格替换为空字符串时删除该单元格键（与 `calc.set` 空值语义一致）；Impress `notes` 保持字段存在；Writer 表格保持行列结构。不修改文档标题。
+- `doc.replace` 需要写权限，只读/`viewer` 返回 `E_FORBIDDEN`；非法正则返回 `E_INVALID_PATTERN`，非法 payload 返回 `E_INVALID_PAYLOAD`；拒绝不推进 rev/seq 且不修改文档。
 
 ## 4. 二进制帧
 
@@ -171,6 +217,9 @@
 ## 5. 重连、重放与重同步
 
 - 客户端重连时在 `hello.last_event_seq` 提供已收到的最后事件序号。
+- 客户端自动重连：票据在 `hello` 一次性消费，因此每次自动或手动重连前必须通过票据签发接口获取新鲜 ticket（不回退到已消费的旧 ticket）。自动重连采用指数退避 500ms → 1s → 2s → 4s → 8s（上限 8s，含抖动），连续最多 5 次自动尝试；第 5 次失败后立即停止定时器并进入 `disconnected`，不再自动重试，`waitConnected(timeoutMs)` 以 `E_DISCONNECTED` 拒绝（等待超时为 `E_CONNECT_TIMEOUT`）。连接成功后重置自动重试计数，之后再次断开时从第 0 次开始计数。
+- 手动重连（参考实现 `ViewApiClient.reconnectNow()`/`manualReconnect()`）：取消待定自动定时器，立即用新鲜 ticket 尝试一次完整握手（`hello` → `doc.attach` → `view.create` → `doc.sync`，随后以 `attached` 事件更新最新快照/权限），次数不限；手动尝试失败后回到 `disconnected` 并等待用户再次触发，不启动自动循环；成功后重置自动重试计数。主动 `disconnect()` 清理定时器、待定请求与未确认命令，不触发重连。
+- 仅非主动、非致命的连接关闭触发自动重连；致命关闭码 `4401`/`4403`/`4404` 与 `session.closed` 直接进入 `disconnected`。握手/请求等待上限为 15s（`E_CONNECT_TIMEOUT`/`E_REQUEST_TIMEOUT`），超时拒绝待定请求；断线时 ack 等待者以 `E_DISCONNECTED`（`retryable: true`）拒绝并清除未确认命令，不自动重发。旧 socket 的迟到事件/关闭不得影响新连接的待定请求与状态。
 - 服务端重放缓冲保留最近 500 个事件（`eventLimit`）。若 `last_event_seq` 覆盖不到缓冲起点，`doc.attach` 后回复 `resync_required`，客户端调用 `doc.sync` 获取完整快照；否则逐一发送缺失的 `rev.committed`，最后发 `replay.complete`。
 - 本地 Host 网关复用同一协议模型：`welcome.capabilities.local = true`，`doc.attached` 额外携带 `local: true` 与相对 `path?`，快照来自本地引擎。当前实现与嵌入式服务器的已实现差异（长期目标仍是同一消息集）：
   - `doc.sync` 响应省略 `seq`；
@@ -181,12 +230,12 @@
 
 ## 6. 错误码（摘要）
 
-`E_PROTOCOL_VERSION`、`E_TICKET_REQUIRED`、`E_TICKET_INVALID`、`E_ALREADY_HELLO`、`E_NOT_AUTHENTICATED`、`E_UNKNOWN_MESSAGE`、`E_INVALID_MESSAGE`、`E_INVALID_PAYLOAD`、`E_VIEW_NOT_FOUND`、`E_DOC_NOT_FOUND`、`E_TARGET_NOT_FOUND`、`E_COMMAND_UNSUPPORTED`、`E_FORBIDDEN`、`E_RATE_LIMITED`、`E_NOTHING_TO_UNDO`、`E_NOTHING_TO_REDO`、`E_UNEXPECTED_BINARY`、`E_FRAME_INVALID`、`E_INTERNAL`。
+`E_PROTOCOL_VERSION`、`E_TICKET_REQUIRED`、`E_TICKET_INVALID`、`E_ALREADY_HELLO`、`E_NOT_AUTHENTICATED`、`E_UNKNOWN_MESSAGE`、`E_INVALID_MESSAGE`、`E_INVALID_PAYLOAD`、`E_INVALID_PATTERN`、`E_VIEW_NOT_FOUND`、`E_DOC_NOT_FOUND`、`E_TARGET_NOT_FOUND`、`E_COMMAND_UNSUPPORTED`、`E_FORBIDDEN`、`E_RATE_LIMITED`、`E_NOTHING_TO_UNDO`、`E_NOTHING_TO_REDO`、`E_UNEXPECTED_BINARY`、`E_FRAME_INVALID`、`E_INTERNAL`。
 
-页面格式与新命令沿用上表错误码：非法枚举/数值/冲突 payload/超限/结构约束（如正文区不足、删除 `sectionBreak` 使用 `deleteBlock`）返回 `E_INVALID_PAYLOAD`；非 Writer 文档、节/块/锚点不存在或目标为 break 节点返回 `E_TARGET_NOT_FOUND`；只读连接返回 `E_FORBIDDEN`；未知命令 kind 返回 `E_COMMAND_UNSUPPORTED`。数值范围钳制仅沿用旧 `margin` 5..40 mm 约定，新字段不静默截断。
+页面格式、查找/替换与新命令沿用上表错误码：`doc.find`/`doc.replace` 的正则语法非法或使用不安全构造（反向引用、嵌套量词、带量词择一组）返回 `E_INVALID_PATTERN`，选项/限制/替换长度或类型非法返回 `E_INVALID_PAYLOAD`；非法枚举/数值/冲突 payload/超限/结构约束（如正文区不足、删除 `sectionBreak` 使用 `deleteBlock`）返回 `E_INVALID_PAYLOAD`；非 Writer 文档、节/块/锚点不存在或目标为 break 节点返回 `E_TARGET_NOT_FOUND`；只读连接返回 `E_FORBIDDEN`；未知命令 kind 返回 `E_COMMAND_UNSUPPORTED`。数值范围钳制仅沿用旧 `margin` 5..40 mm 约定，新字段不静默截断。
 
-客户端本地错误：畸形 JSON 文本帧为 `E_INVALID_JSON`，服务器二进制帧解码失败为 `E_FRAME_INVALID`（来自 codec 的 `E_FRAME_TOO_SHORT`/`E_FRAME_MAGIC`/`E_FRAME_VERSION`/`E_FRAME_LENGTH` 映射）。Host `save.request` 失败可能返回 `E_SAVE`。这些客户端本地错误不会作为 `error` 消息在线上传输。
+客户端本地错误：畸形 JSON 文本帧为 `E_INVALID_JSON`，服务器二进制帧解码失败为 `E_FRAME_INVALID`（来自 codec 的 `E_FRAME_TOO_SHORT`/`E_FRAME_MAGIC`/`E_FRAME_VERSION`/`E_FRAME_LENGTH` 映射）。断线时本地未决请求为 `E_DISCONNECTED`，握手/请求超时为 `E_CONNECT_TIMEOUT`/`E_REQUEST_TIMEOUT`，`waitConnected` 超时为 `E_CONNECT_TIMEOUT`、只读连接为 `E_FORBIDDEN`。Host `save.request` 失败可能返回 `E_SAVE`。这些客户端本地错误不会作为 `error` 消息在线上传输。
 
 ## 7. 一致性套件
 
-`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts` 与 `packages/core/test/core.test.ts` 为可执行证据。机器可读 Schema 位于 `spec/schema/view/v0/`：`snapshot.schema.json`、`hello.schema.json`、`welcome.schema.json`、`doc-attach.schema.json`、`doc-attached.schema.json`、`doc-sync.schema.json`、`view-create.schema.json`、`view-close.schema.json`、`input-command.schema.json`、`ack.schema.json`、`error.schema.json`、`event.schema.json`、`rev-committed.schema.json`。二进制帧 IDL 位于 `spec/idl/view-frame-v0.md`，AsyncAPI 3 发现文档位于 `spec/asyncapi/view-v0.yaml`；`scripts/validate-protocols.mjs` 静态校验 schema/JSON/catalog 引用及 catalog 中可选的 `asyncapi`/`idl` 文件路径。`/view` 的 a11y 消息流尚未实现（仅协商 capability），可执行 schema/AsyncAPI 校验 runner 与共享二进制 golden-vector fixture runner 仍为 planned 后续项。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`（含 `SERVER_CAPABILITIES`、消息/能力常量）、本规范、Schema 与一致性用例；二进制帧格式变化同步 `spec/idl/view-frame-v0.md`，通道/消息变化同步 `spec/asyncapi/view-v0.yaml`。
+`conformance/view-api-v0.cases.json` 列出 v0 必测用例；`apps/server/test/server.test.ts`、`apps/host-gateway/test/gateway.test.ts`、`packages/core/test/core.test.ts` 与 `packages/core/test/find-replace.test.ts` 为可执行证据。机器可读 Schema 位于 `spec/schema/view/v0/`：`snapshot.schema.json`、`hello.schema.json`、`welcome.schema.json`、`doc-attach.schema.json`、`doc-attached.schema.json`、`doc-sync.schema.json`、`view-create.schema.json`、`view-close.schema.json`、`input-command.schema.json`、`ack.schema.json`、`error.schema.json`、`event.schema.json`、`rev-committed.schema.json`。二进制帧 IDL 位于 `spec/idl/view-frame-v0.md`，AsyncAPI 3 发现文档位于 `spec/asyncapi/view-v0.yaml`；`scripts/validate-protocols.mjs` 静态校验 schema/JSON/catalog 引用及 catalog 中可选的 `asyncapi`/`idl` 文件路径。`/view` 的 a11y 消息流尚未实现（仅协商 capability），可执行 schema/AsyncAPI 校验 runner 与共享二进制 golden-vector fixture runner 仍为 planned 后续项。任何协议字段变化必须同步更新 `packages/core/src/protocol.ts`（含 `SERVER_CAPABILITIES`、消息/能力常量）、本规范、Schema 与一致性用例；二进制帧格式变化同步 `spec/idl/view-frame-v0.md`，通道/消息变化同步 `spec/asyncapi/view-v0.yaml`。

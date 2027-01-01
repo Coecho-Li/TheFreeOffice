@@ -126,6 +126,10 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
   const [accountOpen, setAccountOpen] = useState(false);
   // Embedded ticket comes from the URL fragment and is exchanged once for a memory-only bearer.
   const embedTicketRef = useRef<string | null>(null);
+  const csrfRef = useRef("");
+  csrfRef.current = mode.kind === "server" || mode.kind === "host" ? mode.csrf : "";
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Keep the shell sized to the visual viewport (mobile soft keyboard / dynamic toolbars).
   useEffect(() => {
@@ -135,8 +139,22 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
     const update = () => {
       const height = vv ? vv.height : window.innerHeight;
       const top = vv ? vv.offsetTop : 0;
-      root.style.setProperty("--tfo-vvh", `${Math.round(height)}px`);
-      root.style.setProperty("--tfo-keyboard-inset", `${Math.round(Math.max(0, window.innerHeight - height - top))}px`);
+      // Floor avoids rounding a fractional visual viewport up past the root height,
+      // which would briefly show a viewport scrollbar and narrow every top bar.
+      const nextVvh = `${Math.max(0, Math.floor(height))}px`;
+      const nextInset = `${Math.round(Math.max(0, window.innerHeight - height - top))}px`;
+      if (root.style.getPropertyValue("--tfo-vvh") !== nextVvh) root.style.setProperty("--tfo-vvh", nextVvh);
+      if (root.style.getPropertyValue("--tfo-keyboard-inset") !== nextInset) {
+        root.style.setProperty("--tfo-keyboard-inset", nextInset);
+      }
+    };
+    let frame = 0;
+    const scheduleUpdate = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
     };
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target;
@@ -154,16 +172,17 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
       }, 260);
     };
     update();
-    vv?.addEventListener("resize", update);
-    vv?.addEventListener("scroll", update);
-    window.addEventListener("resize", update);
-    window.addEventListener("orientationchange", update);
+    vv?.addEventListener("resize", scheduleUpdate);
+    vv?.addEventListener("scroll", scheduleUpdate);
+    window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("orientationchange", scheduleUpdate);
     document.addEventListener("focusin", onFocusIn);
     return () => {
-      vv?.removeEventListener("resize", update);
-      vv?.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-      window.removeEventListener("orientationchange", update);
+      if (frame) window.cancelAnimationFrame(frame);
+      vv?.removeEventListener("resize", scheduleUpdate);
+      vv?.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("orientationchange", scheduleUpdate);
       document.removeEventListener("focusin", onFocusIn);
       root.style.removeProperty("--tfo-vvh");
       root.style.removeProperty("--tfo-keyboard-inset");
@@ -191,7 +210,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
         setMode({ kind: "embed", user: exch.user, bearer: exch.token, docId: exch.docId, permission: exch.permission });
       } catch (err) {
         embedTicketRef.current = null;
-        setError((err as Error).message);
+        setError(apiErrorMessage(err, tRef.current));
         setMode({ kind: "auth" });
       }
       return;
@@ -229,11 +248,19 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
         });
         const docRes = await jsonFetch<{ meta: ServerDoc }>("/api/embed/doc", { headers: { authorization: `Bearer ${mode.bearer}` } });
         if (cancelled) return;
+        const ticketProvider = async () => {
+          const fresh = await jsonFetch<{ ticket: string }>("/api/embed/ws-ticket", {
+            method: "POST",
+            headers: { authorization: `Bearer ${mode.bearer}`, "content-type": "application/json" },
+            body: "{}"
+          });
+          return { ticket: fresh.ticket, docId: mode.docId };
+        };
         const client = new ViewApiClient();
-        const connect = () => client.connect({ baseUrl: baseUrl(), ticket: ticketRes.ticket, docId: mode.docId });
+        const connect = () => client.connect({ baseUrl: baseUrl(), ticket: ticketRes.ticket, docId: mode.docId, ticketProvider });
         setOpenDoc({ client, connect, docId: docRes.meta.id, title: docRes.meta.title });
       } catch (err) {
-        setError((err as Error).message);
+        setError(apiErrorMessage(err, tRef.current));
       }
     })();
     return () => {
@@ -276,7 +303,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
       <div className={shellClass}>
         <main className="tfo-hub-loading">
           <span className="loading-spinner" aria-hidden="true" />
-          <p role="status">Loading TheFreeOffice…</p>
+          <p role="status">{t("loadingApp")}</p>
         </main>
       </div>
     );
@@ -293,6 +320,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
             <p role="alert" className="tfo-error">
               {t("unsupportedBrowser")}
             </p>
+            <small className="unsupported-details">{t("unsupportedBrowserDetails")}</small>
           </div>
         </main>
       </div>
@@ -435,6 +463,8 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
           locale={locale}
           title={openDoc.title}
           username={mode.user.username}
+          csrfToken={mode.csrf}
+          serverToolsAvailable={mode.kind === "server"}
           onClose={() => setOpenDoc(null)}
           onSave={openDoc.save}
         />
@@ -465,6 +495,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
         <HostHub
           t={t}
           csrf={mode.csrf}
+          getCsrf={() => csrfRef.current}
           shell={shell}
           onOpen={(state) => setOpenDoc(state)}
           onError={setError}
@@ -474,6 +505,7 @@ export function OfficeApp({ shell: shellPreference = "auto" }: OfficeAppProps) {
         <ServerHub
           t={t}
           csrf={mode.csrf}
+          getCsrf={() => csrfRef.current}
           shell={shell}
           onOpen={(state) => setOpenDoc(state)}
           onError={setError}
@@ -877,7 +909,12 @@ function AuthPanel({
     setTab("login");
   };
 
-  const features = [t("featureFree"), t("featureOffline"), t("featureCollab"), t("featureAi")];
+  const features: { label: string; hint?: string }[] = [
+    { label: t("featureFree"), hint: "LGPL-3.0-or-later" },
+    { label: t("featureOffline") },
+    { label: t("featureCollab") },
+    { label: t("featureAi") }
+  ];
   const showEmailLogin = Boolean(config?.methods.emailCode);
   const emailConfigured = Boolean(config?.emailConfigured);
   const registrationNeedsEmail = Boolean(config?.registration.requireEmailVerification);
@@ -925,11 +962,12 @@ function AuthPanel({
           <p className="auth-hero-sub">{t("authHeroSubtitle")}</p>
           <ul className="auth-feature-list">
             {features.map((f) => (
-              <li key={f}>
+              <li key={f.label}>
                 <span className="auth-check" aria-hidden="true">
                   <IconCheck size={14} />
                 </span>
-                {f}
+                {f.label}
+                {f.hint && <small className="auth-feature-hint">{f.hint}</small>}
               </li>
             ))}
           </ul>
@@ -1277,7 +1315,6 @@ function AuthPanel({
                                 placeholder={t("emailPlaceholder")}
                               />
                             </label>
-                            <p className="auth-hint">{t("authEmailCodeRequestHint")}</p>
                             {noticeEl}
                             {feedback}
                             <button type="submit" className="primary auth-submit" disabled={busy || retryCooldown > 0} aria-busy={busy}>
@@ -1422,7 +1459,7 @@ function HubSidebar({
           </span>
           <div>
             <strong>{storageLabel}</strong>
-            <span>{count} {t("files")}</span>
+            <span>{t("fileCount", { count })}</span>
           </div>
         </div>
       </div>
@@ -1482,6 +1519,7 @@ function DocKindBadge({ kind, t }: { kind: DocKind; t: (k: string) => string }) 
 function ServerHub({
   t,
   csrf,
+  getCsrf,
   shell,
   onOpen,
   onError,
@@ -1489,6 +1527,7 @@ function ServerHub({
 }: {
   t: (k: string, v?: Record<string, string | number>) => string;
   csrf: string;
+  getCsrf: () => string;
   shell: "desktop" | "mobile";
   onOpen: (s: OpenState) => void;
   onError: (s: string) => void;
@@ -1518,9 +1557,9 @@ function ServerHub({
       const res = await jsonFetch<{ docs: DocSummary[] }>("/api/docs");
       setDocs(res.docs);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
-  }, [onError]);
+  }, [onError, t]);
 
   useEffect(() => {
     refresh();
@@ -1539,7 +1578,7 @@ function ServerHub({
       await refresh();
       await openDoc(res.doc);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -1558,21 +1597,29 @@ function ServerHub({
         headers: { "x-csrf-token": csrf },
         body: "{}"
       });
+      const ticketProvider = async () => {
+        const fresh = await jsonFetch<{ ticket: string }>(`/api/docs/${encodeURIComponent(doc.id)}/view-ticket`, {
+          method: "POST",
+          headers: { "x-csrf-token": getCsrf() },
+          body: "{}"
+        });
+        return { ticket: fresh.ticket, docId: doc.id };
+      };
       const client = new ViewApiClient();
-      const connect = () => client.connect({ baseUrl: baseUrl(), ticket: ticket.ticket, docId: doc.id });
+      const connect = () => client.connect({ baseUrl: baseUrl(), ticket: ticket.ticket, docId: doc.id, ticketProvider });
       onOpen({ client, connect, docId: doc.id, title: doc.title });
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
   };
 
   const remove = async (doc: DocSummary) => {
-    if (!window.confirm(`Delete "${doc.title}"?`)) return;
+    if (!window.confirm(t("deleteDocumentConfirm", { title: doc.title }))) return;
     try {
       await jsonFetch(`/api/docs/${encodeURIComponent(doc.id)}`, { method: "DELETE", headers: { "x-csrf-token": csrf } });
       await refresh();
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
   };
 
@@ -1590,7 +1637,7 @@ function ServerHub({
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
   };
 
@@ -1609,7 +1656,7 @@ function ServerHub({
       await refresh();
       await openDoc(res.doc);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -1625,11 +1672,11 @@ function ServerHub({
         headers: { "x-csrf-token": csrf },
         body: JSON.stringify({ username: shareName, permission: sharePerm })
       });
-      setShareMsg(t("sharedFiles"));
+      setShareMsg(t("shareDone"));
       setShareName("");
       await refresh();
     } catch (err) {
-      setShareMsg((err as Error).message);
+      setShareMsg(apiErrorMessage(err, t));
     }
   };
 
@@ -1651,7 +1698,7 @@ function ServerHub({
         <header className="hub-header">
           <div>
             <h1>{t("files")}</h1>
-            <p className="tfo-muted hub-subtitle">{t("storageServer")} · {docs.length} {t("recent")}</p>
+            <p className="tfo-muted hub-subtitle">{t("hubSubtitle", { storage: t("storageServer"), count: docs.length })}</p>
           </div>
           <div className="hub-header-actions">
             <div className="hub-search">
@@ -1699,14 +1746,14 @@ function ServerHub({
         <section aria-label={t("recentDocuments")}>
           <div className="section-head">
             <h2>{t("recentDocuments")}</h2>
-            <span className="section-count">{visibleDocs.length}</span>
+            {(query.trim() || filter !== "all") && <span className="section-count">{visibleDocs.length}</span>}
           </div>
           {visibleDocs.length === 0 ? (
             <div className="hub-empty">
               <span className="hub-empty-icon" aria-hidden="true">
                 <IconFolder size={34} />
               </span>
-              <p>{docs.length === 0 ? t("noDocuments") : t("noCommands")}</p>
+              <p>{docs.length === 0 && !query.trim() ? t("noDocuments") : t("noSearchResults")}</p>
             </div>
           ) : (
             <ul className="doc-list">
@@ -1727,7 +1774,7 @@ function ServerHub({
                       <DocKindBadge kind={d.kind} t={t} />
                     </div>
                     <p className="doc-card-meta">
-                      rev {d.rev} · {new Date(d.updatedAt).toLocaleString()}
+                      {t("lastModified", { time: new Date(d.updatedAt).toLocaleString() })}
                     </p>
                     <div className="doc-card-actions">
                       <button type="button" className="primary small" onClick={() => void openDoc(d)}>
@@ -1761,7 +1808,7 @@ function ServerHub({
             </ul>
           )}
         </section>
-        {shell === "mobile" && <p className="tfo-muted mobile-note">Mobile shell · shared core</p>}
+        {shell === "mobile" && <p className="tfo-muted mobile-note">{t("mobileShellSharedCore")}</p>}
 
         {shareDoc && (
           <div className="tfo-dialog-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShareDoc(null); }}>
@@ -1822,6 +1869,7 @@ interface LocalFile {
 function HostHub({
   t,
   csrf,
+  getCsrf,
   shell,
   onOpen,
   onError,
@@ -1829,6 +1877,7 @@ function HostHub({
 }: {
   t: (k: string, v?: Record<string, string | number>) => string;
   csrf: string;
+  getCsrf: () => string;
   shell: "desktop" | "mobile";
   onOpen: (s: OpenState) => void;
   onError: (s: string) => void;
@@ -1847,23 +1896,31 @@ function HostHub({
       const res = await jsonFetch<{ files: LocalFile[] }>("/host/files");
       setFiles(res.files);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
-  }, [onError]);
+  }, [onError, t]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
   const openTicket = async (payload: { docId: string; title: string; ticket: string }) => {
+    const ticketProvider = async () => {
+      const fresh = await jsonFetch<{ ticket: string; docId?: string }>("/host/files/ticket", {
+        method: "POST",
+        headers: { "x-csrf-token": getCsrf() },
+        body: JSON.stringify({ docId: payload.docId })
+      });
+      return { ticket: fresh.ticket, docId: fresh.docId ?? payload.docId };
+    };
     const client = new ViewApiClient();
-    const connect = () => client.connect({ baseUrl: baseUrl(), ticket: payload.ticket, docId: payload.docId });
+    const connect = () => client.connect({ baseUrl: baseUrl(), ticket: payload.ticket, docId: payload.docId, ticketProvider });
     onOpen({
       client,
       connect,
       docId: payload.docId,
       title: payload.title,
-      save: () => jsonFetch("/host/files/save", { method: "POST", headers: { "x-csrf-token": csrf }, body: JSON.stringify({ docId: payload.docId }) })
+      save: () => jsonFetch("/host/files/save", { method: "POST", headers: { "x-csrf-token": getCsrf() }, body: JSON.stringify({ docId: payload.docId }) })
     });
   };
 
@@ -1881,7 +1938,7 @@ function HostHub({
       await refresh();
       await openTicket(res);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -1902,17 +1959,17 @@ function HostHub({
       });
       await openTicket(res);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
   };
 
   const removeFile = async (file: LocalFile) => {
-    if (!window.confirm(`Delete "${file.name}"?`)) return;
+    if (!window.confirm(t("deleteFileConfirm", { name: file.name }))) return;
     try {
       await jsonFetch("/host/files/delete", { method: "POST", headers: { "x-csrf-token": csrf }, body: JSON.stringify({ path: file.path }) });
       await refresh();
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     }
   };
 
@@ -1931,7 +1988,7 @@ function HostHub({
       await refresh();
       await openTicket(res);
     } catch (err) {
-      onError((err as Error).message);
+      onError(apiErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
@@ -1955,7 +2012,8 @@ function HostHub({
           <div>
             <h1>{t("localFiles")}</h1>
             <p className="tfo-muted hub-subtitle">
-              {t("storageLocal")} · <span className="tfo-badge offline-badge">{t("offline")}</span>
+              {t("hubSubtitle", { storage: t("storageLocal"), count: files.length })} ·{" "}
+              <span className="tfo-badge offline-badge">{t("offline")}</span>
             </p>
           </div>
           <div className="hub-header-actions">
@@ -2004,14 +2062,14 @@ function HostHub({
         <section aria-label={t("recentDocuments")}>
           <div className="section-head">
             <h2>{t("recentDocuments")}</h2>
-            <span className="section-count">{visibleFiles.length}</span>
+            {(query.trim() || filter !== "all") && <span className="section-count">{visibleFiles.length}</span>}
           </div>
           {visibleFiles.length === 0 ? (
             <div className="hub-empty">
               <span className="hub-empty-icon" aria-hidden="true">
                 <IconFolder size={34} />
               </span>
-              <p>{files.length === 0 ? t("noDocuments") : t("noCommands")}</p>
+              <p>{files.length === 0 && !query.trim() ? t("noDocuments") : t("noSearchResults")}</p>
             </div>
           ) : (
             <ul className="doc-list">
@@ -2048,7 +2106,7 @@ function HostHub({
             </ul>
           )}
         </section>
-        {shell === "mobile" && <p className="tfo-muted mobile-note">Mobile shell · local engine via host gateway</p>}
+        {shell === "mobile" && <p className="tfo-muted mobile-note">{t("mobileShellHostGateway")}</p>}
       </main>
     </div>
   );

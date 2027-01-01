@@ -284,6 +284,8 @@ export const DOCUMENT_COMMAND_KINDS = [
   "pdf.deletePage",
   "pdf.movePage",
   "doc.setTitle",
+  "doc.find",
+  "doc.replace",
   "undo",
   "redo"
 ] as const;
@@ -300,11 +302,95 @@ export interface InputCommand {
   attribution?: AiAttribution;
 }
 
+export interface FindCommandPayload {
+  query: string;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  useRegex?: boolean;
+  /** Maximum number of matches returned in `matches` (1..5000, default 1000). */
+  limit?: number;
+  /** Zero-based desired active match; defaults to 0. */
+  matchIndex?: number;
+  /** Navigation hint used when resolving the active match index; defaults to "next". */
+  direction?: "next" | "previous";
+}
+
+export interface ReplaceCommandPayload extends FindCommandPayload {
+  replacement?: string;
+  /** Replace all occurrences in one atomic transaction; defaults to false. */
+  all?: boolean;
+}
+
 export interface ChangedRange {
   targetId?: string;
   offset?: number;
   length?: number;
 }
+
+export type FindMatchField = "text" | "title" | "body" | "notes";
+
+/** Stable location of one semantic find match (UTF-16 offset/length inside the target text field). */
+export interface FindMatchLocation {
+  /** Writer block id, Calc cell key `${row},${col}`, Impress slide id or PDF page id. */
+  targetId: string;
+  /** Text field inside the target; defaults to "text" for Writer/Calc/PDF and table cells. */
+  field?: FindMatchField;
+  /** Table cell row (Writer table blocks) or Calc cell row. */
+  row?: number;
+  /** Table cell column (Writer table blocks) or Calc cell column. */
+  col?: number;
+  offset: number;
+  length: number;
+}
+
+export interface FindMatch extends FindMatchLocation {
+  text: string;
+}
+
+export interface FindOptions {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  useRegex: boolean;
+}
+
+/** Engine guarantees for the find/replace options actually applied to a result. */
+export interface FindCapabilities {
+  regex: boolean;
+  wholeWord: boolean;
+  caseSensitive: boolean;
+}
+
+export interface FindResult {
+  kind: "find";
+  query: string;
+  matches: FindMatch[];
+  /** Total number of matches in the document before `limit` truncation. */
+  match_count: number;
+  /** Active match index into `matches`, resolved from `matchIndex`/`direction`. */
+  active_index: number;
+  truncated: boolean;
+  options: FindOptions;
+  capabilities: FindCapabilities;
+  rev: number;
+}
+
+export interface ReplaceResult {
+  kind: "replace";
+  query: string;
+  replacement: string;
+  /** Number of occurrences actually replaced by this transaction. */
+  replaced: number;
+  /** Total number of matches found before replacement. */
+  match_count: number;
+  /** Replaced match locations (pre-replacement offsets), capped by `limit`. */
+  matches: FindMatch[];
+  truncated: boolean;
+  options: FindOptions;
+  capabilities: FindCapabilities;
+  rev: number;
+}
+
+export type DocumentCommandResult = FindResult | ReplaceResult;
 
 export interface AckMessage {
   type: "ack";
@@ -312,6 +398,8 @@ export interface AckMessage {
   status: "ok" | "rejected";
   rev?: number;
   seq?: number;
+  /** Additive v0 minor 1 result payload for doc.find and doc.replace. */
+  result?: DocumentCommandResult;
   error?: ProtocolError;
 }
 

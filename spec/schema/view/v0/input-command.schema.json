@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://thefreeoffice.org/spec/schema/view/v0/input-command.schema.json",
   "title": "TheFreeOffice View API v0 input.command",
-  "description": "Semantic document mutation command (v0.1: 38 command kinds). AI edits use the same envelope and command set as user edits; attribution is optional metadata and the server derives the actual author from the authenticated account. payload stays an open object for forward compatibility; writer.setPageSetup, the five Writer page/section commands and all existing commands enforce their payload rules in packages/core/src/document.ts and packages/core/src/page-setup.ts.",
+  "description": "Semantic document command (v0.1: 40 command kinds). AI edits use the same envelope and command set as user edits; attribution is optional metadata and the server derives the actual author from the authenticated account. payload stays an open object for forward compatibility; writer.setPageSetup and the Writer page/section commands enforce their payload rules in packages/core/src/document.ts and packages/core/src/page-setup.ts, while doc.find/doc.replace validate find options, matchIndex/limit and regular expressions in packages/core/src/document.ts.",
   "type": "object",
   "required": [
     "view_id",
@@ -68,12 +68,15 @@
         "pdf.deletePage",
         "pdf.movePage",
         "doc.setTitle",
+        "doc.find",
+        "doc.replace",
         "undo",
         "redo"
       ]
     },
     "payload": {
-      "type": "object"
+      "type": "object",
+      "description": "Command payload; doc.find is read-only and doc.replace returns an additive result on ack (see ack.schema.json)."
     },
     "attribution": {
       "description": "Content attribution requested by the client. \"user\" (default) records the editing account; \"ai\" records the non-account pseudo identity ${username}_AI. Clients may only select this for the authenticated user; AI model output cannot change the user's local attribution setting.",
@@ -84,5 +87,160 @@
       "default": "user"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "findOptions": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Literal text or regular expression when useRegex is true; empty query yields 0 matches.",
+          "maxLength": 4096
+        },
+        "caseSensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "wholeWord": {
+          "type": "boolean",
+          "default": false,
+          "description": "Unicode-aware whole-word check on the matched text boundaries ([\\p{L}\\p{N}_] are word characters)."
+        },
+        "useRegex": {
+          "type": "boolean",
+          "default": false,
+          "description": "Optional capability; invalid patterns reject with E_INVALID_PATTERN."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 1000,
+          "description": "Maximum matches returned in result.matches (match_count still reports all matches before truncation)."
+        },
+        "matchIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based active match index (find) or single-match replacement target; wraps modulo match_count when out of range."
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "next",
+            "previous"
+          ],
+          "default": "next",
+          "description": "Navigation hint when matchIndex is omitted: next selects the first match, previous selects the last match."
+        }
+      }
+    },
+    "findPayload": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/findOptions"
+        }
+      ]
+    },
+    "replacePayload": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Literal text or regular expression when useRegex is true; empty query is a no-op replacement.",
+          "maxLength": 4096
+        },
+        "replacement": {
+          "type": "string",
+          "default": "",
+          "description": "Plain-text replacement; regex capture expansion is not applied in the reference engine.",
+          "maxLength": 100000
+        },
+        "caseSensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "wholeWord": {
+          "type": "boolean",
+          "default": false
+        },
+        "useRegex": {
+          "type": "boolean",
+          "default": false
+        },
+        "all": {
+          "type": "boolean",
+          "default": false,
+          "description": "Replace every match in one undoable transaction; false replaces only matchIndex."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 1000
+        },
+        "matchIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based match to replace when all is false."
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "next",
+            "previous"
+          ],
+          "default": "next",
+          "description": "When matchIndex is omitted and direction is previous, replaces the last match."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "doc.find"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/findPayload"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "doc.replace"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/replacePayload"
+          }
+        }
+      }
+    }
+  ]
 }

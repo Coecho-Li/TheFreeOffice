@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { useEffect, useRef } from "react";
-import type { DocData, Permission } from "@tfo/core";
+import { t as translate, type DocData, type Locale, type Permission } from "@tfo/core";
 
 export interface EditorCanvasProps {
   doc: DocData;
@@ -118,7 +118,7 @@ export function EditorCanvas({ doc, width = 820, height = 620, zoom = 1, selecte
         ctx.strokeRect(margin, y, width - margin * 2, 160);
         ctx.fillStyle = ink;
         ctx.font = font(24, true);
-        ctx.fillText(s.title || `Slide ${i + 1}`, margin + 24, y + 24);
+        ctx.fillText(s.title || translate(locale as Locale, "editorCanvasSlide", { index: i + 1 }), margin + 24, y + 24);
         ctx.font = font(16);
         const lines = wrapText(ctx, s.body, width - margin * 2 - 48).slice(0, 4);
         let ly = y + 68;
@@ -130,7 +130,7 @@ export function EditorCanvas({ doc, width = 820, height = 620, zoom = 1, selecte
       });
       if (slides.length === 0) {
         ctx.font = font(16);
-        ctx.fillText(locale.startsWith("zh") ? "暂无幻灯片" : "No slides", margin, margin);
+        ctx.fillText(translate(locale as Locale, "editorCanvasNoSlides"), margin, margin);
       }
     } else {
       let y = margin;

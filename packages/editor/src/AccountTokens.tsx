@@ -177,6 +177,14 @@ export function AccountTokens({
                 <span>{t("tokensScopeApi")}</span>
               </label>
             </div>
+            <p className="account-hint">
+              {t("tokensScopesHint", {
+                webdav: t("tokensScopeWebdav"),
+                webdavHint: t("tokensScopeWebdavHint"),
+                api: t("tokensScopeApi"),
+                apiHint: t("tokensScopeApiHint")
+              })}
+            </p>
           </fieldset>
           <div className="account-actions">
             <button type="submit" className="primary small" disabled={creating} aria-busy={creating}>
@@ -229,7 +237,13 @@ export function AccountTokens({
                         {statusLabel}
                       </span>
                       {token.scopes.map((scope) => (
-                        <span key={scope} className="tfo-badge">{scope}</span>
+                        <span key={scope} className="tfo-badge">
+                          {scope === "webdav"
+                            ? t("tokensScopeWebdav")
+                            : scope === "api"
+                              ? t("tokensScopeApi")
+                              : scope}
+                        </span>
                       ))}
                     </div>
                     <span className="account-muted">
@@ -237,9 +251,8 @@ export function AccountTokens({
                       {" · "}
                       {token.lastUsedAt
                         ? t("tokensLastUsed", { date: formatDateTime(token.lastUsedAt, locale) })
-                        : `${t("tokensLastUsed", { date: t("tokensNone") })}`}
+                        : t("tokensNeverUsed")}
                       {token.expiresAt ? ` · ${t("tokensExpires", { date: formatDateTime(token.expiresAt, locale) })}` : ""}
-                      {token.revokedAt ? ` · ${t("tokensRevoked")}` : ""}
                     </span>
                   </div>
                   {!revoked && !expired && (

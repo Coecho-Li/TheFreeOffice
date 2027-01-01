@@ -41,14 +41,17 @@
   详情/修改/删除、角色与禁用管理、配额覆盖、密码重置（不传 `newPassword` 时生成临时
   密码仅返回一次）。禁止删除自己，保护最后一个活跃管理员（`E_LAST_ADMIN`）；禁用用户、
   修改角色或重置密码会撤销/轮换会话并关闭该用户的 WS 连接。`/api/admin/audit` 支持按
-  action/actor/outcome/limit 过滤。
+  action/actor/outcome/limit 过滤。管理员邮件/SMTP 管理：`GET/PATCH/PUT/DELETE
+  /api/admin/mail`、`POST /api/admin/mail/reset`、`POST /api/admin/mail/test`；SMTP 密码经
+  `encryptSecret` 加密存储且只写/不返回，运行时动态优先于 env/outbox；测试接口按 IP 限流
+  10 次/分钟并审计（不含凭据）。
 - 禁用账号（`users.disabled=1`）：Cookie 请求撤销会话并返回 403 `E_USER_DISABLED`；
   密码/邮箱码/恢复码/TOTP/Passkey/OIDC 登录、PAT、嵌入 ticket/bearer、WebDAV Basic 均拒绝。
 - 审计：登录成功/失败、邮箱码、TOTP、Passkey、会话撤销、改密、token、账号设置、头像、
   admin 操作等写入 `dataDir/audit.jsonl`；不记录密码、明文 token、验证码、TOTP secret 或
   文档内容。
-- 限流：内存 `RateLimiter` 覆盖注册、邮件验证码、登录/TOTP、Passkey、头像与既有 ticket/
-  上传/导出；跨实例限流不在 v0 范围内。
+- 限流：内存 `RateLimiter` 覆盖注册、邮件验证码、登录/TOTP、Passkey、头像、admin 邮件测试
+  与既有 ticket/上传/导出；跨实例限流不在 v0 范围内。
 
 ### 令牌与静态数据
 
@@ -77,9 +80,10 @@ v0 使用 `better-sqlite3`（同步 API，Node 内置 `node:sqlite` 不使用）
 | `TFO_DATABASE_PATH` / `TFO_DB_PATH` | SQLite 文件路径（优先于 `TFO_DATABASE_URL`） |
 | `TFO_DATABASE_URL` | v0 仅支持 `sqlite:` / `sqlite://` 文件 URL；非 sqlite URL 启动报错 |
 | `TFO_SECRET_KEY` | 推荐显式配置的服务端密钥材料；未设置时回退到 `TFO_CONNECTOR_SECRET` |
-| `TFO_SMTP_URL` | `smtp://` 或 `smtps://[user:pass@]host[:port]`，纯 Node `net`/`tls` 实现 |
-| `TFO_EMAIL_OUTBOX_DIR` | 开发/测试用 JSONL outbox（`outbox.jsonl`），优先于 SMTP |
-| `TFO_EMAIL_FROM` | 发件人地址/显示名 |
+| `TFO_SMTP_URL` | `smtp://` 或 `smtps://[user:pass@]host[:port]`，纯 Node `net`/`tls` 实现（管理员 SMTP 配置禁用/未配置时作为回退） |
+| `TFO_EMAIL_OUTBOX_DIR` | 开发/测试用 JSONL outbox（`outbox.jsonl`）；运行时优先级：管理员 SMTP 配置 > outbox > `TFO_SMTP_URL` > 未配置 |
+| `TFO_EMAIL_FROM` | 环境变量/outbox 模式的发件人地址/显示名（管理员 SMTP 使用自身的 `smtp.from`） |
+| `TFO_SMTP_TIMEOUT_MS` | SMTP 连接/认证/发送超时毫秒数（默认 15000） |
 | `TFO_QUOTA_BYTES` | 默认用户配额（初始 `settings.defaultQuotaBytes`，可被管理员修改） |
 | `TFO_PUBLIC_URL` | 外部访问 URL；同时用于 Origin 白名单与 Passkey RP ID |
 
@@ -100,7 +104,7 @@ SQLite 路径创建新 schema 并写入运行态默认设置；请初始化新�
 | `pats` | `id` PK、`user_id` FK CASCADE、`label`、`hash` UNIQUE、`scopes` JSON、`created_at/expires_at/last_used_at/revoked_at` |
 | `connectors` | `instance_uuid` PK、加密 `secret`、`origins` JSON、`created_at` |
 | `links` | Nextcloud 账号映射，`(connector_uuid, nextcloud_uid)` PK、`user_id` FK CASCADE |
-| `settings` | 单行 `id=1`，`data` JSON（注册开关、默认配额、登录方式开关）、`updated_at` |
+| `settings` | 单行 `id=1`，`data` JSON（注册开关、默认配额、登录方式开关、SMTP 配置与加密密码字段）、`updated_at` |
 | `passkeys` | `id` PK、`user_id` FK CASCADE、`credential_id`、`credential_id_hash` UNIQUE、`public_key_cose`、`alg`、`sign_count`、`name`、`transports` JSON、`created_at/last_used_at` |
 | `recovery_codes` | `(user_id, hash)` PK、`user_id` FK CASCADE、`created_at`、`used_at` |
 | `pending_registrations` | `email` PK NOCASE、`username`、`password_hash`、`display_name`、`created_at/expires_at` |
@@ -153,11 +157,14 @@ pending_registrations 与 passkey_challenges 按邮箱或 challenge 存储，不
 
 - 生产必须显式设置独立的 `TFO_SECRET_KEY` 并通过 0600 文件/密钥管理注入，避免与
   `TFO_CONNECTOR_SECRET` 复用默认开发值；密钥轮换会使用户需重新登录、TOTP/connector
-  密文需重加密或重置（v0 未实现 `kid` 轮换）。
+  密文需重加密或重置（v0 未实现 `kid` 轮换）；管理员 SMTP 密码同样由该密钥加密
+  （`encryptSecret`/`decryptSecret`，context `tfo-smtp-v1`），轮换后需在管理页重新保存。
 - 首次启动管理员为第一个注册用户（`role=admin`）；生产应尽快注册管理员并在
   `/api/admin/settings` 关闭公开注册或开启邮箱验证。
-- 邮件发送失败返回 502 `E_EMAIL_SEND_FAILED` 并清理未完成的验证码/待验证注册；
-  未配置邮件服务时注册验证、改邮箱与邮件码登录返回 400 `E_EMAIL_NOT_CONFIGURED`。
+- 邮件发送按安全分类返回错误（不泄露凭据/原始异常）：未配置 400 `E_EMAIL_NOT_CONFIGURED`、
+  收件人非法 400 `E_EMAIL_INVALID`、连接失败 502 `E_EMAIL_CONNECT_FAILED`、认证失败 502
+  `E_EMAIL_AUTH_FAILED`、发送失败 502 `E_EMAIL_SEND_FAILED`、超时 504 `E_EMAIL_TIMEOUT`；
+  失败时清理未完成的验证码/待验证注册。
 - SQLite 备份需同时处理 `tfo.db`、`tfo.db-wal`、`tfo.db-shm`（或使用在线备份 API）；
   单实例 WAL 足够支撑开发/小规模部署，多实例请迁移到上述数据库方案。
 - 安全边界沿用 `server-security.md`：Cookie+CSRF、PAT、嵌入 Bearer、WS ticket 分层不

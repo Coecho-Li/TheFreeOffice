@@ -658,7 +658,7 @@ test("DocSession undo/redo round-trips new page and section commands", () => {
 });
 
 test("AI allowlist, guide and agent filtering cover the page format commands", () => {
-  assert.equal(DOCUMENT_COMMAND_KINDS.length, 38);
+  assert.equal(DOCUMENT_COMMAND_KINDS.length, 40);
   assert.deepEqual([...AI_DOCUMENT_COMMAND_KINDS], [...DOCUMENT_COMMAND_KINDS]);
   const newKinds = [
     "writer.setHeaderFooter",

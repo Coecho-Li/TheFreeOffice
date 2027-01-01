@@ -5,7 +5,7 @@
  * command palette and status bar.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   applyCommand,
   autoSumFormula,
@@ -15,6 +15,7 @@ import {
   COLUMN_GAP_MIN_MM,
   exportDocument,
   exportOfficeFile,
+  findDocument,
   FIRST_SECTION_ID,
   FOOTER_DISTANCE_MAX_MM,
   FOOTER_DISTANCE_MIN_MM,
@@ -44,6 +45,8 @@ import {
   type DocData,
   type DocKind,
   type ExportFormat,
+  type FindMatch,
+  type FindResult,
   type GutterPosition,
   type HeaderFooterFieldName,
   type HeaderFooterParagraph,
@@ -62,6 +65,7 @@ import {
   type WriterSectionStartType
 } from "@tfo/core";
 import { A11yMirror } from "./A11yMirror.tsx";
+import { actionErrorMessage } from "./account.ts";
 import { AiSidebar } from "./AiSidebar.tsx";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu.tsx";
 import { DocumentSurface, colName, paginateWriter } from "./DocumentSurface.tsx";
@@ -75,6 +79,7 @@ import {
   IconAlignRight,
   IconBold,
   IconCalc,
+  IconCase,
   IconCheck,
   IconChevronLeft,
   IconClose,
@@ -103,6 +108,7 @@ import {
   IconPrint,
   IconRedo,
   IconRefresh,
+  IconRegex,
   IconSave,
   IconSearch,
   IconSelectAll,
@@ -115,6 +121,7 @@ import {
   IconTrash,
   IconUnderline,
   IconUndo,
+  IconWholeWord,
   IconWriter
 } from "./icons.tsx";
 
@@ -128,6 +135,25 @@ export interface EditorWorkspaceProps {
   onClose?: () => void;
   title?: string;
   username?: string;
+  /** CSRF token for same-origin server web-tool proxy requests. */
+  csrfToken?: string;
+  /** True only when the server AI tools proxy routes are available (server mode). */
+  serverToolsAvailable?: boolean;
+}
+
+function isConnectionLossError(err: unknown): boolean {
+  const code = (err as { code?: string } | null | undefined)?.code;
+  return code === "E_DISCONNECTED" || code === "E_CONNECT_TIMEOUT" || code === "E_REQUEST_TIMEOUT" || code === "E_TIMEOUT";
+}
+
+function findRegexErrorMessage(err: unknown, t: (key: string) => string): string {
+  const raw = err as { message?: unknown } | null | undefined;
+  const message = err instanceof Error ? err.message : typeof raw?.message === "string" ? raw.message : String(err ?? "");
+  if (message.includes("exceeds")) return t("findRegexTooLong");
+  if (message.includes("backreferences")) return t("findRegexBackreference");
+  if (message.includes("Nested quantifiers")) return t("findRegexNestedQuantifier");
+  if (message.includes("Quantified alternation")) return t("findRegexAlternation");
+  return t("findRegexInvalid");
 }
 
 type RibbonTab = "file" | "home" | "insert" | "layout" | "review" | "view";
@@ -560,7 +586,7 @@ function RibbonColor({
   );
 }
 
-export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username }: EditorWorkspaceProps) {
+export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onClose, title, username, csrfToken, serverToolsAvailable }: EditorWorkspaceProps) {
   const [doc, setDoc] = useState<DocData | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
@@ -580,6 +606,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [replaceQuery, setReplaceQuery] = useState("");
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [findIndex, setFindIndex] = useState(0);
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findWholeWord, setFindWholeWord] = useState(false);
+  const [findRegex, setFindRegex] = useState(false);
+  const [findResult, setFindResult] = useState<FindResult | null>(null);
+  const [findError, setFindError] = useState("");
+  const [findPending, setFindPending] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [presentIndex, setPresentIndex] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -587,6 +619,8 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const [selectedSectionId, setSelectedSectionId] = useState<string>(FIRST_SECTION_ID);
   const [newSectionStartType, setNewSectionStartType] = useState<WriterSectionStartType>("nextPage");
   const [commandFeedback, setCommandFeedback] = useState<{ tone: "error" | "status"; message: string } | null>(null);
+  const [manualReconnecting, setManualReconnecting] = useState(false);
+  const manualReconnectRef = useRef(false);
   const isCompactRibbon = useCompactRibbon();
   const [pageSettingsOpen, setPageSettingsOpen] = useState(false);
   const pageSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -597,12 +631,17 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const zoomAnchorRef = useRef<{ fx: number; fy: number; clientX: number; clientY: number } | null>(null);
   const openContextMenuRef = useRef<(x: number, y: number, target: EventTarget | null) => void>(() => {});
   const longPressCancelRef = useRef<() => void>(() => {});
   const suppressClickRef = useRef(false);
   const suppressContextMenuRef = useRef(false);
   const lastPointerTypeRef = useRef("mouse");
   const findReturnRef = useRef<HTMLElement | null>(null);
+  const findSeqRef = useRef(0);
+  const findActiveRef = useRef<FindMatch | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -620,6 +659,20 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     window.clearTimeout(commandFeedbackTimer.current);
     commandFeedbackTimer.current = window.setTimeout(() => setCommandFeedback(null), tone === "error" ? 6000 : 2400);
   }, []);
+
+  const reconnectNow = useCallback(async () => {
+    if (manualReconnectRef.current) return;
+    manualReconnectRef.current = true;
+    setManualReconnecting(true);
+    try {
+      await client.manualReconnect();
+    } catch (err) {
+      console.error("manual reconnect failed", err);
+    } finally {
+      manualReconnectRef.current = false;
+      setManualReconnecting(false);
+    }
+  }, [client]);
 
   useEffect(() => {
     return () => {
@@ -657,7 +710,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           .then((snap) => setDoc(snap.data))
           .catch(() => undefined);
       } else if (ack.status === "rejected") {
-        showToast(ack.error?.message ?? t("saveStatusError"));
+        showToast(ack.error ? actionErrorMessage(ack.error, t) : t("saveStatusError"));
         client
           .sync()
           .then((snap) => setDoc(snap.data))
@@ -674,10 +727,33 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       ? t("connected")
       : connState === "readonly"
         ? t("readonly")
-        : connState === "reconnecting" || connState === "connecting"
+        : connState === "reconnecting"
           ? t("reconnecting")
-          : t("disconnected");
-  const readonly = permission === "viewer";
+          : connState === "connecting"
+            ? t("connecting")
+            : t("disconnected");
+  const saveStatusLabel =
+    saveState === "saving"
+      ? t("saveStatusSaving")
+      : saveState === "error"
+        ? t("saveStatusError")
+        : saveState === "saved"
+          ? t("saveStatusSaved")
+          : t("autosaved");
+  const permissionReadonly = permission === "viewer";
+  const connectionDown = connState === "disconnected" || connState === "connecting" || connState === "reconnecting";
+  const readonly = permissionReadonly || connectionDown;
+  const reconnectBusy = manualReconnecting || connState === "connecting" || connState === "reconnecting";
+  const reconnectLabel = reconnectBusy
+    ? connState === "reconnecting" && !manualReconnecting
+      ? t("reconnecting")
+      : t("connecting")
+    : t("reconnect");
+  const connectionBannerText = connState === "disconnected" ? t("connectionDisconnected") : t("connectionLost");
+  const aiConnectionMessage = useCallback(() => t("aiConnectionDisconnected"), [t]);
+  const findReplaceVersion = client.capabilities?.find_replace;
+  const semanticFind =
+    (connState === "connected" || connState === "readonly") && typeof findReplaceVersion === "number" && findReplaceVersion >= 1;
   const writerSections: WriterSection[] = doc?.kind === "writer" ? doc.writer?.sections ?? [] : [];
   const selectedSection = writerSections.find((section) => section.id === selectedSectionId);
   const writerPage: ResolvedPageSetup = resolvePageSetup(
@@ -690,7 +766,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     (kind: string, payload: Record<string, unknown>) => {
       if (!doc || readonly) return;
       try {
-        setDoc((prev) => (prev ? applyCommand(prev, kind, payload).doc : prev));
+        applyCommand(doc, kind, payload);
       } catch (err) {
         console.error("command failed locally", err);
         return;
@@ -699,9 +775,22 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         client.sendCommand(kind, payload);
       } catch (err) {
         console.error("command send failed", err);
+        showCommandFeedback(
+          "error",
+          isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) })
+        );
+        return;
       }
+      setDoc((prev) => {
+        if (!prev) return prev;
+        try {
+          return applyCommand(prev, kind, payload).doc;
+        } catch {
+          return prev;
+        }
+      });
     },
-    [client, doc, readonly]
+    [client, doc, readonly, showCommandFeedback, t]
   );
 
   const runCommand = useCallback(
@@ -712,16 +801,14 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         try {
           client.sendCommand(kind, payload);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          showCommandFeedback("error", t("commandFailed", { message }));
+          showCommandFeedback("error", isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) }));
           return false;
         }
         setDoc(result.doc);
         if (successKey) showCommandFeedback("status", t(successKey));
         return true;
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        showCommandFeedback("error", t("commandFailed", { message }));
+        showCommandFeedback("error", isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) }));
         return false;
       }
     },
@@ -832,9 +919,13 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         if (inserted) client.sendCommand("text.insert", { targetId, offset: start, text: inserted });
       } catch (err) {
         console.error("text edit send failed", err);
+        showCommandFeedback(
+          "error",
+          isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) })
+        );
       }
     },
-    [client, doc, readonly]
+    [client, doc, readonly, showCommandFeedback, t]
   );
 
   const updateBlock = useCallback(
@@ -1066,8 +1157,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       pendingSync.current.add(id);
     } catch (err) {
       console.error("undo failed", err);
+      showCommandFeedback(
+        "error",
+        isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) })
+      );
     }
-  }, [client, doc, readonly]);
+  }, [client, doc, readonly, showCommandFeedback, t]);
 
   const doRedo = useCallback(() => {
     if (!doc || readonly) return;
@@ -1076,8 +1171,12 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       pendingSync.current.add(id);
     } catch (err) {
       console.error("redo failed", err);
+      showCommandFeedback(
+        "error",
+        isConnectionLossError(err) ? t("connectionLost") : t("commandFailed", { message: actionErrorMessage(err, t) })
+      );
     }
-  }, [client, doc, readonly]);
+  }, [client, doc, readonly, showCommandFeedback, t]);
 
   const commitTitle = () => {
     if (!doc || readonly) return;
@@ -1498,52 +1597,100 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
 
   /* ------------------------------- find ----------------------------------- */
 
-  const findMatches = useMemo(() => {
-    if (!doc || !findQuery.trim()) return [] as string[];
-    const q = findQuery.trim().toLowerCase();
-    if (doc.kind === "writer") {
-      return (doc.writer?.blocks ?? [])
-        .filter((b) => {
-          if (b.type === "table") return (b.rows ?? []).some((row) => row.some((cell) => cell.toLowerCase().includes(q)));
-          return b.text.toLowerCase().includes(q);
-        })
-        .map((b) => b.id);
-    }
-    if (doc.kind === "pdf") return (doc.pdf?.pages ?? []).filter((p) => p.text.toLowerCase().includes(q)).map((p) => p.id);
-    if (doc.kind === "impress") {
-      return (doc.impress?.slides ?? [])
-        .filter((s) => `${s.title}\n${s.body}\n${s.notes ?? ""}`.toLowerCase().includes(q))
-        .map((s) => s.id);
-    }
-    const cells = doc.calc?.sheet.cells ?? {};
-    return Object.entries(cells)
-      .filter(([, v]) => v.toLowerCase().includes(q))
-      .map(([k]) => k);
-  }, [doc, findQuery]);
+  useEffect(() => {
+    setFindError("");
+  }, [findQuery, findCaseSensitive, findWholeWord, findRegex]);
 
   useEffect(() => {
-    setFindIndex(0);
-  }, [findQuery]);
+    if (!findOpen || !findQuery) {
+      findSeqRef.current += 1;
+      setFindResult(null);
+      setFindError("");
+      setFindPending(false);
+      return;
+    }
+    const seq = ++findSeqRef.current;
+    const translate = tRef.current;
+    const payload: Record<string, unknown> = {
+      query: findQuery,
+      caseSensitive: findCaseSensitive,
+      wholeWord: findWholeWord,
+      useRegex: findRegex,
+      limit: 1000,
+      matchIndex: findIndex
+    };
+    if (semanticFind) {
+      setFindPending(true);
+      client
+        .requestCommand("doc.find", payload)
+        .then((ack) => {
+          if (seq !== findSeqRef.current) return;
+          const result = ack.result;
+          if (!result || result.kind !== "find") {
+            setFindResult(null);
+            setFindError(translate("findCapabilityUnavailable"));
+            setFindPending(false);
+            return;
+          }
+          setFindResult({ ...result, rev: ack.rev ?? result.rev });
+          setFindError("");
+          setFindPending(false);
+          if (result.match_count > 0 && result.active_index !== findIndex) setFindIndex(result.active_index);
+        })
+        .catch((err: unknown) => {
+          if (seq !== findSeqRef.current) return;
+          const e = err as { code?: string; message?: string };
+          setFindResult(null);
+          setFindPending(false);
+          if (e?.code === "E_INVALID_PATTERN") setFindError(findRegexErrorMessage(err, translate));
+          else if (isConnectionLossError(err)) setFindError(translate("connectionLost"));
+          else setFindError(translate("commandFailed", { message: actionErrorMessage(err, translate) }));
+        });
+      return;
+    }
+    if (!doc) return;
+    try {
+      const result = findDocument(doc, payload);
+      if (seq !== findSeqRef.current) return;
+      setFindResult({ ...result, rev });
+      setFindError("");
+      setFindPending(false);
+    } catch (err) {
+      if (seq !== findSeqRef.current) return;
+      const e = err as { code?: string; message?: string };
+      setFindResult(null);
+      setFindPending(false);
+      if (e?.code === "E_INVALID_PATTERN") setFindError(findRegexErrorMessage(err, translate));
+      else setFindError(translate("commandFailed", { message: actionErrorMessage(err, translate) }));
+    }
+  }, [findOpen, findQuery, findCaseSensitive, findWholeWord, findRegex, findIndex, doc, rev, semanticFind, client]);
+
+  const findMatches = findResult?.matches ?? [];
+  const findMatchTotal = findResult?.match_count ?? 0;
+  const findActiveIndex = findResult && findMatchTotal > 0 ? findResult.active_index : -1;
+  const activeFindMatch = findActiveIndex >= 0 ? (findMatches[findActiveIndex] ?? null) : null;
+  findActiveRef.current = activeFindMatch;
+  const activeFindKey = activeFindMatch
+    ? `${activeFindMatch.targetId}:${activeFindMatch.field ?? "text"}:${activeFindMatch.row ?? ""}:${activeFindMatch.col ?? ""}:${activeFindMatch.offset}:${activeFindMatch.length}`
+    : "";
+
+  useEffect(() => {
+    const match = findActiveRef.current;
+    if (!match || !doc) return;
+    setSelectedId(match.targetId);
+    const frame = requestAnimationFrame(() => {
+      const el = surfaceRef.current?.querySelector<HTMLElement>(".is-find-active");
+      el?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeFindKey, doc?.kind]);
 
   const jumpToFind = (dir: 1 | -1) => {
-    if (findMatches.length === 0) return;
-    const next = (findIndex + dir + findMatches.length) % findMatches.length;
+    const total = findResult?.truncated ? findMatches.length : findMatchTotal;
+    if (total === 0) return;
+    const current = findActiveIndex >= 0 ? findActiveIndex : findIndex;
+    const next = (((current % total) + dir) % total + total) % total;
     setFindIndex(next);
-    const id = findMatches[next]!;
-    setSelectedId(id);
-    requestAnimationFrame(() => {
-      const selector =
-        doc?.kind === "writer"
-          ? `[data-block-id="${id}"]`
-          : doc?.kind === "calc"
-            ? `[data-cell="${id}"]`
-            : doc?.kind === "impress"
-              ? `[data-slide-id="${id}"]`
-              : `[data-page-id="${id}"]`;
-      const el = surfaceRef.current?.querySelector<HTMLElement>(selector);
-      el?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      if (doc?.kind === "calc") el?.focus();
-    });
   };
 
   const openFind = () => {
@@ -1558,42 +1705,79 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const closeFind = () => {
     setFindOpen(false);
     setReplaceOpen(false);
+    setFindError("");
     const target = findReturnRef.current;
     findReturnRef.current = null;
     if (target && target.isConnected) requestAnimationFrame(() => target.focus());
   };
 
-  const replaceOccurrences = (text: string, needle: string, replacement: string): { text: string; count: number } => {
-    if (!needle) return { text, count: 0 };
-    const lower = text.toLowerCase();
-    const lowerNeedle = needle.toLowerCase();
-    let out = "";
-    let cursor = 0;
-    let count = 0;
-    let found = lower.indexOf(lowerNeedle, cursor);
-    while (found >= 0) {
-      out += text.slice(cursor, found) + replacement;
-      cursor = found + needle.length;
-      count++;
-      found = lower.indexOf(lowerNeedle, cursor);
+  const doReplace = async (all: boolean) => {
+    if (!doc || readonly || !findQuery) return;
+    const translate = tRef.current;
+    const activeIndex = findActiveIndex >= 0 ? findActiveIndex : findIndex;
+    const payload: Record<string, unknown> = {
+      query: findQuery,
+      replacement: replaceQuery,
+      caseSensitive: findCaseSensitive,
+      wholeWord: findWholeWord,
+      useRegex: findRegex,
+      all,
+      ...(all ? {} : { matchIndex: activeIndex })
+    };
+    if (semanticFind) {
+      try {
+        const ack = await client.requestCommand("doc.replace", payload);
+        const result = ack.result;
+        if (!result || result.kind !== "replace") {
+          showCommandFeedback("error", translate("commandFailed", { message: translate("findCapabilityUnavailable") }));
+          return;
+        }
+        if (result.replaced > 0) {
+          try {
+            setDoc((prev) => (prev ? applyCommand(prev, "doc.replace", payload).doc : prev));
+          } catch {
+            client
+              .sync()
+              .then((snap) => setDoc(snap.data))
+              .catch(() => undefined);
+          }
+        }
+        setFindError("");
+        if (all) setFindIndex(0);
+        showToast(translate("replaceDone", { count: result.replaced }));
+        return;
+      } catch (err) {
+        const e = err as { code?: string; message?: string };
+        const message = isConnectionLossError(err)
+          ? translate("connectionLost")
+          : e?.code === "E_INVALID_PATTERN"
+            ? findRegexErrorMessage(err, translate)
+            : translate("commandFailed", { message: actionErrorMessage(err, translate) });
+        setFindError(message);
+        showCommandFeedback("error", message);
+        return;
+      }
     }
-    if (count === 0) return { text, count: 0 };
-    return { text: out + text.slice(cursor), count };
-  };
-
-  const doReplace = (all: boolean) => {
-    if (!doc || readonly) return;
-    const needle = findQuery.trim();
-    if (!needle) return;
-    const replacement = replaceQuery;
-    const targetId = all ? "" : findMatches[findIndex] ?? "";
-    if (!all && !targetId) return;
+    // Offline / capability-unavailable fallback: apply the same reference semantics locally and mirror each
+    // field edit as primitive commands when a legacy connection is still available.
+    let applied: ReturnType<typeof applyCommand>;
+    try {
+      applied = applyCommand(doc, "doc.replace", payload);
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      const message = e?.code === "E_INVALID_PATTERN" ? findRegexErrorMessage(err, translate) : translate("commandFailed", { message: actionErrorMessage(err, translate) });
+      setFindError(message);
+      showCommandFeedback("error", message);
+      return;
+    }
+    const replaceResult = applied.result?.kind === "replace" ? applied.result : null;
+    if (!replaceResult) return;
+    const nextDoc = applied.doc;
     let working = doc;
     const queued: { kind: string; payload: Record<string, unknown> }[] = [];
-    let replaced = 0;
-    const emit = (kind: string, payload: Record<string, unknown>) => {
-      working = applyCommand(working, kind, payload).doc;
-      queued.push({ kind, payload });
+    const enqueue = (kind: string, cmdPayload: Record<string, unknown>) => {
+      working = applyCommand(working, kind, cmdPayload).doc;
+      queued.push({ kind, payload: cmdPayload });
     };
     const emitText = (id: string, nextText: string) => {
       const prev = blockText(working, id);
@@ -1608,139 +1792,147 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       }
       const removed = prevEnd - start;
       const inserted = nextText.slice(start, nextEnd);
-      if (removed > 0) emit("text.delete", { targetId: id, offset: start, length: removed });
-      if (inserted) emit("text.insert", { targetId: id, offset: start, text: inserted });
+      if (removed > 0) enqueue("text.delete", { targetId: id, offset: start, length: removed });
+      if (inserted) enqueue("text.insert", { targetId: id, offset: start, text: inserted });
     };
-
-    if (doc.kind === "writer") {
+    if (doc.kind === "writer" && nextDoc.kind === "writer") {
+      const nextBlocks = new Map((nextDoc.writer?.blocks ?? []).map((block) => [block.id, block]));
       for (const block of doc.writer?.blocks ?? []) {
-        if (!all && block.id !== targetId) continue;
-        if (block.type === "table") {
-          const rows = block.rows ?? [];
-          let done = false;
-          for (let r = 0; r < rows.length && !done; r++) {
-            const row = rows[r]!;
-            for (let c = 0; c < row.length && !done; c++) {
-              const cell = row[c] ?? "";
-              if (!cell.toLowerCase().includes(needle.toLowerCase())) continue;
-              if (all) {
-                const res = replaceOccurrences(cell, needle, replacement);
-                if (res.count > 0) {
-                  emit("table.setCell", { targetId: block.id, row: r, col: c, value: res.text });
-                  replaced += res.count;
-                }
-              } else {
-                const pos = cell.toLowerCase().indexOf(needle.toLowerCase());
-                const nextCell = cell.slice(0, pos) + replacement + cell.slice(pos + needle.length);
-                emit("table.setCell", { targetId: block.id, row: r, col: c, value: nextCell });
-                replaced += 1;
-                done = true;
-              }
+        const nextBlock = nextBlocks.get(block.id);
+        if (!nextBlock) continue;
+        if (block.type === "table" || nextBlock.type === "table") {
+          const oldRows = block.rows ?? [];
+          const nextRows = nextBlock.rows ?? [];
+          for (let r = 0; r < oldRows.length; r++) {
+            const oldRow = oldRows[r];
+            const nextRow = nextRows[r];
+            if (!oldRow || !nextRow) continue;
+            for (let c = 0; c < oldRow.length; c++) {
+              if ((oldRow[c] ?? "") !== (nextRow[c] ?? "")) enqueue("table.setCell", { targetId: block.id, row: r, col: c, value: nextRow[c] ?? "" });
             }
           }
-        } else if (block.text.toLowerCase().includes(needle.toLowerCase())) {
-          if (all) {
-            const res = replaceOccurrences(block.text, needle, replacement);
-            if (res.count > 0) {
-              emitText(block.id, res.text);
-              replaced += res.count;
-            }
-          } else {
-            const pos = block.text.toLowerCase().indexOf(needle.toLowerCase());
-            const nextText = block.text.slice(0, pos) + replacement + block.text.slice(pos + needle.length);
-            emitText(block.id, nextText);
-            replaced += 1;
-            break;
-          }
+        } else if (block.text !== nextBlock.text) {
+          emitText(block.id, nextBlock.text);
         }
       }
-    } else if (doc.kind === "pdf") {
+    } else if (doc.kind === "pdf" && nextDoc.kind === "pdf") {
+      const nextPages = new Map((nextDoc.pdf?.pages ?? []).map((page) => [page.id, page]));
       for (const page of doc.pdf?.pages ?? []) {
-        if (!all && page.id !== targetId) continue;
-        if (!page.text.toLowerCase().includes(needle.toLowerCase())) continue;
-        if (all) {
-          const res = replaceOccurrences(page.text, needle, replacement);
-          if (res.count > 0) {
-            emitText(page.id, res.text);
-            replaced += res.count;
-          }
-        } else {
-          const pos = page.text.toLowerCase().indexOf(needle.toLowerCase());
-          emitText(page.id, page.text.slice(0, pos) + replacement + page.text.slice(pos + needle.length));
-          replaced += 1;
-          break;
-        }
+        const nextPage = nextPages.get(page.id);
+        if (nextPage && page.text !== nextPage.text) emitText(page.id, nextPage.text);
       }
-    } else if (doc.kind === "calc") {
-      for (const [key, raw] of Object.entries(doc.calc?.sheet.cells ?? {})) {
-        if (!all && key !== targetId) continue;
-        if (!raw.toLowerCase().includes(needle.toLowerCase())) continue;
+    } else if (doc.kind === "calc" && nextDoc.kind === "calc") {
+      const oldCells = doc.calc?.sheet.cells ?? {};
+      const nextCells = nextDoc.calc?.sheet.cells ?? {};
+      const keys = new Set([...Object.keys(oldCells), ...Object.keys(nextCells)]);
+      for (const key of keys) {
+        const oldValue = oldCells[key] ?? "";
+        const nextValue = nextCells[key] ?? "";
+        if (oldValue === nextValue) continue;
         const [r, c] = key.split(",").map(Number);
-        if (r === undefined || c === undefined) continue;
-        if (all) {
-          const res = replaceOccurrences(raw, needle, replacement);
-          if (res.count > 0) {
-            emit("calc.set", { row: r, col: c, value: res.text });
-            replaced += res.count;
-          }
-        } else {
-          const pos = raw.toLowerCase().indexOf(needle.toLowerCase());
-          emit("calc.set", { row: r, col: c, value: raw.slice(0, pos) + replacement + raw.slice(pos + needle.length) });
-          replaced += 1;
-          break;
-        }
+        if (r === undefined || c === undefined || !Number.isFinite(r) || !Number.isFinite(c)) continue;
+        enqueue("calc.set", { row: r, col: c, value: nextValue });
       }
-    } else if (doc.kind === "impress") {
+    } else if (doc.kind === "impress" && nextDoc.kind === "impress") {
+      const nextSlides = new Map((nextDoc.impress?.slides ?? []).map((slide) => [slide.id, slide]));
       for (const slide of doc.impress?.slides ?? []) {
-        if (!all && slide.id !== targetId) continue;
-        const next = { title: slide.title, body: slide.body, notes: slide.notes ?? "" };
-        let slideCount = 0;
-        let done = false;
-        for (const field of ["title", "body", "notes"] as const) {
-          if (done) break;
-          const value = next[field];
-          if (!value.toLowerCase().includes(needle.toLowerCase())) continue;
-          if (all) {
-            const res = replaceOccurrences(value, needle, replacement);
-            if (res.count > 0) {
-              next[field] = res.text;
-              slideCount += res.count;
-              replaced += res.count;
-            }
-          } else {
-            const pos = value.toLowerCase().indexOf(needle.toLowerCase());
-            next[field] = value.slice(0, pos) + replacement + value.slice(pos + needle.length);
-            slideCount += 1;
-            replaced += 1;
-            done = true;
-          }
+        const nextSlide = nextSlides.get(slide.id);
+        if (!nextSlide) continue;
+        if (slide.title !== nextSlide.title || slide.body !== nextSlide.body || (slide.notes ?? "") !== (nextSlide.notes ?? "")) {
+          enqueue("slide.update", { slideId: slide.id, title: nextSlide.title, body: nextSlide.body, notes: nextSlide.notes ?? "" });
         }
-        if (slideCount > 0) emit("slide.update", { slideId: slide.id, ...next });
       }
     }
-    if (replaced > 0) {
+    if (replaceResult.replaced > 0) {
       setDoc(working);
       for (const cmd of queued) {
         try {
           client.sendCommand(cmd.kind, cmd.payload);
         } catch (err) {
           console.error("replace command send failed", err);
+          if (isConnectionLossError(err)) showCommandFeedback("error", translate("connectionLost"));
         }
       }
     }
-    setFindIndex(0);
-    showToast(t("replaceDone", { count: replaced }));
+    if (all) setFindIndex(0);
+    setFindError("");
+    showToast(translate("replaceDone", { count: replaceResult.replaced }));
   };
 
   /* --------------------------- zoom & view -------------------------------- */
 
-  const setZoomClamped = useCallback((next: number) => setZoom(Math.max(0.5, Math.min(2, Math.round(next * 10) / 10))), []);
-  const zoomIn = () => setZoomClamped(zoom + 0.1);
-  const zoomOut = () => setZoomClamped(zoom - 0.1);
+  useLayoutEffect(() => {
+    const surface = scrollRef.current;
+    if (!surface || doc?.kind !== "pdf") return;
+    const updateInlineWidth = () => {
+      const styles = window.getComputedStyle(surface);
+      const paddingLeft = Number.parseFloat(styles.paddingLeft) || 0;
+      const paddingRight = Number.parseFloat(styles.paddingRight) || 0;
+      const available = Math.max(0, surface.clientWidth - paddingLeft - paddingRight);
+      if (available <= 0) return;
+      const next = `${available}px`;
+      if (surface.style.getPropertyValue("--tfo-surface-inline") !== next) {
+        surface.style.setProperty("--tfo-surface-inline", next);
+      }
+    };
+    updateInlineWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateInlineWidth);
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, [doc?.kind]);
+
+  const setZoomClamped = useCallback((next: number, anchor?: { x: number; y: number }) => {
+    const clamped = Math.max(0.5, Math.min(2, Math.round(next * 10) / 10));
+    if (Math.abs(clamped - zoomRef.current) < 0.001) return;
+    const surface = scrollRef.current;
+    const pages = surface?.querySelector<HTMLElement>(".doc-pages");
+    if (surface && pages) {
+      const surfaceRect = surface.getBoundingClientRect();
+      const pagesRect = pages.getBoundingClientRect();
+      const clientX = anchor ? anchor.x : surfaceRect.left + surfaceRect.width / 2;
+      const clientY = anchor ? anchor.y : surfaceRect.top + surfaceRect.height / 2;
+      zoomAnchorRef.current =
+        pagesRect.width > 0 && pagesRect.height > 0
+          ? {
+              fx: (clientX - pagesRect.left) / pagesRect.width,
+              fy: (clientY - pagesRect.top) / pagesRect.height,
+              clientX,
+              clientY
+            }
+          : null;
+    } else {
+      zoomAnchorRef.current = null;
+    }
+    zoomRef.current = clamped;
+    setZoom(clamped);
+  }, []);
+  const zoomIn = () => setZoomClamped(zoomRef.current + 0.1);
+  const zoomOut = () => setZoomClamped(zoomRef.current - 0.1);
   const fitWidth = () => {
     const available = window.innerWidth - (navOpen ? 248 : 0) - (aiOpen ? 340 : 0) - (a11yVisible ? 280 : 0) - 140;
     setZoomClamped(available / 840);
   };
+
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    zoomAnchorRef.current = null;
+    if (!anchor) return;
+    const surface = scrollRef.current;
+    const pages = surface?.querySelector<HTMLElement>(".doc-pages");
+    if (!surface || !pages) return;
+    const rect = pages.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const desiredLeft = anchor.clientX - anchor.fx * rect.width;
+    const desiredTop = anchor.clientY - anchor.fy * rect.height;
+    const left = surface.scrollLeft + (rect.left - desiredLeft);
+    const top = surface.scrollTop + (rect.top - desiredTop);
+    const previousBehavior = surface.style.scrollBehavior;
+    surface.style.scrollBehavior = "auto";
+    surface.scrollLeft = left;
+    surface.scrollTop = top;
+    surface.style.scrollBehavior = previousBehavior;
+  }, [zoom]);
 
   /* --------------- touch pinch zoom & long-press tracking ----------------- */
 
@@ -1865,7 +2057,10 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       if (event.cancelable) event.preventDefault();
       const distance = Math.hypot(first.x - second.x, first.y - second.y);
       if (distance <= 0) return;
-      setZoomClamped(activePinch.startZoom * (distance / activePinch.startDistance));
+      setZoomClamped(activePinch.startZoom * (distance / activePinch.startDistance), {
+        x: (first.x + second.x) / 2,
+        y: (first.y + second.y) / 2
+      });
     };
 
     const onPointerEnd = (event: PointerEvent) => {
@@ -1923,11 +2118,31 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   const executeAiCommands = useCallback(
     async (commands: AiDocumentCommand[], attribution: AiAttribution): Promise<{ applied: number; errors: string[] }> => {
       if (!doc) return { applied: 0, errors: [t("loadingDocument")] };
-      if (readonly) return { applied: 0, errors: [t("aiReadOnly")] };
-      let working = doc;
+      if (permissionReadonly) return { applied: 0, errors: [t("aiReadOnly")] };
+      try {
+        await client.waitConnected(15000);
+      } catch (err) {
+        if ((err as { code?: string } | null | undefined)?.code === "E_FORBIDDEN") return { applied: 0, errors: [t("aiReadOnly")] };
+        return { applied: 0, errors: [aiConnectionMessage()] };
+      }
+      if (client.permission === "viewer") return { applied: 0, errors: [t("aiReadOnly")] };
+      let working: DocData;
+      try {
+        // Always start from the authoritative server snapshot after waiting for reconnection.
+        const snap = await client.sync();
+        working = snap.data;
+      } catch {
+        return { applied: 0, errors: [aiConnectionMessage()] };
+      }
       let applied = 0;
       const errors: string[] = [];
       const options = attribution === "ai" ? { attribution: "ai" as const } : undefined;
+      const formatError = (err: unknown): string => {
+        const e = err as { code?: string; message?: string } | null | undefined;
+        if (isConnectionLossError(err)) return aiConnectionMessage();
+        if (e?.code === "E_FORBIDDEN") return t("aiReadOnly");
+        return actionErrorMessage(err, t);
+      };
       for (const raw of commands) {
         const kind = raw.kind;
         const payload: Record<string, unknown> = { ...raw.payload };
@@ -1956,18 +2171,18 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           if (kind === "undo" || kind === "redo") {
             // Undo/redo are authoritative per-user server stacks; wait for the
             // document sync so later commands in the same AI batch see the result.
-            client.sendCommand(kind, payload, options);
+            await client.requestCommand(kind, payload, options);
             const snap = await client.sync();
             working = snap.data;
             applied += 1;
             continue;
           }
           const result = applyCommand(working, kind, payload);
-          client.sendCommand(kind, payload, options);
+          await client.requestCommand(kind, payload, options);
           working = result.doc;
           applied += 1;
         } catch (err) {
-          errors.push(err instanceof Error ? err.message : String(err));
+          errors.push(formatError(err));
           break;
         }
       }
@@ -1977,7 +2192,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
       }
       return { applied, errors };
     },
-    [client, doc, readonly, t]
+    [aiConnectionMessage, client, doc, permissionReadonly, t]
   );
 
   /* ------------------------- command palette ------------------------------ */
@@ -2188,10 +2403,33 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
   /* ------------------------------ render ---------------------------------- */
 
   if (!doc) {
+    const showReconnect = connState === "disconnected" || manualReconnecting;
     return (
-      <div className="tfo-editor-loading" role="status">
-        <span className="loading-spinner" aria-hidden="true" />
-        {t("loadingDocument")}
+      <div className={`tfo-editor-loading${showReconnect ? " is-disconnected" : ""}`} role={showReconnect && !manualReconnecting ? "alert" : "status"}>
+        {!(showReconnect || connState === "reconnecting") && <span className="loading-spinner" aria-hidden="true" />}
+        <p>
+          {showReconnect
+            ? manualReconnecting
+              ? t("connectionLost")
+              : t("connectionDisconnected")
+            : connState === "reconnecting"
+              ? t("connectionLost")
+              : t("loadingDocument")}
+        </p>
+        {(showReconnect || connState === "reconnecting") && (
+          <button
+            type="button"
+            className="connection-reconnect-btn"
+            onClick={() => void reconnectNow()}
+            disabled={reconnectBusy}
+            aria-label={reconnectLabel}
+            aria-busy={reconnectBusy}
+            title={reconnectLabel}
+          >
+            <IconRefresh size={16} />
+            <span>{reconnectLabel}</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -3327,7 +3565,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               <strong>
                 {sheet.rows}×{sheet.cols}
               </strong>
-              <span>Grid</span>
+              <span>{t("sheetGridLabel")}</span>
             </div>
           </div>
           <p className="nav-note">{t("selectedCell")}: {colName(Number(selectedId.split(",")[1] ?? 0))}{Number(selectedId.split(",")[0] ?? 0) + 1}</p>
@@ -3553,6 +3791,24 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
     });
   }
 
+  const findStatusText = findError
+    ? ""
+    : findQuery
+      ? findMatchTotal === 0
+        ? t("noFindResults")
+        : `${t("findResults", { current: findActiveIndex + 1, total: findMatchTotal })}${
+            findResult?.truncated ? ` · ${t("findMatchesTruncated", { shown: findMatches.length, total: findMatchTotal })}` : ""
+          }`
+      : "";
+  const findCountText = findQuery
+    ? findMatchTotal === 0
+      ? "0"
+      : `${findActiveIndex + 1}/${findMatchTotal}${findResult?.truncated ? "+" : ""}`
+    : "";
+  const caseUnavailable = findResult ? !findResult.capabilities.caseSensitive : false;
+  const wholeWordUnavailable = findResult ? !findResult.capabilities.wholeWord : false;
+  const regexUnavailable = findResult ? !findResult.capabilities.regex : false;
+
   return (
     <div className={`tfo-editor tfo-editor-${mode}`} data-testid="editor-workspace">
       <a className="tfo-skip-link" href="#tfo-main-content">
@@ -3583,14 +3839,6 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
               if (e.key === "Escape") setTitleDraft(doc.title);
             }}
           />
-          <div className="doc-subline">
-            <span className="tfo-status-dot" data-tone={stateTone} aria-hidden="true" />
-            <span>{stateLabel}</span>
-            <span className="dot-sep" aria-hidden="true">
-              ·
-            </span>
-            <span>rev {rev}</span>
-          </div>
         </div>
         <div className="office-title-actions">
           <button
@@ -3651,7 +3899,11 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             aria-keyshortcuts="Control+S Meta+S"
           >
             {saveState === "saved" ? <IconCheck size={15} /> : <IconSave size={15} />}
-            <span>{saveState === "saving" ? t("saving") : saveState === "saved" ? t("saved") : t("saveNow")}</span>
+            <span className="save-btn-label" aria-hidden="true">
+              <span className={saveState === "saving" ? undefined : "is-hidden"}>{t("saving")}</span>
+              <span className={saveState === "saved" ? undefined : "is-hidden"}>{t("saved")}</span>
+              <span className={saveState === "saving" || saveState === "saved" ? "is-hidden" : undefined}>{t("saveNow")}</span>
+            </span>
           </button>
           <button
             type="button"
@@ -3786,7 +4038,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                 <div>
                   <span>{t("documentInfo")}</span>
                   <strong>
-                    {totalWords} {t("words")} · rev {rev}
+                    {totalWords} {t("words")} · {saveStatusLabel}
                   </strong>
                 </div>
               </div>
@@ -3804,7 +4056,29 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         )}
       </div>
 
-      {readonly && (
+      {connState !== "connected" && connState !== "readonly" && (
+        <div
+          className={`connection-banner${connState === "disconnected" ? " is-disconnected" : " is-reconnecting"}`}
+          role={connState === "disconnected" ? "alert" : "status"}
+          aria-live={connState === "disconnected" ? "assertive" : "polite"}
+          data-testid="connection-banner"
+        >
+          <span className="connection-banner-text">{connectionBannerText}</span>
+          <button
+            type="button"
+            className="connection-reconnect-btn"
+            onClick={() => void reconnectNow()}
+            disabled={reconnectBusy}
+            aria-label={reconnectLabel}
+            aria-busy={reconnectBusy}
+            title={reconnectLabel}
+          >
+            <IconRefresh size={14} />
+            <span>{reconnectLabel}</span>
+          </button>
+        </div>
+      )}
+      {permissionReadonly && (
         <div className="readonly-banner" role="status">
           <IconEye size={15} /> {t("readOnlyMode")}
         </div>
@@ -3828,16 +4102,20 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
         )}
         <main className="office-surface" id="tfo-main-content" tabIndex={-1} ref={surfaceRef} aria-label={t("editor")}>
           {findOpen && (
-            <div className="find-bar" role="search">
+            <div className="find-bar" role="search" aria-label={t("searchDoc")} aria-busy={findPending}>
               <div className="find-row">
                 <IconSearch size={15} />
                 <input
                   className="find-input"
                   aria-label={t("searchDoc")}
-                  aria-describedby="tfo-find-status"
+                  aria-describedby={findError ? "tfo-find-status tfo-find-error" : "tfo-find-status"}
+                  aria-invalid={Boolean(findError)}
                   placeholder={t("findPlaceholder")}
                   value={findQuery}
-                  onChange={(e) => setFindQuery(e.target.value)}
+                  onChange={(e) => {
+                    setFindQuery(e.target.value);
+                    setFindIndex(0);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -3850,31 +4128,84 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                   }}
                 />
                 <span className="find-count" aria-hidden="true">
-                  {findQuery ? `${findMatches.length === 0 ? 0 : findIndex + 1}/${findMatches.length}` : ""}
+                  {findCountText}
                 </span>
                 <span className="tfo-visually-hidden" id="tfo-find-status" role="status" aria-live="polite" aria-atomic="true">
-                  {findQuery ? (findMatches.length === 0 ? t("noFindResults") : t("findResults", { current: findIndex + 1, total: findMatches.length })) : ""}
+                  {findStatusText}
                 </span>
-                <button type="button" className="icon subtle" onClick={() => jumpToFind(-1)} disabled={!findMatches.length} aria-label={t("findPrev")}>
+                <button type="button" className="icon subtle" onClick={() => jumpToFind(-1)} disabled={findMatchTotal === 0} aria-label={t("findPrev")} title={t("findPrev")}>
                   <IconChevronLeft size={15} />
                 </button>
-                <button type="button" className="icon subtle rotate-180" onClick={() => jumpToFind(1)} disabled={!findMatches.length} aria-label={t("findNext")}>
+                <button type="button" className="icon subtle rotate-180" onClick={() => jumpToFind(1)} disabled={findMatchTotal === 0} aria-label={t("findNext")} title={t("findNext")}>
                   <IconChevronLeft size={15} />
                 </button>
                 <button
                   type="button"
                   className={`icon subtle find-toggle-replace${replaceOpen ? " is-active" : ""}`}
-                  onClick={() => setReplaceOpen((v) => !v)}
+                  onClick={() => {
+                    const next = !replaceOpen;
+                    setReplaceOpen(next);
+                    if (next) requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".replace-input")?.focus());
+                  }}
                   aria-pressed={replaceOpen}
                   aria-label={t("toggleReplace")}
                   title={t("toggleReplace")}
                 >
                   <IconEdit size={15} />
                 </button>
-                <button type="button" className="icon subtle" onClick={closeFind} aria-label={t("closeFind")}>
+                <button type="button" className="icon subtle" onClick={closeFind} aria-label={t("closeFind")} title={t("closeFind")}>
                   <IconClose size={15} />
                 </button>
               </div>
+              <div className="find-row find-options-row" role="group" aria-label={t("searchDoc")}>
+                <button
+                  type="button"
+                  className={`icon subtle find-option${findCaseSensitive ? " is-active" : ""}`}
+                  aria-pressed={findCaseSensitive}
+                  aria-label={t("findCaseSensitive")}
+                  title={caseUnavailable ? t("findCapabilityUnavailable") : t("findCaseSensitive")}
+                  disabled={caseUnavailable}
+                  onClick={() => {
+                    setFindCaseSensitive((v) => !v);
+                    setFindIndex(0);
+                  }}
+                >
+                  <IconCase size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon subtle find-option${findWholeWord ? " is-active" : ""}`}
+                  aria-pressed={findWholeWord}
+                  aria-label={t("findWholeWord")}
+                  title={wholeWordUnavailable ? t("findCapabilityUnavailable") : t("findWholeWord")}
+                  disabled={wholeWordUnavailable}
+                  onClick={() => {
+                    setFindWholeWord((v) => !v);
+                    setFindIndex(0);
+                  }}
+                >
+                  <IconWholeWord size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon subtle find-option${findRegex ? " is-active" : ""}`}
+                  aria-pressed={findRegex}
+                  aria-label={t("findRegex")}
+                  title={regexUnavailable ? t("findCapabilityUnavailable") : t("findRegex")}
+                  disabled={regexUnavailable}
+                  onClick={() => {
+                    setFindRegex((v) => !v);
+                    setFindIndex(0);
+                  }}
+                >
+                  <IconRegex size={15} />
+                </button>
+              </div>
+              {findError && (
+                <div className="find-error" id="tfo-find-error" role="alert" aria-live="assertive" aria-atomic="true">
+                  {findError}
+                </div>
+              )}
               {replaceOpen && (
                 <div className="find-row find-replace-row">
                   <input
@@ -3882,20 +4213,23 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
                     aria-label={t("replacePlaceholder")}
                     placeholder={t("replacePlaceholder")}
                     value={replaceQuery}
+                    disabled={readonly}
                     onChange={(e) => setReplaceQuery(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        doReplace(false);
+                        void doReplace(false);
                       } else if (e.key === "Escape") {
-                        setReplaceOpen(false);
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeFind();
                       }
                     }}
                   />
-                  <button type="button" className="small" disabled={readonly || !findMatches.length} onClick={() => doReplace(false)}>
+                  <button type="button" className="small" disabled={readonly || findMatchTotal === 0} onClick={() => void doReplace(false)}>
                     {t("replaceOne")}
                   </button>
-                  <button type="button" className="small" disabled={readonly || !findMatches.length} onClick={() => doReplace(true)}>
+                  <button type="button" className="small" disabled={readonly || findMatchTotal === 0} onClick={() => void doReplace(true)}>
                     {t("replaceAll")}
                   </button>
                 </div>
@@ -3925,9 +4259,10 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           >
             <DocumentSurface
               doc={doc}
-              permission={permission as Permission}
+              permission={(connectionDown ? "viewer" : permission) as Permission}
               locale={locale}
               selectedId={selectedId}
+              activeMatch={activeFindMatch}
               zoom={zoom}
               t={t}
               onSelect={setSelectedId}
@@ -3959,7 +4294,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             <div className="a11y-card">
               <span>{t("documentInfo")}</span>
               <p>
-                {kindLabel(doc.kind, t)} · {totalWords} {t("words")} · rev {rev}
+                {kindLabel(doc.kind, t)} · {totalWords} {t("words")}
               </p>
             </div>
           </aside>
@@ -3973,7 +4308,9 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           doc={doc}
           locale={locale}
           username={username}
-          readOnly={readonly}
+          readOnly={permissionReadonly}
+          csrfToken={csrfToken}
+          serverToolsAvailable={Boolean(serverToolsAvailable)}
           onExecuteCommands={executeAiCommands}
         />
 
@@ -3998,7 +4335,7 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
             title={t("toggleA11y")}
           >
             <IconA11y size={19} />
-            <span>A11y</span>
+            <span>{t("a11yRail")}</span>
           </button>
           <button
             type="button"
@@ -4041,13 +4378,16 @@ export function EditorWorkspace({ client, connect, mode, t, locale, onSave, onCl
           <span className="status-chip">{statusPageInfo}</span>
           <span className="status-sep" aria-hidden="true" />
           <span className="status-muted">{t("languageLabel")}</span>
-          {readonly && <span className="status-badge">{t("readOnlyBadge")}</span>}
         </div>
         <div className="statusbar-center">
-          <span className="tfo-status-dot" data-tone={stateTone} aria-hidden="true" />
-          <span>{stateLabel}</span>
-          <span className="status-sep" aria-hidden="true" />
-          <span>{saveState === "saving" ? t("saving") : saveState === "error" ? t("saveStatusError") : t("autosaved")}</span>
+          {!connectionDown && (
+            <>
+              <span className="tfo-status-dot" data-tone={stateTone} aria-hidden="true" />
+              <span>{stateLabel}</span>
+              <span className="status-sep" aria-hidden="true" />
+            </>
+          )}
+          <span>{saveStatusLabel}</span>
         </div>
         <div className="statusbar-right">
           <span className="status-muted">

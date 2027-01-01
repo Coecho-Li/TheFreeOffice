@@ -22,15 +22,17 @@ import {
   type Permission
 } from "@tfo/core";
 import { AuthStore, normalizeEmail, type AuthContext, type Session, type User as AccountUser } from "./auth.ts";
+import { aiToolsConfigPayload, runWebSearch } from "./ai-web.ts";
+import { fetchWebPage, WEB_FETCH_MAX_CHARS } from "./web-fetch.ts";
 import { AuditLog } from "./audit.ts";
 import { loadConfig, type ServerConfig } from "./config.ts";
 import { AuthDatabase, SqliteAuthRepository } from "./db.ts";
 import { LockManager } from "./locks.ts";
-import { MailService } from "./mail.ts";
-import type { PasskeyCredential } from "./models.ts";
-import { SettingsStore, applySettingsPatch } from "./settings.ts";
+import { MailService, mailError, type MailTestResult, type SmtpTransportConfig } from "./mail.ts";
+import type { PasskeyCredential, SmtpSecurity, SmtpSettings } from "./models.ts";
+import { SettingsStore, applySettingsPatchDetailed, applySmtpPatchDetailed, parseFromHeader } from "./settings.ts";
 import { DocumentStore } from "./store.ts";
-import { buildOtpauthUrl, generateTotpSecret, verifyTotp } from "./totp.ts";
+import { buildOtpauthUrl, decryptSecret, encryptSecret, generateTotpSecret, verifyTotp } from "./totp.ts";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -165,6 +167,9 @@ function statusForError(err: unknown): number {
     E_USER_DISABLED: 403,
     E_EMAIL_NOT_CONFIGURED: 400,
     E_EMAIL_SEND_FAILED: 502,
+    E_EMAIL_CONNECT_FAILED: 502,
+    E_EMAIL_AUTH_FAILED: 502,
+    E_EMAIL_TIMEOUT: 504,
     E_EMAIL_INVALID: 400,
     E_EMAIL_CODE_INVALID: 400,
     E_TOTP_REQUIRED: 401,
@@ -173,24 +178,59 @@ function statusForError(err: unknown): number {
     E_PASSKEY_FAILED: 400,
     E_PASSKEY_EXISTS: 409,
     E_AVATAR_INVALID: 400,
-    E_LAST_ADMIN: 409
+    E_LAST_ADMIN: 409,
+    E_METHOD_NOT_ALLOWED: 405,
+    E_WEB_SEARCH_INVALID_QUERY: 400,
+    E_WEB_SEARCH_UNAVAILABLE: 503,
+    E_WEB_SEARCH_AUTH_FAILED: 502,
+    E_WEB_SEARCH_RATE_LIMITED: 429,
+    E_WEB_SEARCH_FAILED: 502,
+    E_WEB_SEARCH_TIMEOUT: 504,
+    E_WEB_SEARCH_INVALID_RESPONSE: 502,
+    E_WEB_SEARCH_RESPONSE_TOO_LARGE: 502,
+    E_WEB_FETCH_INVALID_URL: 400,
+    E_WEB_FETCH_URL_TOO_LONG: 400,
+    E_WEB_FETCH_BLOCKED: 403,
+    E_WEB_FETCH_DOWNGRADE: 403,
+    E_WEB_FETCH_DNS_FAILED: 502,
+    E_WEB_FETCH_TOO_LARGE: 413,
+    E_WEB_FETCH_UNSUPPORTED_CONTENT: 415,
+    E_WEB_FETCH_TIMEOUT: 504,
+    E_WEB_FETCH_FAILED: 502,
+    E_WEB_FETCH_HTTP_ERROR: 502,
+    E_WEB_FETCH_TOO_MANY_REDIRECTS: 502,
+    E_WEB_FETCH_REDIRECT_LOOP: 502,
+    E_WEB_FETCH_REDIRECT_INVALID: 502,
+    E_WEB_FETCH_INVALID_CONTENT: 502,
+    E_WEB_FETCH_UNAVAILABLE: 503
   };
   return map[e.code ?? ""] ?? 500;
 }
 
 function errorBody(err: unknown) {
-  const e = err as { code?: string; message?: string; retryable?: boolean };
-  return { code: e.code ?? "E_INTERNAL", message: e.message ?? "Internal error", retryable: Boolean(e.retryable) };
+  const e = err as { code?: string; message?: string; retryable?: boolean; details?: Record<string, unknown> };
+  return {
+    code: e.code ?? "E_INTERNAL",
+    message: e.message ?? "Internal error",
+    retryable: Boolean(e.retryable),
+    ...(e.details && typeof e.details === "object" ? { details: e.details } : {})
+  };
 }
 
-function tfo(status: number, code: string, message: string): TfoError & { status: number } {
-  return Object.assign(new TfoError(code, message, status === 429), { status });
+function tfo(status: number, code: string, message: string, details?: Record<string, unknown>): TfoError & { status: number; details?: Record<string, unknown> } {
+  const err = Object.assign(new TfoError(code, message, status === 429), { status }) as TfoError & {
+    status: number;
+    details?: Record<string, unknown>;
+  };
+  if (details) err.details = details;
+  return err;
 }
 
 export function createApp(config: ServerConfig = loadConfig()): TfoApp {
   mkdirSync(config.dataDir, { recursive: true });
   const database = new AuthDatabase(config.databasePath);
   const repo = new SqliteAuthRepository(database);
+  const secretMaterial = config.secretKey ?? config.connectorSecret;
   const auth = new AuthStore(
     config.dataDir,
     {
@@ -198,12 +238,47 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       bearerTtlMs: config.embedBearerTtlMs,
       ticketTtlMs: config.ticketTtlMs,
       wsTtlMs: config.wsTicketTtlMs,
-      secretMaterial: config.secretKey ?? config.connectorSecret
+      secretMaterial
     },
     repo
   );
   const settingsStore = new SettingsStore(repo, { quotaBytes: config.quotaBytes, oidcConfigured: Boolean(config.oidc) });
-  const mail = new MailService(config.mail);
+  const SMTP_SECRET_CONTEXT = "tfo-smtp-v1";
+
+  function encryptSmtpPassword(password: string): string {
+    return encryptSecret(password, secretMaterial, SMTP_SECRET_CONTEXT);
+  }
+
+  function decryptStoredSmtpPassword(): string | undefined {
+    const encrypted = settingsStore.getSmtpPasswordEnc();
+    if (!encrypted) return undefined;
+    try {
+      return decryptSecret(encrypted, secretMaterial, SMTP_SECRET_CONTEXT);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function smtpTransportFromSettings(smtp: SmtpSettings, password: string | undefined): SmtpTransportConfig {
+    return {
+      host: smtp.host,
+      port: smtp.port,
+      security: smtp.security,
+      ...(smtp.username ? { username: smtp.username } : {}),
+      ...(password !== undefined ? { password } : {}),
+      from: smtp.from
+    };
+  }
+
+  const mail = new MailService({
+    ...config.mail,
+    resolveAdminSmtp: () => {
+      const smtp = settingsStore.get().smtp;
+      if (!smtp.enabled || !smtp.host) return null;
+      const password = smtp.passwordSet ? decryptStoredSmtpPassword() : undefined;
+      return smtpTransportFromSettings(smtp, password);
+    }
+  });
   const store = new DocumentStore(config.dataDir);
   const files = new FileStore(config.dataDir, config.quotaBytes);
   const locks = new LockManager();
@@ -221,7 +296,10 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     emailCode: new RateLimiter(10, 60_000),
     totp: new RateLimiter(20, 60_000),
     passkey: new RateLimiter(30, 60_000),
-    avatar: new RateLimiter(20, 60_000)
+    avatar: new RateLimiter(20, 60_000),
+    mailTest: new RateLimiter(10, 60_000),
+    aiWebSearch: new RateLimiter(30, 60_000),
+    aiWebFetch: new RateLimiter(20, 60_000)
   };
 
   function effectiveQuota(userId: string): number {
@@ -281,6 +359,65 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       emailConfigured: mail.configured,
       passkey: { rpId: relyingPartyId(), rpName: "TheFreeOffice" }
     };
+  }
+
+  function safeParsedFrom(raw: string) {
+    try {
+      const parsed = parseFromHeader(raw);
+      return { raw: parsed.raw, displayName: parsed.displayName, address: parsed.address };
+    } catch {
+      return { raw, displayName: null, address: raw };
+    }
+  }
+
+  function mailStatusPayload() {
+    const settings = settingsStore.get();
+    const resolved = mail.resolveConfig();
+    let host: string | null = null;
+    let port: number | null = null;
+    let security: SmtpSecurity | null = null;
+    let username = "";
+    let fromRaw = config.mail.from;
+    if ((resolved.source === "settings" || resolved.source === "env") && resolved.smtp) {
+      host = resolved.smtp.host;
+      port = resolved.smtp.port;
+      security = resolved.smtp.security;
+      username = resolved.smtp.username ?? "";
+      fromRaw = resolved.smtp.from;
+    } else if (resolved.source === "outbox") {
+      fromRaw = config.mail.from;
+    }
+    return {
+      configured: resolved.configured,
+      source: resolved.source,
+      enabled: settings.smtp.enabled,
+      host,
+      port,
+      security,
+      username,
+      from: safeParsedFrom(fromRaw),
+      passwordSet: settings.smtp.passwordSet,
+      fallback: {
+        envConfigured: Boolean(config.mail.smtpUrl),
+        outboxConfigured: Boolean(config.mail.outboxDir),
+        available: Boolean(config.mail.smtpUrl || config.mail.outboxDir)
+      },
+      capabilities: {
+        registrationEmailVerification: resolved.configured && settings.registration.enabled,
+        emailCodeLogin: resolved.configured && settings.methods.emailCode,
+        emailChangeVerification: resolved.configured
+      }
+    };
+  }
+
+  function smtpPatchFromBody(body: Record<string, unknown>): unknown {
+    if (body.smtp && typeof body.smtp === "object" && !Array.isArray(body.smtp)) return body.smtp;
+    if (body.mail && typeof body.mail === "object" && !Array.isArray(body.mail)) return body.mail;
+    if (body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)) {
+      const inner = body.settings as Record<string, unknown>;
+      if (inner.smtp && typeof inner.smtp === "object" && !Array.isArray(inner.smtp)) return inner.smtp;
+    }
+    return body;
   }
 
   function authResponseUser(user: AccountUser) {
@@ -355,7 +492,10 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
       await mail.send(email, subject, text);
     } catch (err) {
       auth.deleteEmailCode(purpose, email);
-      if ((err as { code?: string }).code === "E_EMAIL_NOT_CONFIGURED") throw err;
+      const failure = err as { code?: unknown; status?: unknown };
+      if (typeof failure.code === "string" && failure.code.startsWith("E_EMAIL_") && typeof failure.status === "number") {
+        throw err;
+      }
       throw tfo(502, "E_EMAIL_SEND_FAILED", "Failed to send verification email");
     }
     return { expiresAt: Date.now() + 10 * 60 * 1000 };
@@ -1385,7 +1525,13 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     if (path === "/api/admin/settings" && (method === "PATCH" || method === "PUT")) {
       const body = await readJson<Record<string, unknown>>(req);
       const raw = body.settings !== undefined ? body.settings : body;
-      const saved = settingsStore.save(applySettingsPatch(settingsStore.get(), raw));
+      const result = applySettingsPatchDetailed(settingsStore.get(), raw);
+      let smtpPasswordEnc: string | null | undefined;
+      if (result.smtpPassword.action === "set") smtpPasswordEnc = encryptSmtpPassword(result.smtpPassword.password);
+      else if (result.smtpPassword.action === "clear") smtpPasswordEnc = null;
+      const saved = settingsStore.save(result.settings, { smtpPasswordEnc });
+      const rawObj = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+      const smtpUpdated = Object.prototype.hasOwnProperty.call(rawObj, "smtp") && rawObj.smtp !== undefined;
       audit.append({
         action: "admin.settings.update",
         actor,
@@ -1394,10 +1540,128 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
         metadata: {
           registration_enabled: saved.registration.enabled,
           require_email_verification: saved.registration.requireEmailVerification,
-          default_quota_bytes: saved.defaultQuotaBytes
+          default_quota_bytes: saved.defaultQuotaBytes,
+          smtp_updated: smtpUpdated,
+          smtp_enabled: saved.smtp.enabled,
+          smtp_password_changed: result.smtpPassword.action !== "keep"
         }
       });
-      sendJson(res, 200, { settings: saved });
+      sendJson(res, 200, { settings: saved, emailConfigured: mail.configured });
+      return true;
+    }
+    if (path === "/api/admin/mail" && method === "GET") {
+      sendJson(res, 200, { mail: mailStatusPayload() });
+      return true;
+    }
+    if (path === "/api/admin/mail" && (method === "PATCH" || method === "PUT")) {
+      const body = await readJson<Record<string, unknown>>(req);
+      const raw = smtpPatchFromBody(body);
+      const current = settingsStore.get();
+      const result = applySmtpPatchDetailed(current.smtp, raw);
+      let smtpPasswordEnc: string | null | undefined;
+      if (result.smtpPassword.action === "set") smtpPasswordEnc = encryptSmtpPassword(result.smtpPassword.password);
+      else if (result.smtpPassword.action === "clear") smtpPasswordEnc = null;
+      const saved = settingsStore.save({ ...current, smtp: result.smtp }, { smtpPasswordEnc });
+      audit.append({
+        action: "admin.mail.update",
+        actor,
+        outcome: "allow",
+        ip,
+        metadata: {
+          enabled: saved.smtp.enabled,
+          port: saved.smtp.port,
+          security: saved.smtp.security,
+          password_set: saved.smtp.passwordSet,
+          password_changed: result.smtpPassword.action !== "keep"
+        }
+      });
+      sendJson(res, 200, { settings: saved, mail: mailStatusPayload() });
+      return true;
+    }
+    if ((path === "/api/admin/mail" && method === "DELETE") || (path === "/api/admin/mail/reset" && method === "POST")) {
+      const saved = settingsStore.resetSmtp();
+      const status = mailStatusPayload();
+      audit.append({
+        action: "admin.mail.reset",
+        actor,
+        outcome: "allow",
+        ip,
+        metadata: { configured: status.configured, source: status.source }
+      });
+      sendJson(res, 200, { settings: saved, mail: status });
+      return true;
+    }
+    if (path === "/api/admin/mail/test" && method === "POST") {
+      let auditMode = "send";
+      let auditSource: string = mail.source;
+      try {
+        const rate = limiters.mailTest.check(ip);
+        if (!rate.allowed) {
+          auditMode = "rate_limited";
+          throw tfo(429, "E_RATE_LIMITED", "Too many mail test requests", { retryAfterMs: rate.retryAfterMs });
+        }
+        const body = await readJson<{ mode?: unknown; to?: unknown; config?: unknown }>(req);
+        const mode = body.mode === undefined ? "send" : body.mode;
+        if (typeof mode === "string") auditMode = mode;
+        if (mode !== "connection" && mode !== "send") {
+          throw tfo(400, "E_INVALID_PAYLOAD", "mode must be connection or send", { field: "mode" });
+        }
+        let to: string | undefined;
+        if (mode === "send") {
+          let recipient: unknown = body.to;
+          if (recipient === undefined || recipient === null || (typeof recipient === "string" && recipient.trim() === "")) {
+            recipient = ctx.user.email;
+          }
+          if (typeof recipient !== "string" || !recipient.trim()) {
+            throw tfo(400, "E_EMAIL_INVALID", "Recipient email is required", { field: "to" });
+          }
+          try {
+            to = normalizeEmail(recipient);
+          } catch {
+            throw tfo(400, "E_EMAIL_INVALID", "Recipient email is invalid", { field: "to" });
+          }
+        }
+        let draftSmtp: SmtpTransportConfig | undefined;
+        if (body.config !== undefined) {
+          if (!body.config || typeof body.config !== "object" || Array.isArray(body.config)) {
+            throw tfo(400, "E_INVALID_PAYLOAD", "config must be an object", { field: "config" });
+          }
+          const current = settingsStore.get().smtp;
+          const result = applySmtpPatchDetailed(current, body.config);
+          if (!result.smtp.host) throw tfo(400, "E_EMAIL_NOT_CONFIGURED", "Email delivery is not configured");
+          let password: string | undefined;
+          if (result.smtpPassword.action === "set") password = result.smtpPassword.password;
+          else if (result.smtpPassword.action === "clear") password = undefined;
+          else password = result.smtp.passwordSet ? decryptStoredSmtpPassword() : undefined;
+          draftSmtp = smtpTransportFromSettings(result.smtp, password);
+          auditSource = "draft";
+        }
+        const result: MailTestResult = await mail.test({
+          mode,
+          ...(to ? { to } : {}),
+          ...(draftSmtp ? { draftSmtp } : {})
+        });
+        audit.append({
+          action: "admin.mail.test",
+          actor,
+          outcome: "allow",
+          ip,
+          metadata: { mode: result.mode, source: result.source, sent: result.sent, ok: true }
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        const code = typeof (err as { code?: unknown }).code === "string" ? String((err as { code: string }).code) : "E_EMAIL_SEND_FAILED";
+        audit.append({
+          action: "admin.mail.test",
+          actor,
+          outcome: "deny",
+          reason: code,
+          ip,
+          metadata: { mode: auditMode, source: auditSource, ok: false, error_code: code }
+        });
+        if (err && typeof (err as { status?: unknown }).status === "number") throw err;
+        throw mailError("E_EMAIL_SEND_FAILED");
+      }
       return true;
     }
     if (path === "/api/admin/users" && method === "GET") {
@@ -1786,6 +2050,95 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     throw tfo(404, "E_NOT_FOUND", "Unknown embed endpoint");
   }
 
+  async function handleAiTools(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const path = url.pathname;
+    if (!path.startsWith("/api/ai/tools/")) return false;
+    const method = req.method ?? "GET";
+    const ip = normalizeIp(req, config.trustedProxies);
+    if (path === "/api/ai/tools/config" && method === "GET") {
+      requireTop(req, { csrf: false });
+      sendJson(res, 200, aiToolsConfigPayload(config.aiTools));
+      return true;
+    }
+    if (path === "/api/ai/tools/web-search" && method === "POST") {
+      const ctx = requireTop(req, { csrf: true });
+      if (!limiters.aiWebSearch.check(ctx.user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many web search requests, try later");
+      const body = await readJson<Record<string, unknown>>(req, 16 * 1024);
+      try {
+        const result = await runWebSearch(body, config.aiTools.webSearch);
+        audit.append({
+          action: "ai.tools.web_search",
+          actor: ctx.user.id,
+          outcome: "allow",
+          ip,
+          metadata: { provider: result.provider, resultCount: result.count, truncated: result.truncated }
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        audit.append({
+          action: "ai.tools.web_search",
+          actor: ctx.user.id,
+          outcome: "deny",
+          reason: (err as { code?: string }).code ?? "error",
+          ip
+        });
+        throw err;
+      }
+      return true;
+    }
+    if (path === "/api/ai/tools/web-fetch" && method === "POST") {
+      const ctx = requireTop(req, { csrf: true });
+      if (!limiters.aiWebFetch.check(ctx.user.id).allowed) throw tfo(429, "E_RATE_LIMITED", "Too many web fetch requests, try later");
+      const body = await readJson<Record<string, unknown>>(req, 16 * 1024);
+      if (!config.aiTools.webFetch.enabled) throw tfo(503, "E_WEB_FETCH_UNAVAILABLE", "Web fetch is not enabled on this server");
+      let maxChars = config.aiTools.webFetch.maxChars;
+      if (body.maxChars !== undefined && body.maxChars !== null) {
+        if (typeof body.maxChars !== "number" || !Number.isInteger(body.maxChars) || body.maxChars < 1 || body.maxChars > WEB_FETCH_MAX_CHARS) {
+          throw tfo(400, "E_INVALID_PAYLOAD", `maxChars must be an integer between 1 and ${WEB_FETCH_MAX_CHARS}`);
+        }
+        maxChars = Math.min(body.maxChars, config.aiTools.webFetch.maxChars);
+      }
+      try {
+        const result = await fetchWebPage(body.url, {
+          timeoutMs: config.aiTools.webFetch.timeoutMs,
+          maxChars,
+          maxUrlChars: config.aiTools.webFetch.maxUrlChars,
+          maxCompressedBytes: config.aiTools.webFetch.maxCompressedBytes,
+          maxBodyBytes: config.aiTools.webFetch.maxBodyBytes
+        });
+        let host = "";
+        try {
+          host = new URL(result.finalUrl).hostname.slice(0, 200);
+        } catch {
+          host = "";
+        }
+        audit.append({
+          action: "ai.tools.web_fetch",
+          actor: ctx.user.id,
+          outcome: "allow",
+          ip,
+          metadata: { host, upstreamStatus: result.status, contentType: result.contentType, truncated: result.truncated }
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        audit.append({
+          action: "ai.tools.web_fetch",
+          actor: ctx.user.id,
+          outcome: "deny",
+          reason: (err as { code?: string }).code ?? "error",
+          ip
+        });
+        throw err;
+      }
+      return true;
+    }
+    if (path === "/api/ai/tools/config" || path === "/api/ai/tools/web-search" || path === "/api/ai/tools/web-fetch") {
+      res.setHeader("Allow", path === "/api/ai/tools/config" ? "GET" : "POST");
+      throw tfo(405, "E_METHOD_NOT_ALLOWED", "Method not allowed");
+    }
+    return false;
+  }
+
   async function handleConnectors(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
     if (path !== "/api/connectors" && !path.startsWith("/api/connectors/")) return false;
@@ -1895,6 +2248,7 @@ export function createApp(config: ServerConfig = loadConfig()): TfoApp {
     if (await handleAvatar(req, res, url)) return;
     if (await handleAdmin(req, res, url)) return;
     if (await handleDocs(req, res, url)) return;
+    if (await handleAiTools(req, res, url)) return;
     if (await handleConnectors(req, res, url)) return;
     if (url.pathname === "/api/health" && req.method === "GET") {
       sendJson(res, 200, { ok: true, name: "TheFreeOffice", version: "0.1.0", protocol: "tfo-view.v0", stats: manager.getStats() });

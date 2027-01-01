@@ -3,7 +3,7 @@
  * The same code drives server authoritative state and the local engine.
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type InputCommand, type InputKind, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterSection, type WriterSectionStartType } from "./types.ts";
+import { TfoError, type AiAttribution, type CalcCellStyle, type CalcNumberFormat, type ChangedRange, type DocData, type DocKind, type DocumentCommandResult, type FindCapabilities, type FindMatch, type FindOptions, type FindResult, type InputCommand, type InputKind, type ReplaceResult, type Slide, type SlideLayout, type StoredSnapshot, type TextAlign, type WriterBlock, type WriterBlockType, type WriterSection, type WriterSectionStartType } from "./types.ts";
 import { evaluatedCellText } from "./calc.ts";
 import { aiIdentityUsername } from "./identity.ts";
 import {
@@ -81,9 +81,429 @@ function clamp(n: number, lo: number, hi: number): number {
 
 export interface ApplyResult {
   doc: DocData;
-  inverse: InputKind;
+  /** `doc.restore` is an internal inverse used for atomic whole-document replacements. */
+  inverse: InputKind | "doc.restore";
   inversePayload: Record<string, unknown>;
   changed: ChangedRange;
+  /** Additive result payload for doc.find / doc.replace. */
+  result?: DocumentCommandResult;
+  /** Multiple changed ranges (for multi-match replace); takes precedence over `changed` in committed events. */
+  changedRanges?: ChangedRange[];
+  /** True for read-only queries and no-match replacements that must not advance rev or undo history. */
+  noop?: boolean;
+}
+
+interface ScopedTextField {
+  targetId: string;
+  field: "text" | "title" | "body" | "notes";
+  row?: number;
+  col?: number;
+  get: () => string;
+  set: (value: string) => void;
+}
+
+interface ParsedFindPayload {
+  query: string;
+  replacement?: string;
+  all?: boolean;
+  options: FindOptions;
+  capabilities: FindCapabilities;
+  limit: number;
+  matchIndex?: number;
+  direction: "next" | "previous";
+}
+
+const FIND_LIMIT_DEFAULT = 1000;
+const FIND_LIMIT_MAX = 5000;
+const FIND_QUERY_MAX_LENGTH = 4096;
+const FIND_PATTERN_MAX_LENGTH = 1024;
+const FIND_REPLACEMENT_MAX_LENGTH = 100_000;
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const FIND_CAPABILITIES: FindCapabilities = { regex: true, wholeWord: true, caseSensitive: true };
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function regexFlags(caseSensitive: boolean): string {
+  // Fixed, safe flags only: both global and Unicode (code point) matching.
+  return caseSensitive ? "gu" : "giu";
+}
+
+function codePointBefore(text: string, index: number): string {
+  if (index <= 0 || index > text.length) return "";
+  const low = text.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1]!;
+}
+
+function codePointAfter(text: string, index: number): string {
+  if (index < 0 || index >= text.length) return "";
+  const cp = text.codePointAt(index);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+function isWordCodePoint(char: string): boolean {
+  return char !== "" && WORD_CHAR_RE.test(char);
+}
+
+function isWholeWordMatch(text: string, start: number, end: number): boolean {
+  return !isWordCodePoint(codePointBefore(text, start)) && !isWordCodePoint(codePointAfter(text, end));
+}
+
+/**
+ * Reject regex features that can trigger catastrophic backtracking or reference
+ * unbounded captures: oversized patterns, backreferences and nested quantifiers
+ * such as `(a+)+`. This is a deliberately conservative safe-regex subset so the
+ * synchronous reference engine always finishes in bounded time.
+ */
+function validateSafeRegex(pattern: string): void {
+  if (pattern.length > FIND_PATTERN_MAX_LENGTH) {
+    throw new TfoError("E_INVALID_PATTERN", `Regular expression exceeds ${FIND_PATTERN_MAX_LENGTH} characters`);
+  }
+  interface GroupState {
+    hasQuantifier: boolean;
+    hasAlternation: boolean;
+  }
+  const groups: GroupState[] = [{ hasQuantifier: false, hasAlternation: false }];
+  let lastClosedGroup: GroupState | null = null;
+  const quantifierAt = (s: string, index: number): number => {
+    const ch = s[index];
+    if (ch === "*" || ch === "+" || ch === "?") return index + 1;
+    if (ch === "{") {
+      const rest = s.slice(index);
+      const match = /^\{\d+(?:,\d*)?\}/.exec(rest);
+      if (match) return index + match[0].length;
+    }
+    return 0;
+  };
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next !== undefined && ((next >= "1" && next <= "9") || (next === "k" && pattern[i + 2] === "<"))) {
+        throw new TfoError("E_INVALID_PATTERN", "Regular expression backreferences are not supported");
+      }
+      i += 2;
+      lastClosedGroup = null;
+      continue;
+    }
+    if (ch === "[") {
+      i += 1;
+      if (pattern[i] === "^") i += 1;
+      while (i < pattern.length) {
+        if (pattern[i] === "\\") i += 2;
+        else if (pattern[i] === "]") {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      lastClosedGroup = null;
+      continue;
+    }
+    if (ch === "(") {
+      groups.push({ hasQuantifier: false, hasAlternation: false });
+      i += 1;
+      if (pattern[i] === "?") {
+        i += 1;
+        const kind = pattern[i];
+        if (kind === ":" || kind === "=" || kind === "!") i += 1;
+        else if (kind === "<") {
+          i += 1;
+          const lookbehind = pattern[i];
+          if (lookbehind === "=" || lookbehind === "!") i += 1;
+          else {
+            while (i < pattern.length && pattern[i] !== ">") i += 1;
+            if (pattern[i] === ">") i += 1;
+          }
+        }
+      }
+      lastClosedGroup = null;
+      continue;
+    }
+    if (ch === "|") {
+      groups[groups.length - 1]!.hasAlternation = true;
+      lastClosedGroup = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      const closed = groups.length > 1 ? groups.pop()! : groups[0]!;
+      const parent = groups[groups.length - 1]!;
+      if (closed.hasQuantifier) parent.hasQuantifier = true;
+      if (closed.hasAlternation) parent.hasAlternation = true;
+      lastClosedGroup = { ...closed };
+      i += 1;
+      continue;
+    }
+    const qEnd = quantifierAt(pattern, i);
+    if (qEnd > 0) {
+      if (lastClosedGroup?.hasQuantifier) {
+        throw new TfoError("E_INVALID_PATTERN", "Nested quantifiers are not supported in regular expressions");
+      }
+      if (lastClosedGroup?.hasAlternation) {
+        throw new TfoError("E_INVALID_PATTERN", "Quantified alternation groups are not supported in regular expressions");
+      }
+      groups[groups.length - 1]!.hasQuantifier = true;
+      i = qEnd;
+      if (pattern[i] === "?") i += 1; // lazy suffix
+      lastClosedGroup = null;
+      continue;
+    }
+    lastClosedGroup = null;
+    i += 1;
+  }
+}
+
+function resolveMatchIndex(parsed: ParsedFindPayload, total: number): number {
+  if (total <= 0) return 0;
+  const requested = parsed.matchIndex ?? (parsed.direction === "previous" ? total - 1 : 0);
+  return ((requested % total) + total) % total;
+}
+
+function parseFindPayload(payload: Record<string, unknown>, command: string): ParsedFindPayload {
+  if (typeof payload.query !== "string") throw new TfoError("E_INVALID_PAYLOAD", `${command}: query must be a string`);
+  for (const key of ["caseSensitive", "wholeWord", "useRegex"] as const) {
+    if (payload[key] !== undefined && typeof payload[key] !== "boolean") {
+      throw new TfoError("E_INVALID_PAYLOAD", `${command}: ${key} must be a boolean`);
+    }
+  }
+  const options: FindOptions = {
+    caseSensitive: payload.caseSensitive === true,
+    wholeWord: payload.wholeWord === true,
+    useRegex: payload.useRegex === true
+  };
+  if (payload.query.length > FIND_QUERY_MAX_LENGTH) {
+    throw new TfoError("E_INVALID_PAYLOAD", `${command}: query exceeds ${FIND_QUERY_MAX_LENGTH} characters`);
+  }
+  if (options.useRegex) validateSafeRegex(payload.query);
+  // Validate/compile the pattern eagerly so invalid regex never silently falls back to a literal search.
+  const source = options.useRegex ? payload.query : escapeRegex(payload.query);
+  try {
+    new RegExp(source, regexFlags(options.caseSensitive));
+  } catch (err) {
+    throw new TfoError("E_INVALID_PATTERN", `Invalid regular expression: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  let limit = FIND_LIMIT_DEFAULT;
+  if (payload.limit !== undefined) {
+    if (typeof payload.limit !== "number" || !Number.isFinite(payload.limit) || !Number.isInteger(payload.limit) || payload.limit < 1 || payload.limit > FIND_LIMIT_MAX) {
+      throw new TfoError("E_INVALID_PAYLOAD", `${command}: limit must be an integer between 1 and ${FIND_LIMIT_MAX}`);
+    }
+    limit = payload.limit;
+  }
+  let matchIndex: number | undefined;
+  if (payload.matchIndex !== undefined) {
+    if (typeof payload.matchIndex !== "number" || !Number.isSafeInteger(payload.matchIndex) || payload.matchIndex < 0) {
+      throw new TfoError("E_INVALID_PAYLOAD", `${command}: matchIndex must be a non-negative integer`);
+    }
+    matchIndex = payload.matchIndex;
+  }
+  let direction: "next" | "previous" = "next";
+  if (payload.direction !== undefined) {
+    if (payload.direction !== "next" && payload.direction !== "previous") {
+      throw new TfoError("E_INVALID_PAYLOAD", `${command}: direction must be "next" or "previous"`);
+    }
+    direction = payload.direction;
+  }
+  const parsed: ParsedFindPayload = {
+    query: payload.query,
+    options,
+    capabilities: { ...FIND_CAPABILITIES },
+    limit,
+    direction,
+    ...(matchIndex !== undefined ? { matchIndex } : {})
+  };
+  if (command === "doc.replace") {
+    if (payload.replacement !== undefined && typeof payload.replacement !== "string") {
+      throw new TfoError("E_INVALID_PAYLOAD", "doc.replace: replacement must be a string");
+    }
+    if (typeof payload.replacement === "string" && payload.replacement.length > FIND_REPLACEMENT_MAX_LENGTH) {
+      throw new TfoError("E_INVALID_PAYLOAD", `doc.replace: replacement exceeds ${FIND_REPLACEMENT_MAX_LENGTH} characters`);
+    }
+    if (payload.all !== undefined && typeof payload.all !== "boolean") {
+      throw new TfoError("E_INVALID_PAYLOAD", "doc.replace: all must be a boolean");
+    }
+    parsed.replacement = typeof payload.replacement === "string" ? payload.replacement : "";
+    parsed.all = payload.all === true;
+  }
+  return parsed;
+}
+
+function listSearchFields(doc: DocData): ScopedTextField[] {
+  const fields: ScopedTextField[] = [];
+  if (doc.kind === "writer" && doc.writer) {
+    for (const block of doc.writer.blocks) {
+      if (block.type === "pageBreak" || block.type === "sectionBreak") continue;
+      if (block.type === "table" && Array.isArray(block.rows)) {
+        for (let r = 0; r < block.rows.length; r++) {
+          const row = block.rows[r]!;
+          for (let c = 0; c < row.length; c++) {
+            const targetId = block.id;
+            const rr = r;
+            const cc = c;
+            fields.push({
+              targetId,
+              field: "text",
+              row: rr,
+              col: cc,
+              get: () => block.rows?.[rr]?.[cc] ?? "",
+              set: (value) => {
+                if (!block.rows?.[rr]) return;
+                block.rows[rr]![cc] = value;
+              }
+            });
+          }
+        }
+        continue;
+      }
+      fields.push({
+        targetId: block.id,
+        field: "text",
+        get: () => block.text,
+        set: (value) => {
+          block.text = value;
+        }
+      });
+    }
+    return fields;
+  }
+  if (doc.kind === "calc" && doc.calc) {
+    const sheet = doc.calc.sheet;
+    const keys = Object.keys(sheet.cells).sort((a, b) => {
+      const [ar, ac] = a.split(",").map(Number);
+      const [br, bc] = b.split(",").map(Number);
+      if ((ar ?? 0) !== (br ?? 0)) return (ar ?? 0) - (br ?? 0);
+      return (ac ?? 0) - (bc ?? 0);
+    });
+    for (const key of keys) {
+      const [r, c] = key.split(",").map(Number);
+      if (r === undefined || c === undefined || !Number.isFinite(r) || !Number.isFinite(c)) continue;
+      fields.push({
+        targetId: key,
+        field: "text",
+        row: r,
+        col: c,
+        get: () => sheet.cells[key] ?? "",
+        set: (value) => {
+          if (value === "") delete sheet.cells[key];
+          else sheet.cells[key] = value;
+        }
+      });
+    }
+    return fields;
+  }
+  if (doc.kind === "impress" && doc.impress) {
+    for (const slide of doc.impress.slides) {
+      fields.push({
+        targetId: slide.id,
+        field: "title",
+        get: () => slide.title,
+        set: (value) => {
+          slide.title = value;
+        }
+      });
+      fields.push({
+        targetId: slide.id,
+        field: "body",
+        get: () => slide.body,
+        set: (value) => {
+          slide.body = value;
+        }
+      });
+      fields.push({
+        targetId: slide.id,
+        field: "notes",
+        get: () => slide.notes ?? "",
+        set: (value) => {
+          slide.notes = value;
+        }
+      });
+    }
+    return fields;
+  }
+  if (doc.kind === "pdf" && doc.pdf) {
+    for (const page of doc.pdf.pages) {
+      fields.push({
+        targetId: page.id,
+        field: "text",
+        get: () => page.text,
+        set: (value) => {
+          page.text = value;
+        }
+      });
+    }
+  }
+  return fields;
+}
+
+function locationKey(targetId: string, field: string | undefined, row?: number, col?: number): string {
+  return `${targetId}\u0000${field ?? "text"}\u0000${row ?? ""}\u0000${col ?? ""}`;
+}
+
+function collectMatches(doc: DocData, parsed: ParsedFindPayload): FindMatch[] {
+  if (parsed.query.length === 0) return [];
+  const source = parsed.options.useRegex ? parsed.query : escapeRegex(parsed.query);
+  const regex = new RegExp(source, regexFlags(parsed.options.caseSensitive));
+  const matches: FindMatch[] = [];
+  for (const field of listSearchFields(doc)) {
+    const text = field.get();
+    if (!text) continue;
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const matched = match[0];
+      const start = match.index;
+      if (matched.length === 0) {
+        // Skip zero-length matches, advancing by one Unicode code point.
+        if (regex.lastIndex >= text.length) break;
+        const cp = text.codePointAt(regex.lastIndex);
+        regex.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1;
+        continue;
+      }
+      if (parsed.options.wholeWord && !isWholeWordMatch(text, start, start + matched.length)) continue;
+      matches.push({
+        targetId: field.targetId,
+        ...(field.field !== "text" ? { field: field.field } : {}),
+        ...(field.row !== undefined ? { row: field.row } : {}),
+        ...(field.col !== undefined ? { col: field.col } : {}),
+        offset: start,
+        length: matched.length,
+        text: matched
+      });
+      if (regex.lastIndex <= start) regex.lastIndex = start + matched.length;
+    }
+  }
+  return matches;
+}
+
+/** Read-only semantic find across Writer blocks/tables, Calc cells, Impress slide fields and PDF pages. */
+export function findDocument(doc: DocData, payload: Record<string, unknown>): FindResult {
+  const parsed = parseFindPayload(payload, "doc.find");
+  const all = collectMatches(doc, parsed);
+  const total = all.length;
+  const matches = all.slice(0, parsed.limit);
+  let active = 0;
+  if (total > 0) {
+    active = resolveMatchIndex(parsed, total);
+    // `active_index` always indexes the returned `matches`; when truncation hides the
+    // requested match beyond `limit`, clamp to the last returned match.
+    if (active >= matches.length) active = Math.max(0, matches.length - 1);
+  }
+  return {
+    kind: "find",
+    query: parsed.query,
+    matches,
+    match_count: total,
+    active_index: active,
+    truncated: total > matches.length,
+    options: parsed.options,
+    capabilities: parsed.capabilities,
+    rev: 0
+  };
 }
 
 const WRITER_BLOCK_TYPES: WriterBlockType[] = ["paragraph", "heading", "list", "table", "pageBreak", "sectionBreak"];
@@ -1040,6 +1460,99 @@ export function applyCommand(input: DocData, kind: InputKind | string, payload: 
       doc.pdf.pages.splice(next, 0, page!);
       return { doc, inverse: "pdf.movePage", inversePayload: { pageId, direction: direction === "up" ? "down" : "up" }, changed: { targetId: pageId } };
     }
+    case "doc.find": {
+      const result = findDocument(input, payload);
+      return { doc, inverse: "doc.find", inversePayload: payload, changed: {}, result, noop: true };
+    }
+    case "doc.replace": {
+      const parsed = parseFindPayload(payload, "doc.replace");
+      const allMatches = collectMatches(input, parsed);
+      const matchCount = allMatches.length;
+      const replacement = parsed.replacement ?? "";
+      const selected =
+        parsed.all
+          ? allMatches
+          : matchCount > 0
+            ? [allMatches[resolveMatchIndex(parsed, matchCount)]!]
+            : [];
+      // Replacing text with an identical string is a no-op (no rev, undo entry or event).
+      const changedMatches = selected.filter((match) => match.text !== replacement);
+      const replaced = changedMatches.length;
+      const resultMatches = changedMatches.slice(0, parsed.limit);
+      const result: ReplaceResult = {
+        kind: "replace",
+        query: parsed.query,
+        replacement,
+        replaced,
+        match_count: matchCount,
+        matches: resultMatches,
+        truncated: replaced > resultMatches.length,
+        options: parsed.options,
+        capabilities: parsed.capabilities,
+        rev: 0
+      };
+      if (replaced === 0) {
+        return { doc, inverse: "doc.restore", inversePayload: { snapshot: cloneDoc(input) }, changed: {}, result, noop: true };
+      }
+      const fields = listSearchFields(doc);
+      const fieldByKey = new Map<string, ScopedTextField>();
+      for (const field of fields) fieldByKey.set(locationKey(field.targetId, field.field, field.row, field.col), field);
+      const grouped = new Map<string, FindMatch[]>();
+      for (const match of changedMatches) {
+        const key = locationKey(match.targetId, match.field, match.row, match.col);
+        const bucket = grouped.get(key);
+        if (bucket) bucket.push(match);
+        else grouped.set(key, [match]);
+      }
+      for (const [key, bucket] of grouped) {
+        const field = fieldByKey.get(key);
+        if (!field) continue;
+        let text = field.get();
+        const descending = [...bucket].sort((a, b) => b.offset - a.offset);
+        for (const match of descending) {
+          if (match.offset < 0 || match.offset + match.length > text.length) continue;
+          text = text.slice(0, match.offset) + replacement + text.slice(match.offset + match.length);
+        }
+        field.set(text);
+      }
+      const changedRanges: ChangedRange[] = [];
+      const seenRanges = new Set<string>();
+      for (const match of changedMatches) {
+        let range: ChangedRange;
+        if (doc.kind === "calc" || doc.kind === "impress") {
+          range = { targetId: match.targetId };
+        } else if (match.row !== undefined && match.col !== undefined) {
+          // Writer table cells use row/col offsets like table.setCell.
+          range = { targetId: match.targetId, offset: match.row, length: match.col };
+        } else {
+          range = { targetId: match.targetId, offset: match.offset, length: match.length };
+        }
+        const key = `${range.targetId}\u0000${range.offset ?? ""}\u0000${range.length ?? ""}`;
+        if (seenRanges.has(key)) continue;
+        seenRanges.add(key);
+        changedRanges.push(range);
+      }
+      return {
+        doc,
+        inverse: "doc.restore",
+        inversePayload: { snapshot: cloneDoc(input) },
+        changed: changedRanges[0] ?? {},
+        changedRanges,
+        result
+      };
+    }
+    case "doc.restore": {
+      const snapshot = payload.snapshot;
+      if (!isPlainObject(snapshot) || typeof snapshot.kind !== "string" || !["writer", "calc", "impress", "pdf"].includes(snapshot.kind)) {
+        throw new TfoError("E_INVALID_PAYLOAD", "doc.restore requires a document snapshot");
+      }
+      return {
+        doc: cloneDoc(snapshot as unknown as DocData),
+        inverse: "doc.restore",
+        inversePayload: { snapshot: cloneDoc(input) },
+        changed: { targetId: "doc" }
+      };
+    }
     case "doc.setTitle": {
       const prev = doc.title;
       const title = String(payload.title ?? "").slice(0, 512);
@@ -1083,7 +1596,7 @@ export function plainText(doc: DocData): string {
 export interface TransactionRecord {
   kind: InputKind | string;
   payload: Record<string, unknown>;
-  inverse: InputKind;
+  inverse: InputKind | "doc.restore";
   inversePayload: Record<string, unknown>;
 }
 
@@ -1105,7 +1618,7 @@ export interface EventEnvelope {
 }
 
 export interface ApplyTxnResult {
-  ack: { txn_id: string; status: "ok"; rev: number; seq: number };
+  ack: { txn_id: string; status: "ok"; rev: number; seq: number; result?: DocumentCommandResult };
   event?: CommittedEvent;
   duplicate?: boolean;
 }
@@ -1173,9 +1686,27 @@ export class DocSession {
     this.bindView(viewId, userId);
     const attribution: AiAttribution = cmd.attribution === "ai" ? "ai" : "user";
     const author = authorOverride ?? (attribution === "ai" ? aiIdentityUsername(userId) : userId);
+    const rememberIdempotent = (value: ApplyTxnResult): ApplyTxnResult => {
+      this.idempotency.set(idemKey, value);
+      if (this.idempotency.size > 2000) {
+        const first = this.idempotency.keys().next().value;
+        if (first) this.idempotency.delete(first);
+      }
+      return value;
+    };
+    if (cmd.kind === "doc.find") {
+      // Read-only query: no rev advance, no event, no undo entry; viewer connections are allowed by the server.
+      const findResult = findDocument(this.doc, cmd.payload);
+      findResult.rev = this.rev;
+      return rememberIdempotent({
+        ack: { txn_id: cmd.txn_id, status: "ok", rev: this.rev, seq: this.seq, result: findResult }
+      });
+    }
+    if (cmd.kind === "doc.restore") throw new TfoError("E_COMMAND_UNSUPPORTED", "Unsupported command: doc.restore");
 
     let record: TransactionRecord;
     let changed: ChangedRange[] = [];
+    let commandResult: DocumentCommandResult | undefined;
     if (cmd.kind === "undo" || cmd.kind === "redo") {
       const undo = this.undoStacks.get(userId) ?? [];
       const redo = this.redoStacks.get(userId) ?? [];
@@ -1202,8 +1733,15 @@ export class DocSession {
       }
     } else {
       const res = applyCommand(this.doc, cmd.kind, cmd.payload);
+      if (res.noop) {
+        if (res.result) res.result.rev = this.rev;
+        return rememberIdempotent({
+          ack: { txn_id: cmd.txn_id, status: "ok", rev: this.rev, seq: this.seq, ...(res.result ? { result: res.result } : {}) }
+        });
+      }
       this.doc = res.doc;
-      changed = [res.changed];
+      changed = res.changedRanges && res.changedRanges.length > 0 ? res.changedRanges : [res.changed];
+      commandResult = res.result;
       record = { kind: cmd.kind, payload: cmd.payload, inverse: res.inverse, inversePayload: res.inversePayload };
       const undo = this.undoStacks.get(userId) ?? [];
       undo.push(record);
@@ -1232,16 +1770,12 @@ export class DocSession {
     this.events.push({ seq: this.seq, event });
     if (this.events.length > this.eventLimit) this.events.shift();
 
+    if (commandResult) commandResult.rev = this.rev;
     const result: ApplyTxnResult = {
-      ack: { txn_id: cmd.txn_id, status: "ok", rev: this.rev, seq: this.seq },
+      ack: { txn_id: cmd.txn_id, status: "ok", rev: this.rev, seq: this.seq, ...(commandResult ? { result: commandResult } : {}) },
       event
     };
-    this.idempotency.set(idemKey, result);
-    if (this.idempotency.size > 2000) {
-      const first = this.idempotency.keys().next().value;
-      if (first) this.idempotency.delete(first);
-    }
-    return result;
+    return rememberIdempotent(result);
   }
 
   lastSeq(): number {

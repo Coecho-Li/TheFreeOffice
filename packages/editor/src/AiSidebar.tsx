@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_AI_CONFIG,
+  loadAiToolServerConfig,
   newId,
   runAiAgent,
   validateAiEndpoint,
@@ -15,20 +16,56 @@ import {
   type AiChatMessage,
   type AiConfig,
   type AiDocumentCommand,
+  type AiToolCallRecord,
+  type AiToolServerConfig,
   type DocData
 } from "@tfo/core";
 import { useFocusTrap } from "./focus.ts";
 import { IconCheck, IconClose, IconSettings, IconSparkles, IconStructure, IconSummarize, IconSwap, IconText } from "./icons.tsx";
 
 const STORAGE_KEY = "tfo-ai-config";
+const TOOLS_STORAGE_KEY = "tfo-ai-tools";
 type SidebarConfig = AiConfig & { attribution: AiAttribution };
+interface SidebarToolSettings {
+  datetime: boolean;
+  webSearch: boolean;
+  webFetch: boolean;
+}
+const DEFAULT_TOOL_SETTINGS: SidebarToolSettings = { datetime: true, webSearch: false, webFetch: false };
 type AgentTurn = {
   id: string;
   role: "user" | "assistant";
   content: string;
   applied?: number;
   errors?: string[];
+  tools?: AiToolCallRecord[];
 };
+
+function loadToolSettings(): SidebarToolSettings {
+  if (typeof localStorage === "undefined") return { ...DEFAULT_TOOL_SETTINGS };
+  try {
+    const raw = localStorage.getItem(TOOLS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SidebarToolSettings>;
+      return {
+        datetime: parsed.datetime !== false,
+        webSearch: parsed.webSearch === true,
+        webFetch: parsed.webFetch === true
+      };
+    }
+  } catch {
+    /* ignore corrupt tool settings */
+  }
+  return { ...DEFAULT_TOOL_SETTINGS };
+}
+
+function saveToolSettings(next: SidebarToolSettings): void {
+  try {
+    localStorage.setItem(TOOLS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* ignore */
+  }
+}
 
 function loadConfig(): SidebarConfig {
   if (typeof localStorage === "undefined") return { ...DEFAULT_AI_CONFIG };
@@ -58,6 +95,10 @@ export interface AiSidebarProps {
   locale?: string;
   username?: string;
   readOnly?: boolean;
+  /** CSRF token for same-origin server web-tool proxy requests (server mode only). */
+  csrfToken?: string;
+  /** False in Host/embed mode where no server web-tool proxy is available. */
+  serverToolsAvailable?: boolean;
   onExecuteCommands?: (
     commands: AiDocumentCommand[],
     attribution: AiAttribution
@@ -88,6 +129,95 @@ function countWords(text: string, locale: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
+function aiErrorMessage(err: unknown, t: (key: string, values?: Record<string, string | number>) => string): string {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  const code = (err as { code?: string } | null | undefined)?.code ?? "";
+  if (code === "E_AI_CANCELLED" || (err instanceof DOMException && err.name === "AbortError") || /cancelled/i.test(message)) return t("aiStopped");
+  if (code === "E_AI_TIMEOUT" || code === "E_WEB_FETCH_TIMEOUT" || code === "E_WEB_SEARCH_TIMEOUT" || code === "E_AI_TOOL_TIMEOUT") return t("aiTimeout");
+  if (code === "E_AI_MAX_STEPS") return t("aiMaxSteps");
+  if (code === "E_WEB_SEARCH_UNAVAILABLE") return t("aiWebSearchUnavailable");
+  if (code === "E_WEB_SEARCH_AUTH_FAILED") return t("aiWebSearchAuth");
+  if (code === "E_WEB_SEARCH_RATE_LIMITED") return t("aiWebSearchRateLimited");
+  if (code === "E_WEB_FETCH_UNAVAILABLE") return t("aiWebFetchUnavailable");
+  if (code === "E_WEB_FETCH_BLOCKED" || code === "E_WEB_FETCH_DOWNGRADE") return t("aiWebFetchBlocked");
+  if (code === "E_WEB_FETCH_INVALID_URL" || code === "E_WEB_FETCH_URL_TOO_LONG") return t("aiWebFetchInvalidUrl");
+  if (code === "E_WEB_FETCH_TOO_LARGE") return t("aiWebFetchTooLarge");
+  if (code === "E_WEB_FETCH_UNSUPPORTED_CONTENT") return t("aiWebFetchUnsupported");
+  if (code === "E_AI_TOOL_UNAVAILABLE") return t("aiToolsUnavailable");
+  if (message.includes("AI endpoint must use HTTPS")) return t("aiEndpointInvalid");
+  if (message.includes("API key is required")) return t("aiErrorKeyRequired");
+  if (message.includes("Model name is required")) return t("aiErrorModelRequired");
+  if (message === "No selected text") return t("aiErrorNoText");
+  if (message === "No user message") return t("aiErrorNoMessage");
+  const http = /HTTP (\d+)/i.exec(message);
+  if (http) return t("aiErrorHttp", { status: http[1] ?? "" });
+  if (err instanceof TypeError || /fetch|network/i.test(message)) return t("aiErrorNetwork");
+  if (err instanceof SyntaxError) return t("aiErrorInvalidReply");
+  if (/no content|empty response/i.test(message)) return t("aiErrorEmpty");
+  if (code === "E_AI_INVALID_REPLY") return t("aiErrorInvalidReply");
+  return t("aiErrorGeneric");
+}
+
+function toolNameLabel(name: string, t: (key: string) => string): string {
+  if (name === "get_current_datetime") return t("aiToolDatetime");
+  if (name === "web_search") return t("aiToolWebSearch");
+  if (name === "web_fetch") return t("aiToolWebFetch");
+  return name;
+}
+
+function toolStatusLabel(status: AiToolCallRecord["status"], t: (key: string) => string): string {
+  if (status === "running") return t("aiToolRunning");
+  if (status === "done") return t("aiToolDone");
+  if (status === "cancelled") return t("aiToolCancelled");
+  return t("aiToolFailed");
+}
+
+function toolErrorLabel(code: string, t: (key: string) => string): string {
+  if (code === "E_AI_CANCELLED") return t("aiStopped");
+  if (code === "E_AI_TOOL_TIMEOUT" || code === "E_WEB_FETCH_TIMEOUT" || code === "E_WEB_SEARCH_TIMEOUT") return t("aiTimeout");
+  if (code === "E_WEB_SEARCH_UNAVAILABLE") return t("aiWebSearchUnavailable");
+  if (code === "E_WEB_SEARCH_AUTH_FAILED") return t("aiWebSearchAuth");
+  if (code === "E_WEB_SEARCH_RATE_LIMITED") return t("aiWebSearchRateLimited");
+  if (code === "E_WEB_FETCH_UNAVAILABLE") return t("aiWebFetchUnavailable");
+  if (code === "E_WEB_FETCH_BLOCKED" || code === "E_WEB_FETCH_DOWNGRADE") return t("aiWebFetchBlocked");
+  if (code === "E_WEB_FETCH_INVALID_URL" || code === "E_WEB_FETCH_URL_TOO_LONG") return t("aiWebFetchInvalidUrl");
+  if (code === "E_WEB_FETCH_TOO_LARGE") return t("aiWebFetchTooLarge");
+  if (code === "E_WEB_FETCH_UNSUPPORTED_CONTENT") return t("aiWebFetchUnsupported");
+  if (code === "E_AI_TOOL_UNAVAILABLE") return t("aiToolsUnavailable");
+  if (code === "E_AI_TOOL_INVALID_ARGS") return t("aiToolInvalidArgs");
+  if (code === "E_AI_TOOL_UNKNOWN") return t("aiToolUnknown");
+  if (code === "E_AI_TOOL_INVALID_RESPONSE") return t("aiToolInvalidResponse");
+  if (code.startsWith("E_WEB_SEARCH_")) return t("aiWebSearchFailed");
+  if (code.startsWith("E_WEB_FETCH_")) return t("aiWebFetchFailed");
+  return t("aiToolRequestFailed");
+}
+
+function ToolCallList({ calls, t }: { calls: AiToolCallRecord[]; t: (key: string) => string }) {
+  if (calls.length === 0) return null;
+  return (
+    <div className="agent-tool-block">
+      <span className="agent-tool-heading">{t("aiToolStatusLabel")}</span>
+      <ul className="agent-tool-list">
+        {calls.map((call) => (
+          <li key={call.id || `${call.name}-${call.status}`} className={`agent-tool-item is-${call.status}`}>
+            <span className="agent-tool-name">{toolNameLabel(call.name, t)}</span>
+            <span className="agent-tool-state">{toolStatusLabel(call.status, t)}</span>
+            {call.truncated && <span className="agent-tool-note">{t("aiToolTruncated")}</span>}
+            {call.status === "error" && call.error && (
+              <span className="agent-tool-message">
+                {toolErrorLabel(call.error.code, t)}
+                {call.error.code === "E_WEB_FETCH_UNSUPPORTED_CONTENT" && (
+                  <small className="agent-tool-formats">{t("aiWebFetchUnsupportedFormats")}</small>
+                )}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function AiSidebar({
   t,
   open,
@@ -97,6 +227,8 @@ export function AiSidebar({
   locale = "en",
   username,
   readOnly,
+  csrfToken,
+  serverToolsAvailable = false,
   onExecuteCommands
 }: AiSidebarProps) {
   const [config, setConfig] = useState<SidebarConfig>(loadConfig);
@@ -105,14 +237,53 @@ export function AiSidebar({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  const [toolSettings, setToolSettings] = useState<SidebarToolSettings>(loadToolSettings);
+  const [serverConfig, setServerConfig] = useState<AiToolServerConfig | null>(null);
+  const [activeTools, setActiveTools] = useState<AiToolCallRecord[]>([]);
   const threadRef = useRef<HTMLDivElement | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useFocusTrap(open, asideRef, {
     initialFocus: closeRef,
     onEscape: onClose
   });
+
+  useEffect(() => {
+    if (!open) return;
+    if (!serverToolsAvailable) {
+      setServerConfig(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    void loadAiToolServerConfig({ signal: controller.signal }).then((cfg) => {
+      if (!cancelled) setServerConfig(cfg);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, serverToolsAvailable]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const webSearchAvailable = Boolean(serverToolsAvailable && serverConfig?.available && serverConfig.webSearch.enabled);
+  const webFetchAvailable = Boolean(serverToolsAvailable && serverConfig?.available && serverConfig.webFetch.enabled);
+  const webToolsActive =
+    (toolSettings.webSearch && webSearchAvailable) || (toolSettings.webFetch && webFetchAvailable);
+  const updateToolSettings = (patch: Partial<SidebarToolSettings>) => {
+    setToolSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveToolSettings(next);
+      return next;
+    });
+  };
 
   const fullText = useMemo(() => docPlain(doc), [doc]);
   const lastAssistant = useMemo(() => {
@@ -133,7 +304,7 @@ export function AiSidebar({
       const longOnes = blocks.filter((b) => b.type !== "heading" && b.text.length > 260).length;
       if (longOnes > 0) items.push({ text: t("suggestionLongParagraph", { count: longOnes }), action: true });
     }
-    items.push({ text: t("suggestionWords", { words, minutes: Math.max(1, Math.round(words / 220)) }) });
+    items.push({ text: t("suggestionWords", { minutes: Math.max(1, Math.round(words / 220)) }) });
     return items;
   }, [doc, fullText, t, words]);
 
@@ -176,6 +347,23 @@ export function AiSidebar({
     }
     if (!doc) return;
     const history: AiChatMessage[] = turns.slice(-12).map(({ role, content }) => ({ role, content }));
+    const enabledTools = {
+      datetime: toolSettings.datetime,
+      webSearch: toolSettings.webSearch && webSearchAvailable,
+      webFetch: toolSettings.webFetch && webFetchAvailable
+    };
+    const anyToolEnabled = enabledTools.datetime || enabledTools.webSearch || enabledTools.webFetch;
+    const controller = new AbortController();
+    abortRef.current?.abort();
+    abortRef.current = controller;
+    const collected: AiToolCallRecord[] = [];
+    const recordTool = (record: AiToolCallRecord) => {
+      const index = collected.findIndex((item) => item.id === record.id && item.name === record.name);
+      if (index >= 0) collected[index] = record;
+      else collected.push(record);
+      setActiveTools(collected.slice(-16).map((item) => ({ ...item, arguments: { ...item.arguments }, ...(item.error ? { error: { ...item.error } } : {}) })));
+    };
+    setActiveTools([]);
     setPrompt("");
     setTurns((prev) => [...prev, { id: newId("msg"), role: "user", content: message }]);
     setBusy(true);
@@ -185,7 +373,17 @@ export function AiSidebar({
         doc,
         messages: history,
         userMessage: message,
-        selection: hasSelection ? selectedText : undefined
+        selection: hasSelection ? selectedText : undefined,
+        ...(anyToolEnabled
+          ? {
+              tools: {
+                enabled: enabledTools,
+                signal: controller.signal,
+                csrfToken: csrfToken || undefined,
+                onToolCall: recordTool
+              }
+            }
+          : {})
       });
       let applied = 0;
       let errors: string[] = [];
@@ -198,7 +396,8 @@ export function AiSidebar({
           errors = [t("aiReadOnly")];
         }
       }
-      const content = result.reply || (applied > 0 ? t("aiAppliedCommands", { count: applied }) : t("aiNoChanges"));
+      const content = result.reply || (applied > 0 ? "" : t("aiNoChanges"));
+      const usedTools = result.toolCalls && result.toolCalls.length > 0 ? result.toolCalls : collected;
       setTurns((prev) => [
         ...prev,
         {
@@ -206,17 +405,24 @@ export function AiSidebar({
           role: "assistant",
           content,
           ...(applied > 0 ? { applied } : {}),
-          ...(errors.length ? { errors } : {})
+          ...(errors.length ? { errors } : {}),
+          ...(usedTools.length ? { tools: usedTools } : {})
         }
       ]);
     } catch (err) {
-      setError((err as Error).message);
+      setError(aiErrorMessage(err, t));
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setBusy(false);
     }
   };
 
-  const aiIdentityName = `${username ?? "username"}_AI`;
+  const stop = () => {
+    abortRef.current?.abort();
+  };
+
+  const aiIdentityName = username ? `${username}_AI` : t("aiIdentityDefault");
+  const userIdentityName = username ?? t("aiUserDefaultName");
   const quickActions: { id: string; icon: ReactNode; label: string; desc: string; prompt: string }[] = [
     {
       id: "rewrite",
@@ -306,20 +512,19 @@ export function AiSidebar({
           <span className={`agent-scope-chip${hasSelection ? " is-selection" : ""}`}>
             {hasSelection ? t("aiSelectionScope") : t("aiEntireDocScope")}
           </span>
-          <span className="agent-context-meta">
-            {words} {t("words")}
-          </span>
           <span
             className="agent-attribution-badge"
             data-attribution={config.attribution}
-            title={t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : username ?? t("username") })}
+            title={t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : userIdentityName })}
           >
-            {config.attribution === "ai" ? aiIdentityName : t("username")}
+            {config.attribution === "ai" ? aiIdentityName : userIdentityName}
           </span>
         </div>
         <div className="agent-status-row" data-configured={configured ? "true" : "false"}>
           <span className="agent-status-text">
-            {configured ? `${config.provider === "ollama" ? "Ollama" : "OpenAI-compatible"} · ${config.model}` : t("aiNotConfigured")}
+            {configured
+              ? `${config.provider === "ollama" ? t("aiProviderOllama") : t("aiProviderOpenAiCompatible")} · ${config.model}`
+              : t("aiNotConfigured")}
           </span>
           <span className="agent-local-pill">{t("aiLocalOnly")}</span>
         </div>
@@ -363,8 +568,8 @@ export function AiSidebar({
                   value={config.provider}
                   onChange={(e) => saveConfig({ ...config, provider: e.target.value as AiConfig["provider"] })}
                 >
-                  <option value="openai-compatible">OpenAI-compatible</option>
-                  <option value="ollama">Ollama</option>
+                  <option value="openai-compatible">{t("aiProviderOpenAiCompatible")}</option>
+                  <option value="ollama">{t("aiProviderOllama")}</option>
                 </select>
               </label>
             </div>
@@ -424,9 +629,67 @@ export function AiSidebar({
               </button>
             </div>
             <p className="agent-attribution-summary">
-              {t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : username ?? t("username") })}
+              {t("aiAttributionAs", { author: config.attribution === "ai" ? aiIdentityName : userIdentityName })}
             </p>
             <p className="agent-note">{t("aiAttributionNote")}</p>
+          </section>
+          <section className="agent-setting-card agent-tools-card" aria-labelledby="tfo-ai-tools-title">
+            <h3 className="agent-card-title" id="tfo-ai-tools-title">{t("aiToolsSettings")}</h3>
+            <label className="agent-tool-toggle">
+              <input
+                type="checkbox"
+                checked={toolSettings.datetime}
+                onChange={(e) => updateToolSettings({ datetime: e.target.checked })}
+              />
+              <span>
+                <strong>{t("aiToolDatetime")}</strong>
+                <small>{t("aiToolDatetimeDesc")}</small>
+              </span>
+            </label>
+            <label className="agent-tool-toggle">
+              <input
+                type="checkbox"
+                checked={toolSettings.webSearch && webSearchAvailable}
+                disabled={!webSearchAvailable}
+                onChange={(e) => updateToolSettings({ webSearch: e.target.checked })}
+              />
+              <span>
+                <strong>{t("aiToolWebSearch")}</strong>
+                <small>
+                  {webSearchAvailable
+                    ? t("aiToolWebSearchDesc", { provider: serverConfig?.webSearch.provider ?? "" })
+                    : t("aiToolWebSearchDescPlain")}
+                </small>
+              </span>
+            </label>
+            <label className="agent-tool-toggle">
+              <input
+                type="checkbox"
+                checked={toolSettings.webFetch && webFetchAvailable}
+                disabled={!webFetchAvailable}
+                onChange={(e) => updateToolSettings({ webFetch: e.target.checked })}
+              />
+              <span>
+                <strong>{t("aiToolWebFetch")}</strong>
+                <small>{t("aiToolWebFetchDesc")}</small>
+              </span>
+            </label>
+            {!serverToolsAvailable ? (
+              <p className="agent-note agent-tool-privacy" role="note">{t("aiToolsModeUnavailableNote")}</p>
+            ) : (
+              <>
+                <p className="agent-note agent-tool-privacy" role="note">{t("aiToolsPrivacyNote")}</p>
+                {(!webSearchAvailable || !webFetchAvailable) && (
+                  <p className="agent-note" role="note">
+                    {!webSearchAvailable && !webFetchAvailable
+                      ? t("aiToolsNotConfiguredBoth")
+                      : !webSearchAvailable
+                        ? t("aiWebSearchNotConfigured")
+                        : t("aiWebFetchNotConfigured")}
+                  </p>
+                )}
+              </>
+            )}
           </section>
         </div>
       )}
@@ -496,9 +759,10 @@ export function AiSidebar({
               {turn.content && <p>{turn.content}</p>}
               {turn.applied ? (
                 <span className="agent-applied-chip">
-                  <IconCheck size={13} /> {t("aiCommandsApplied")} · {turn.applied}
+                  <IconCheck size={13} /> {t("aiCommandsApplied", { count: turn.applied })}
                 </span>
               ) : null}
+              {turn.tools && turn.tools.length > 0 && <ToolCallList calls={turn.tools} t={t} />}
               {turn.errors?.map((message, i) => (
                 <p className="agent-msg-error" role="alert" key={i}>
                   {t("aiCommandFailed", { message })}
@@ -517,20 +781,31 @@ export function AiSidebar({
               <i />
               <i />
             </span>
-            <span>{t("aiWorking")}</span>
+            <span>{activeTools.some((call) => call.status === "running") ? t("aiToolCalling") : t("aiWorking")}</span>
+          </div>
+        )}
+        {busy && activeTools.length > 0 && (
+          <div className="agent-tool-progress">
+            <ToolCallList calls={activeTools} t={t} />
           </div>
         )}
       </div>
 
       {error && (
-        <p className="tfo-error agent-error" role="alert">
-          {error}
-          {!configured && (
-            <button type="button" className="agent-link-btn" onClick={() => setShowSettings(true)}>
-              {t("aiConfigure")}
-            </button>
+        <div className="agent-error-block">
+          <p className="tfo-error agent-error" role="alert">
+            {error}
+            {!configured && (
+              <button type="button" className="agent-link-btn" onClick={() => setShowSettings(true)}>
+                {t("aiConfigure")}
+              </button>
+            )}
+          </p>
+          {error === t("aiWebFetchUnsupported") && (
+            <small className="agent-tool-formats">{t("aiWebFetchUnsupportedFormats")}</small>
           )}
-        </p>
+          {activeTools.length > 0 && <ToolCallList calls={activeTools} t={t} />}
+        </div>
       )}
 
       <section className="agent-composer" aria-label={t("aiChatLabel")}>
@@ -550,18 +825,33 @@ export function AiSidebar({
             }}
           />
           <div className="agent-composer-foot">
-            <span className="agent-composer-hint">{readOnly ? t("aiReadOnly") : t("aiPrivacyNote")}</span>
-            <button
-              type="button"
-              className="agent-send"
-              disabled={busy || Boolean(readOnly) || !prompt.trim()}
-              onClick={() => void ask()}
-              aria-label={t("aiSend")}
-              title={t("aiSend")}
-            >
-              <IconSparkles size={15} />
-              <span>{t("aiSend")}</span>
-            </button>
+            <span className="agent-composer-hint">
+              {readOnly ? t("aiReadOnly") : webToolsActive ? t("aiToolsWebPrivacyShort") : t("aiPrivacyNote")}
+            </span>
+            {busy ? (
+              <button
+                type="button"
+                className="agent-stop"
+                onClick={stop}
+                aria-label={t("aiStop")}
+                title={t("aiStop")}
+              >
+                <IconClose size={14} />
+                <span>{t("aiStop")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="agent-send"
+                disabled={Boolean(readOnly) || !prompt.trim()}
+                onClick={() => void ask()}
+                aria-label={t("aiSend")}
+                title={t("aiSend")}
+              >
+                <IconSparkles size={15} />
+                <span>{t("aiSend")}</span>
+              </button>
+            )}
           </div>
         </div>
       </section>

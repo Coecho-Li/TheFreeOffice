@@ -110,7 +110,8 @@ export class ViewSessionManager {
   applyCommand(docId: string, userId: string, username: string, cmd: InputCommand, conn: ViewConnection, permission: Permission) {
     const rt = this.getRuntime(docId);
     const session = rt.session;
-    if (!can(permission, "write")) throw new TfoError("E_FORBIDDEN", "Read-only view cannot edit");
+    const readOnlyQuery = cmd.kind === "doc.find";
+    if (!readOnlyQuery && !can(permission, "write")) throw new TfoError("E_FORBIDDEN", "Read-only view cannot edit");
     if (!conn.views.has(cmd.view_id) && cmd.kind !== "undo" && cmd.kind !== "redo") {
       // allow implicit view restore after reconnect if already registered to this user, else reject
       if (session.ownerOfView(cmd.view_id) !== userId) throw new TfoError("E_VIEW_NOT_FOUND", "Unknown view_id");
@@ -121,9 +122,9 @@ export class ViewSessionManager {
     const attribution = cmd.attribution === "ai" ? "ai" : "user";
     const author = attribution === "ai" ? aiIdentityUsername(username) : undefined;
     const result = session.applyTransaction(userId, cmd.view_id, cmd, Date.now(), author);
-    rt.dirty = true;
     const ackSeq = result.ack.seq;
     if (!result.duplicate && result.event) {
+      rt.dirty = true;
       const ev = result.event;
       // ack first to requester (unless duplicate)
       if (conn.ws.readyState === 1) {
@@ -149,8 +150,12 @@ export class ViewSessionManager {
       );
       this.broadcast(docId, () => ({ type: "tiles.invalidated", rev: ev.rev, seq: ackSeq, rect: ranges[0] ?? { x: 0, y: 0, w: 1, h: 1 } }));
       this.audit.append({ action: "doc.edit", actor: userId, target: docId, outcome: "allow", correlation_id: cmd.txn_id, metadata: { rev: ev.rev, view_id: cmd.view_id, author: ev.author, attribution: ev.attribution } });
-    } else if (result.duplicate) {
-      if (conn.ws.readyState === 1) conn.ws.send(JSON.stringify({ type: "ack", ...result.ack, duplicate: true }));
+    } else {
+      // Read-only doc.find, no-match doc.replace and cached duplicates still get an ack (with result when present)
+      // without marking the document dirty, advancing rev/seq, broadcasting or auditing.
+      if (conn.ws.readyState === 1) {
+        conn.ws.send(JSON.stringify({ type: "ack", ...result.ack, ...(result.duplicate ? { duplicate: true } : {}) }));
+      }
     }
     return result;
   }

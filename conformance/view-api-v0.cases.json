@@ -1,6 +1,6 @@
 {
   "suite": "tfo-view-v0",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "protocol": {
     "name": "tfo-view",
     "major": 0,
@@ -61,6 +61,11 @@
     {
       "id": "reconnect.replay",
       "expected": "Replay since last_event_seq or resync_required when buffer overflowed",
+      "evidence": "packages/core/test/core.test.ts"
+    },
+    {
+      "id": "reconnect.client-ticket-backoff-manual",
+      "expected": "Client reconnects with fresh single-use tickets after hello consumption: exponential backoff caps at 5 consecutive auto attempts then stays disconnected and waitConnected rejects E_DISCONNECTED; manual reconnect cancels pending timer, attempts exactly once with a fresh ticket and never auto-loops on failure, can retry indefinitely, and success resets the auto attempt budget; stale socket close and 4401/4403/4404/session.closed do not trigger auto reconnect",
       "evidence": "packages/core/test/core.test.ts"
     },
     {
@@ -160,8 +165,58 @@
     },
     {
       "id": "ai.allowlist-page-commands",
-      "expected": "AI allowlist equals all 38 DOCUMENT_COMMAND_KINDS including the five Writer page/section commands; config/account/permission/sharing commands are still discarded",
+      "expected": "AI allowlist equals all 40 DOCUMENT_COMMAND_KINDS including the five Writer page/section commands and doc.find/doc.replace; config/account/permission/sharing commands are still discarded",
       "evidence": "packages/core/test/core.test.ts, packages/core/test/page-format.test.ts"
+    },
+    {
+      "id": "handshake.welcome-find-replace",
+      "expected": "welcome reports optional capabilities.find_replace=1 on server and Host gateway; old clients omitting the capability still receive 1, invalid offers warn and fall back to server defaults",
+      "evidence": "apps/server/test/server.test.ts, apps/host-gateway/test/gateway.test.ts, packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "find.writer-tables-options",
+      "expected": "doc.find searches Writer blocks and table cells with targetId/row/col/offset/length/text; caseSensitive, wholeWord (Unicode word boundaries incl. CJK) and regex options behave as documented; literal queries escape regex metacharacters",
+      "evidence": "packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "find.calc-impress-pdf",
+      "expected": "doc.find covers Calc cell keys with row/col, Impress title/body/notes fields, and PDF page text fields",
+      "evidence": "packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "find.regex-safety",
+      "expected": "Invalid regex, backreferences, nested quantifiers and quantified alternation reject with E_INVALID_PATTERN; fixed giu/gu flags apply; zero-length matches are skipped advancing by code point",
+      "evidence": "packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "find.limits-and-match-index",
+      "expected": "default limit 1000, valid 1..5000, match_count reports total before truncation, matches capped by limit with truncated flag, active_index clamps to returned matches; out-of-range matchIndex wraps modulo match_count; direction=previous defaults to the last match",
+      "evidence": "packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "find.read-only-ack",
+      "expected": "doc.find advances no rev/seq, emits no rev.committed/undo entry or tiles invalidation, is idempotent per (view_id, txn_id), is allowed for read-only viewer connections, and returns result.rev equal to current rev (0 before first edit)",
+      "evidence": "packages/core/test/find-replace.test.ts, apps/server/test/server.test.ts"
+    },
+    {
+      "id": "replace.single-and-all",
+      "expected": "doc.replace replaces only matchIndex (wrapping modulo match_count; direction=previous defaults to the last match) or all matches in one atomic undoable transaction; replacement text is literal (no capture expansion); result reports replaced, match_count, pre-replacement changed matches capped by limit, truncated and rev",
+      "evidence": "packages/core/test/find-replace.test.ts"
+    },
+    {
+      "id": "replace.noop-and-readonly",
+      "expected": "Zero matches, empty query or replacement identical to every selected match returns an explicit ok result with replaced=0, no rev/seq advance, no event and no undo entry; viewers are rejected E_FORBIDDEN for doc.replace while permitted doc.find; invalid payloads reject E_INVALID_PAYLOAD",
+      "evidence": "packages/core/test/find-replace.test.ts, apps/server/test/server.test.ts"
+    },
+    {
+      "id": "replace.writer-calc-impress-pdf",
+      "expected": "doc.replace updates Writer blocks/table cells, Calc cells (deleting empty cells), Impress title/body/notes and PDF pages; inverse restores full pre-replacement state in one undo; rev.committed changed_ranges includes each replaced location (deduplicated per target/cell)",
+      "evidence": "packages/core/test/find-replace.test.ts, apps/server/test/server.test.ts, apps/host-gateway/test/gateway.test.ts"
+    },
+    {
+      "id": "replace.server-host-propagate",
+      "expected": "doc.find/doc.replace acknowledgements carry additive result through server DocSession/View WS, local-engine and Host gateway; viewer connections can find but not replace; replace events and undo propagate authoritatively",
+      "evidence": "apps/server/test/server.test.ts, apps/host-gateway/test/gateway.test.ts"
     }
   ]
 }

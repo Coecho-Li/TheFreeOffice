@@ -13,13 +13,21 @@ import {
   jsonFetch,
   megabytesToQuotaMb,
   quotasToMegabytes,
+  retryAfterSeconds,
   type AdminUser,
   type AuditEvent,
+  type MailSettingsResponse,
+  type MailStatus,
+  type MailStatusResponse,
+  type MailTestResult,
   type PublicUser,
   type ServerSettings,
+  type SmtpSecurity,
+  type SmtpSettings,
   type Translate
 } from "./account.ts";
 import { InlineConfirm, LoadingState, type Notify } from "./account-ui.tsx";
+import { useCountdown } from "./hooks.ts";
 import { IconCopy, IconHistory, IconPlus, IconRefresh, IconSearch, IconSettings, IconUsers } from "./icons.tsx";
 
 interface AdminSettingsResponse {
@@ -28,10 +36,58 @@ interface AdminSettingsResponse {
   runtime: { quotaBytes: number; oidcConfigured: boolean; database: string };
 }
 
+interface AdminSectionResponse {
+  settings: ServerSettings;
+  emailConfigured?: boolean;
+}
+
+interface SmtpDraft {
+  enabled: boolean;
+  host: string;
+  port: string;
+  security: SmtpSecurity;
+  username: string;
+  fromName: string;
+  fromAddress: string;
+  passwordSet: boolean;
+}
+
+const SMTP_SECURITY_OPTIONS: { value: SmtpSecurity; key: string }[] = [
+  { value: "tls", key: "adminMailSecurityTls" },
+  { value: "starttls", key: "adminMailSecurityStarttls" },
+  { value: "none", key: "adminMailSecurityNone" }
+];
+
+function parseFromString(from: string): { displayName: string; address: string } {
+  const trimmed = from.trim();
+  const angle = /^(.*?)\s*<([^<>]+)>\s*$/.exec(trimmed);
+  if (angle) {
+    let name = angle[1]!.trim();
+    if (name.startsWith('"') && name.endsWith('"') && name.length >= 2) name = name.slice(1, -1).trim();
+    return { displayName: name, address: angle[2]!.trim() };
+  }
+  return { displayName: "", address: trimmed };
+}
+
+function draftFromSettings(smtp: SmtpSettings): SmtpDraft {
+  const parsed = parseFromString(smtp.from);
+  return {
+    enabled: smtp.enabled,
+    host: smtp.host,
+    port: String(smtp.port),
+    security: smtp.security,
+    username: smtp.username,
+    fromName: parsed.displayName,
+    fromAddress: parsed.address,
+    passwordSet: smtp.passwordSet
+  };
+}
+
 type AdminSection = "settings" | "users" | "audit";
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9.-]{3,64}$/;
 const USERS_PAGE_SIZE = 50;
+const MAIL_TEST_COOLDOWN_SECONDS = 10;
 
 export function AccountAdmin({
   t,
@@ -60,14 +116,49 @@ export function AccountAdmin({
   const [settingsError, setSettingsError] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
 
+  const [mailStatus, setMailStatus] = useState<MailStatus | null>(null);
+  const [mailLoading, setMailLoading] = useState(true);
+  const [mailError, setMailError] = useState("");
+  const [smtpDraft, setSmtpDraft] = useState<SmtpDraft | null>(null);
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [smtpClearPassword, setSmtpClearPassword] = useState(false);
+  const [savingMail, setSavingMail] = useState(false);
+  const [resettingMail, setResettingMail] = useState(false);
+  const [testingMode, setTestingMode] = useState<"connection" | "send" | null>(null);
+  const [testTo, setTestTo] = useState("");
+  const [mailTestStatus, setMailTestStatus] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
+  const [mailTestCooldown, setMailTestCooldown] = useCountdown();
+
+  const fillSmtp = (smtp: SmtpSettings) => {
+    setSmtpDraft(draftFromSettings(smtp));
+    setSmtpPassword("");
+    setSmtpClearPassword(false);
+  };
+
   const fillSettings = (settings: ServerSettings) => {
     setSettingsDraft({
       registration: { ...settings.registration },
       defaultQuotaBytes: settings.defaultQuotaBytes,
-      methods: { ...settings.methods }
+      methods: { ...settings.methods },
+      smtp: { ...settings.smtp }
     });
     setDefaultQuotaMb(String(quotasToMegabytes(settings.defaultQuotaBytes)));
+    if (settings.smtp) fillSmtp(settings.smtp);
   };
+
+  const loadMail = useCallback(async () => {
+    setMailLoading(true);
+    setMailError("");
+    try {
+      const res = await jsonFetch<MailStatusResponse>("/api/admin/mail");
+      setMailStatus(res.mail);
+      setSettingsMeta((prev) => (prev ? { ...prev, emailConfigured: res.mail.configured } : prev));
+    } catch (err) {
+      setMailError(apiErrorMessage(err, tRef.current));
+    } finally {
+      setMailLoading(false);
+    }
+  }, []);
 
   const loadSettings = useCallback(async () => {
     setSettingsLoading(true);
@@ -93,7 +184,7 @@ export function AccountAdmin({
     }
     setSavingSettings(true);
     try {
-      const res = await jsonFetch<{ settings: ServerSettings }>("/api/admin/settings", {
+      const res = await jsonFetch<AdminSectionResponse>("/api/admin/settings", {
         method: "PATCH",
         headers: csrfHeader(csrf),
         body: JSON.stringify({
@@ -104,17 +195,158 @@ export function AccountAdmin({
           }
         })
       });
-      setSettingsDraft({
-        registration: { ...res.settings.registration },
-        defaultQuotaBytes: res.settings.defaultQuotaBytes,
-        methods: { ...res.settings.methods }
-      });
+      setSettingsDraft((current) =>
+        current
+          ? {
+              registration: { ...res.settings.registration },
+              defaultQuotaBytes: res.settings.defaultQuotaBytes,
+              methods: { ...res.settings.methods },
+              smtp: { ...res.settings.smtp }
+            }
+          : current
+      );
       setDefaultQuotaMb(String(quotasToMegabytes(res.settings.defaultQuotaBytes)));
+      if (res.emailConfigured !== undefined) {
+        setSettingsMeta((prev) => (prev ? { ...prev, emailConfigured: res.emailConfigured ?? prev.emailConfigured } : prev));
+      }
       notify(t("adminSettingsSaved"), "ok");
     } catch (err) {
       notify(apiErrorMessage(err, t), "error");
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const saveMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smtpDraft) return;
+    const port = Number(smtpDraft.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      notify(t("adminMailPortInvalid"), "error");
+      return;
+    }
+    if (!smtpDraft.fromAddress.trim()) {
+      notify(t("adminMailFromRequired"), "error");
+      return;
+    }
+    if (smtpDraft.enabled && !smtpDraft.host.trim()) {
+      notify(t("adminMailHostRequired"), "error");
+      return;
+    }
+    setSavingMail(true);
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: smtpDraft.enabled,
+        port,
+        security: smtpDraft.security,
+        username: smtpDraft.username,
+        from: { displayName: smtpDraft.fromName.trim(), address: smtpDraft.fromAddress.trim() }
+      };
+      if (smtpDraft.host.trim()) payload.host = smtpDraft.host.trim();
+      if (smtpClearPassword) payload.clearPassword = true;
+      else if (smtpPassword) payload.password = smtpPassword;
+      const res = await jsonFetch<MailSettingsResponse>("/api/admin/mail", {
+        method: "PATCH",
+        headers: csrfHeader(csrf),
+        body: JSON.stringify(payload)
+      });
+      setMailStatus(res.mail);
+      fillSmtp(res.settings.smtp);
+      setSettingsMeta((prev) => (prev ? { ...prev, emailConfigured: res.mail.configured } : prev));
+      setMailTestStatus(null);
+      notify(t("adminMailSaved"), "ok");
+    } catch (err) {
+      notify(apiErrorMessage(err, t), "error");
+    } finally {
+      setSavingMail(false);
+    }
+  };
+
+  const resetMail = async (): Promise<boolean> => {
+    setResettingMail(true);
+    try {
+      const res = await jsonFetch<MailSettingsResponse>("/api/admin/mail", {
+        method: "DELETE",
+        headers: csrfHeader(csrf)
+      });
+      setMailStatus(res.mail);
+      fillSmtp(res.settings.smtp);
+      setSettingsMeta((prev) => (prev ? { ...prev, emailConfigured: res.mail.configured } : prev));
+      setMailTestStatus(null);
+      notify(t("adminMailResetDone"), "ok");
+      return true;
+    } catch (err) {
+      notify(apiErrorMessage(err, t), "error");
+      return false;
+    } finally {
+      setResettingMail(false);
+    }
+  };
+
+  const testMail = async (mode: "connection" | "send") => {
+    if (!smtpDraft || testingMode || mailTestCooldown > 0) return;
+    if (mode === "send" && !testTo.trim() && !currentUser.email) {
+      setMailTestStatus({ tone: "error", text: t("adminMailTestToRequired") });
+      return;
+    }
+    let config: Record<string, unknown> | undefined;
+    if (smtpDraft.host.trim()) {
+      const port = Number(smtpDraft.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        setMailTestStatus({ tone: "error", text: t("adminMailPortInvalid") });
+        return;
+      }
+      if (!smtpDraft.fromAddress.trim()) {
+        setMailTestStatus({ tone: "error", text: t("adminMailFromRequired") });
+        return;
+      }
+      config = {
+        enabled: smtpDraft.enabled,
+        host: smtpDraft.host.trim(),
+        port,
+        security: smtpDraft.security,
+        username: smtpDraft.username,
+        from: { displayName: smtpDraft.fromName.trim(), address: smtpDraft.fromAddress.trim() }
+      };
+      if (smtpClearPassword) config.clearPassword = true;
+      else if (smtpPassword) config.password = smtpPassword;
+    }
+    setTestingMode(mode);
+    setMailTestStatus({
+      tone: "info",
+      text: t(mode === "connection" ? "adminMailTestingConnection" : "adminMailTestingSend")
+    });
+    try {
+      const body: Record<string, unknown> = { mode };
+      if (mode === "send" && testTo.trim()) body.to = testTo.trim();
+      if (config) body.config = config;
+      const res = await jsonFetch<MailTestResult>("/api/admin/mail/test", {
+        method: "POST",
+        headers: csrfHeader(csrf),
+        body: JSON.stringify(body)
+      });
+      let detail: string;
+      if (res.mode === "connection") {
+        if (res.source === "outbox") detail = t("adminMailTestOutboxOk");
+        else {
+          const key = res.authenticated ? "adminMailTestConnectionOkAuth" : "adminMailTestConnectionOk";
+          detail = t(key, { host: res.host ?? "", port: res.port ?? "" });
+        }
+      } else {
+        const recipient = res.to ?? testTo.trim() ?? currentUser.email ?? "";
+        detail = t(res.source === "outbox" ? "adminMailTestSendOutboxOk" : "adminMailTestSendOk", { to: recipient });
+      }
+      setMailTestStatus({
+        tone: "ok",
+        text: `${detail} ${t("adminMailTestLatency", { ms: res.latencyMs })}`
+      });
+      setMailTestCooldown(MAIL_TEST_COOLDOWN_SECONDS);
+    } catch (err) {
+      setMailTestStatus({ tone: "error", text: apiErrorMessage(err, t) });
+      const wait = retryAfterSeconds(err, 60);
+      if (wait > 0) setMailTestCooldown(wait);
+    } finally {
+      setTestingMode(null);
     }
   };
 
@@ -342,12 +574,34 @@ export function AccountAdmin({
 
   useEffect(() => {
     void loadSettings();
+    void loadMail();
     void loadUsers(0, "");
     void loadAudit("", "", "");
-  }, [loadAudit, loadSettings, loadUsers]);
+  }, [loadAudit, loadMail, loadSettings, loadUsers]);
 
-  const hasEmail = settingsMeta?.emailConfigured ?? false;
+  const hasEmail = mailStatus?.configured ?? settingsMeta?.emailConfigured ?? false;
   const oidcConfigured = settingsMeta?.runtime.oidcConfigured ?? false;
+  const mailSourceKey =
+    mailStatus?.source === "settings"
+      ? "adminMailSourceSettings"
+      : mailStatus?.source === "env"
+        ? "adminMailSourceEnv"
+        : mailStatus?.source === "outbox"
+          ? "adminMailSourceOutbox"
+          : "adminMailSourceNone";
+  const mailSecurityLabel = mailStatus?.security
+    ? t(
+        mailStatus.security === "tls"
+          ? "adminMailSecurityTls"
+          : mailStatus.security === "starttls"
+            ? "adminMailSecurityStarttls"
+            : "adminMailSecurityNone"
+      )
+    : t("adminMailNotApplicable");
+  const mailHostLabel = mailStatus?.host
+    ? `${mailStatus.host}${mailStatus.port ? `:${mailStatus.port}` : ""}`
+    : t("adminMailNotApplicable");
+  const mailFallbackStatus = (available: boolean) => (available ? t("adminMailAvailable") : t("adminMailUnavailable"));
 
   const from = usersTotal === 0 ? 0 : usersOffset + 1;
   const to = Math.min(usersOffset + users.length, usersTotal);
@@ -382,14 +636,18 @@ export function AccountAdmin({
       </div>
 
       {section === "settings" && (
+        <>
         <section className="account-block" aria-labelledby="account-admin-settings-title">
           <div className="account-block-head">
             <h3 id="account-admin-settings-title" className="account-heading">{t("adminSettingsTitle")}</h3>
             <button
               type="button"
               className="small icon"
-              onClick={() => void loadSettings()}
-              disabled={settingsLoading}
+              onClick={() => {
+                void loadSettings();
+                void loadMail();
+              }}
+              disabled={settingsLoading || mailLoading}
               aria-label={t("refresh")}
               title={t("refresh")}
             >
@@ -526,6 +784,267 @@ export function AccountAdmin({
             </form>
           ) : null}
         </section>
+
+        <section className="account-block" aria-labelledby="account-admin-mail-title">
+          <div className="account-block-head">
+            <h3 id="account-admin-mail-title" className="account-heading">{t("adminMailTitle")}</h3>
+            {mailStatus && (
+              <span className={`tfo-badge ${hasEmail ? "account-badge-ok" : "account-badge-muted"}`}>
+                {hasEmail ? t("adminConfigured") : t("adminNotConfigured")}
+              </span>
+            )}
+          </div>
+          {mailLoading && !mailStatus ? (
+            <LoadingState t={t} label={t("adminMailLoading")} />
+          ) : mailError && !mailStatus ? (
+            <div className="account-inline-error" role="alert">
+              <span>{mailError}</span>
+              <button type="button" className="small" onClick={() => void loadMail()}>
+                {t("retry")}
+              </button>
+            </div>
+          ) : smtpDraft && mailStatus ? (
+            <>
+              {mailError && (
+                <div className="account-inline-error" role="alert">
+                  <span>{mailError}</span>
+                  <button type="button" className="small" onClick={() => void loadMail()}>
+                    {t("retry")}
+                  </button>
+                </div>
+              )}
+              <ul className="account-kv-list">
+                <li>{t("adminMailStatusSource", { source: t(mailSourceKey) })}</li>
+                <li>{t("adminMailStatusServer", { server: mailHostLabel })}</li>
+                <li>{t("adminMailStatusSecurity", { security: mailSecurityLabel })}</li>
+                <li>{t("adminMailStatusUsername", { username: mailStatus.username || t("adminMailNotApplicable") })}</li>
+                <li>{t("adminMailStatusFrom", { from: mailStatus.from.raw })}</li>
+                <li>
+                  {t("adminMailStatusPassword", {
+                    status: mailStatus.passwordSet ? t("adminMailPasswordSaved") : t("adminMailPasswordNotSet")
+                  })}
+                </li>
+                <li>
+                  {t("adminMailStatusFallback", {
+                    env: mailFallbackStatus(mailStatus.fallback.envConfigured),
+                    outbox: mailFallbackStatus(mailStatus.fallback.outboxConfigured)
+                  })}
+                </li>
+                <li>
+                  {t("adminMailCapabilityRegistration", {
+                    status: mailStatus.capabilities.registrationEmailVerification
+                      ? t("adminMailAvailable")
+                      : t("adminMailUnavailable")
+                  })}
+                </li>
+                <li>
+                  {t("adminMailCapabilityEmailCode", {
+                    status: mailStatus.capabilities.emailCodeLogin ? t("adminMailAvailable") : t("adminMailUnavailable")
+                  })}
+                </li>
+                <li>
+                  {t("adminMailCapabilityEmailChange", {
+                    status: mailStatus.capabilities.emailChangeVerification
+                      ? t("adminMailAvailable")
+                      : t("adminMailUnavailable")
+                  })}
+                </li>
+              </ul>
+              {mailStatus.source !== "settings" && mailStatus.fallback.available && (
+                <p className="account-hint">{t("adminMailUsingFallbackNote")}</p>
+              )}
+              {mailStatus.source === "settings" && (
+                <p className="account-hint">{t("adminMailSettingsOverrideNote")}</p>
+              )}
+              <form className="account-form" onSubmit={saveMail}>
+                <label className="account-check">
+                  <input
+                    type="checkbox"
+                    checked={smtpDraft.enabled}
+                    onChange={(e) => setSmtpDraft({ ...smtpDraft, enabled: e.target.checked })}
+                  />
+                  <span>{t("adminMailEnabled")}</span>
+                </label>
+                <div className="account-form-grid">
+                  <label>
+                    {t("adminMailHost")}
+                    <input
+                      value={smtpDraft.host}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, host: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={t("adminMailHostPlaceholder")}
+                    />
+                  </label>
+                  <label>
+                    {t("adminMailPort")}
+                    <input
+                      type="number"
+                      min="1"
+                      max="65535"
+                      inputMode="numeric"
+                      value={smtpDraft.port}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, port: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {t("adminMailSecurity")}
+                    <select
+                      value={smtpDraft.security}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, security: e.target.value as SmtpSecurity })}
+                    >
+                      {SMTP_SECURITY_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {t(option.key)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {t("adminMailUsername")}
+                    <input
+                      value={smtpDraft.username}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, username: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label>
+                    {t("adminMailFromName")}
+                    <input
+                      value={smtpDraft.fromName}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, fromName: e.target.value })}
+                      autoComplete="off"
+                      placeholder={t("adminMailFromNamePlaceholder")}
+                    />
+                  </label>
+                  <label>
+                    {t("adminMailFromAddress")}
+                    <input
+                      type="email"
+                      value={smtpDraft.fromAddress}
+                      onChange={(e) => setSmtpDraft({ ...smtpDraft, fromAddress: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={t("adminMailFromAddressPlaceholder")}
+                    />
+                  </label>
+                </div>
+                <div className="account-subblock">
+                  <h4 className="account-subtitle">{t("adminMailPasswordTitle")}</h4>
+                  <label>
+                    {t("adminMailPassword")}
+                    <input
+                      type="password"
+                      value={smtpPassword}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setSmtpPassword(value);
+                        if (value) setSmtpClearPassword(false);
+                      }}
+                      autoComplete="new-password"
+                      placeholder={
+                        smtpDraft.passwordSet
+                          ? t("adminMailPasswordSavedPlaceholder")
+                          : t("adminMailPasswordEmptyPlaceholder")
+                      }
+                    />
+                  </label>
+                  <p className="account-hint">{t("adminMailPasswordHint")}</p>
+                  {smtpDraft.passwordSet && (
+                    <>
+                      <label className="account-check">
+                        <input
+                          type="checkbox"
+                          checked={smtpClearPassword}
+                          onChange={(e) => {
+                            setSmtpClearPassword(e.target.checked);
+                            if (e.target.checked) setSmtpPassword("");
+                          }}
+                        />
+                        <span>{t("adminMailClearPassword")}</span>
+                      </label>
+                      <p className="account-hint">{t("adminMailClearPasswordHint")}</p>
+                    </>
+                  )}
+                </div>
+                <div className="account-actions">
+                  <button type="submit" className="primary small" disabled={savingMail} aria-busy={savingMail}>
+                    {savingMail ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                    {savingMail ? t("working") : t("adminMailSave")}
+                  </button>
+                  <InlineConfirm
+                    t={t}
+                    triggerLabel={t("adminMailReset")}
+                    prompt={t("adminMailResetConfirm")}
+                    actionLabel={t("adminMailResetAction")}
+                    onConfirm={resetMail}
+                    busy={resettingMail}
+                    disabled={savingMail || Boolean(testingMode)}
+                    triggerClassName="small"
+                  />
+                </div>
+              </form>
+              <div className="account-subblock">
+                <h4 className="account-subtitle">{t("adminMailTestTitle")}</h4>
+                <p className="account-hint">{t("adminMailTestDraftHint")}</p>
+                <label>
+                  {t("adminMailTestTo")}
+                  <input
+                    type="email"
+                    value={testTo}
+                    onChange={(e) => setTestTo(e.target.value)}
+                    autoComplete="off"
+                    placeholder={currentUser.email ?? t("adminMailTestToPlaceholder")}
+                  />
+                </label>
+                <p className="account-hint">
+                  {currentUser.email
+                    ? t("adminMailTestToDefaultHint", { email: currentUser.email })
+                    : t("adminMailTestToRequiredHint")}
+                </p>
+                <div className="account-actions">
+                  <button
+                    type="button"
+                    className="small"
+                    onClick={() => void testMail("connection")}
+                    disabled={Boolean(testingMode) || savingMail || resettingMail || mailTestCooldown > 0}
+                    aria-busy={testingMode === "connection"}
+                  >
+                    {testingMode === "connection" ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                    {testingMode === "connection" ? t("working") : t("adminMailTestConnection")}
+                  </button>
+                  <button
+                    type="button"
+                    className="small"
+                    onClick={() => void testMail("send")}
+                    disabled={Boolean(testingMode) || savingMail || resettingMail || mailTestCooldown > 0}
+                    aria-busy={testingMode === "send"}
+                  >
+                    {testingMode === "send" ? <span className="loading-spinner small" aria-hidden="true" /> : null}
+                    {testingMode === "send" ? t("working") : t("adminMailTestSend")}
+                  </button>
+                </div>
+                {mailTestCooldown > 0 && (
+                  <p className="account-hint" role="status">
+                    {t("adminMailTestCooldown", { seconds: mailTestCooldown })}
+                  </p>
+                )}
+                <div aria-live="polite">
+                  {mailTestStatus && (
+                    <p
+                      className={`account-notice is-${mailTestStatus.tone}`}
+                      role={mailTestStatus.tone === "error" ? "alert" : "status"}
+                    >
+                      {mailTestStatus.text}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : null}
+        </section>
+        </>
       )}
 
       {section === "users" && (

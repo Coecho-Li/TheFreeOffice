@@ -335,6 +335,26 @@ export const IconFile = (p: IconProps) => (
     <path d="M14 3v4h4" />
   </Svg>
 );
+export const IconCase = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 17l4-10 4 10M4.5 13.5h5" />
+    <path d="M13.5 17V7M13.5 10.5c.8-.8 4-1 4 1.5s-3.2 2.3-4 1.4v-2.9" />
+  </Svg>
+);
+
+export const IconWholeWord = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 7h4v10H4M20 7h-4v10h4M9 12h6" />
+  </Svg>
+);
+
+export const IconRegex = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M16 7v10M11.5 9.5l9 5M20.5 9.5l-9 5" />
+    <path d="M4 17l4-5M4 12l4 5" />
+  </Svg>
+);
+
 export const IconEdit = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 20h4l10-10-4-4L4 16z" />

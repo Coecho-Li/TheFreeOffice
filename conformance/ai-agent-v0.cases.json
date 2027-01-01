@@ -1,6 +1,6 @@
 {
   "suite": "tfo-ai-provider-v0",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "protocol": {
     "name": "tfo-ai-provider",
     "major": 0
@@ -53,8 +53,8 @@
     },
     {
       "id": "agent.full-command-catalog",
-      "expected": "AI allowlist equals DOCUMENT_COMMAND_KINDS (38 commands) including table/page/calc/impress/pdf operations and the five Writer page/section commands",
-      "evidence": "packages/core/test/core.test.ts"
+      "expected": "AI allowlist equals DOCUMENT_COMMAND_KINDS (40 commands) including table/page/calc/impress/pdf operations, the five Writer page/section commands and doc.find/doc.replace",
+      "evidence": "packages/core/test/core.test.ts, packages/core/test/find-replace.test.ts"
     },
     {
       "id": "ui.ai-sidebar-redesign",
@@ -68,8 +68,53 @@
     },
     {
       "id": "agent.page-format-commands",
-      "expected": "Extended writer.setPageSetup and new Writer page/section commands stay inside the 38-command allowlist and permission checks; prompts require real sectionId/afterId/id values and forbid modifying AI settings, accounts, permissions or sharing",
+      "expected": "Extended writer.setPageSetup and new Writer page/section commands stay inside the 40-command allowlist and permission checks; prompts require real sectionId/afterId/id values and forbid modifying AI settings, accounts, permissions or sharing",
       "evidence": "packages/core/test/page-format.test.ts, packages/core/test/core.test.ts"
+    },
+    {
+      "id": "agent.find-replace-commands",
+      "expected": "doc.find (read-only) and doc.replace (atomic replace) stay inside the 40-command allowlist and permission checks; prompt guide documents options, literal replacement and no-op semantics; invalid regex rejects E_INVALID_PATTERN",
+      "evidence": "packages/core/test/find-replace.test.ts, packages/core/src/ai.ts"
+    },
+    {
+      "id": "agent.tools-datetime",
+      "expected": "get_current_datetime validates optional IANA timeZone via Intl, returns iso/unixMs/timeZone/utcOffsetMinutes/localDate/localTime/weekday/source=host-clock, and system prompt injects host clock/timezone/weekday with anti-fabrication rules",
+      "evidence": "packages/core/test/ai-tools.test.ts, packages/core/src/ai-datetime.ts"
+    },
+    {
+      "id": "agent.tools-native-loop",
+      "expected": "OpenAI-compatible /chat/completions and Ollama /api/chat native tool calling with tools/tool_choice, multi-step loop bounded to 6 steps / 4 calls per step / 16 total / 2 repeated, final assistant reply parsed only after loop, commands applied only on final success, protocol tfo-ai-agent.v1 with toolCalls",
+      "evidence": "packages/core/test/ai-tools.test.ts, packages/core/test/core.test.ts, packages/core/src/ai-tools.ts"
+    },
+    {
+      "id": "agent.tools-weak-model",
+      "expected": "String/object tool arguments, malformed JSON arguments, unknown/missing tool names and malformed responses produce structured tool error messages back to the model without crashing; truncation result flagged truncated",
+      "evidence": "packages/core/test/ai-tools.test.ts, packages/core/test/core.test.ts, packages/core/src/ai-tools.ts"
+    },
+    {
+      "id": "agent.tools-fallback-and-cancel",
+      "expected": "Disabled/no tools and provider tool-unsupported HTTP 400 fallback to v0 single-turn request without tools/tool_choice; AbortSignal cancels loop with E_AI_CANCELLED; total timeout maps E_AI_TIMEOUT",
+      "evidence": "packages/core/test/ai-tools.test.ts, packages/core/test/core.test.ts, packages/core/src/ai.ts"
+    },
+    {
+      "id": "agent.tools-web-search-proxy",
+      "expected": "GET /api/ai/tools/config requires auth and never returns provider keys; POST /api/ai/tools/web-search requires auth+CSRF, validates query/count, maps unconfigured provider to 503 E_WEB_SEARCH_UNAVAILABLE, upstream 401/429 to structured errors, limits timeout/response size/results/snippets and audits without query text",
+      "evidence": "apps/server/test/ai-tools.test.ts, apps/server/src/ai-web.ts"
+    },
+    {
+      "id": "agent.tools-web-fetch-ssrf",
+      "expected": "POST /api/ai/tools/web-fetch requires auth+CSRF, GET-only http/https standard ports, blocks userinfo/control/overlong URL/localhost/private/CGNAT/link-local/ULA/metadata/multicast/reserved/IPv4-mapped/NAT64/non-standard IPv4, validates all DNS addresses and pins connection, follows <=5 manual redirects with revalidation and blocks https->http downgrade, enforces compressed/decoded size limits, content-type allowlist and structured errors for binary/PDF",
+      "evidence": "apps/server/test/ai-tools.test.ts, apps/server/src/web-fetch.ts"
+    },
+    {
+      "id": "agent.tools-html-extract",
+      "expected": "Clean-room bounded HTML extractor drops script/style/noscript/svg/head, extracts title/description, prefers main/article, renders headings/paragraphs/lists/link text, decodes entities, marks truncation and handles malformed HTML without regex backtracking",
+      "evidence": "apps/server/test/ai-tools.test.ts, apps/server/src/html-extract.ts"
+    },
+    {
+      "id": "agent.tools-ui-privacy-and-host-degrade",
+      "expected": "Sidebar date/time default on, web search/fetch default off with explicit opt-in and privacy notice, tool running/done/error/cancelled display (11/12/13px, no gradient/glow), stop/cancel button, localized errors, Host/local mode disables unavailable web tools gracefully and falls back to single-turn",
+      "evidence": "packages/editor/src/AiSidebar.tsx, packages/editor/src/editor.css, packages/core/src/i18n.ts"
     }
   ]
 }

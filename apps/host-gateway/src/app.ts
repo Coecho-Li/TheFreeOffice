@@ -26,6 +26,7 @@ import {
   standardFormatMime,
   TfoError,
   validateInputCommand,
+  type AckMessage,
   type DocKind,
   type Permission,
   type StandardFormat
@@ -362,7 +363,7 @@ export function createHostGateway(input: HostConfig): HostGateway {
         try {
           const cmd = validateInputCommand(msg);
           if (!conn.views.has(cmd.view_id)) throw new TfoError("E_VIEW_NOT_FOUND", "Unknown view_id");
-          const result = await engine.request<{ ack: { txn_id: string; status: "ok"; rev: number; seq: number }; event: Record<string, unknown> | null; duplicate: boolean }>("command", {
+          const result = await engine.request<{ ack: AckMessage; event: Record<string, unknown> | null; duplicate: boolean }>("command", {
             docId: conn.docId,
             view_id: cmd.view_id,
             txn_id: cmd.txn_id,

@@ -100,6 +100,7 @@ test("host gateway + local engine local editing loop", async () => {
     assert.equal((welcome.capabilities as { local: boolean }).local, true);
     assert.deepEqual(welcome.protocol, { name: "tfo-view", major: 0, minor: 1 });
     assert.equal((welcome.capabilities as { page_format?: number }).page_format, 1);
+    assert.equal((welcome.capabilities as { find_replace?: number }).find_replace, 1);
     const attached = await request("doc.attach", { doc_id: created.docId });
     assert.equal(attached.type, "doc.attached");
     assert.equal(attached.local, true);
@@ -152,6 +153,53 @@ test("host gateway + local engine local editing loop", async () => {
     const pageAck = await waitFor((m) => m.type === "ack" && m.txn_id === "t3");
     assert.equal(pageAck.status, "ok");
     assert.equal(pageAck.rev, 3);
+    // Semantic find/replace flows through Host gateway -> IPC -> local engine and back.
+    ws.send(
+      JSON.stringify({
+        type: "input.command",
+        view_id: viewId,
+        txn_id: "t4",
+        seq: 4,
+        kind: "doc.find",
+        payload: { query: "Local", caseSensitive: true }
+      })
+    );
+    const localFindAck = await waitFor((m) => m.type === "ack" && m.txn_id === "t4");
+    assert.equal(localFindAck.status, "ok");
+    assert.equal(localFindAck.rev, 3);
+    assert.equal((localFindAck.result as { kind: string; match_count: number }).kind, "find");
+    assert.equal((localFindAck.result as { match_count: number }).match_count, 2);
+    assert.equal(messages.some((m) => m.type === "rev.committed" && m.rev === 4), false);
+    ws.send(
+      JSON.stringify({
+        type: "input.command",
+        view_id: viewId,
+        txn_id: "t5",
+        seq: 5,
+        kind: "doc.replace",
+        payload: { query: "Local", replacement: "Remote", caseSensitive: true, all: true }
+      })
+    );
+    const localReplaceAck = await waitFor((m) => m.type === "ack" && m.txn_id === "t5");
+    assert.equal(localReplaceAck.status, "ok");
+    assert.equal(localReplaceAck.rev, 4);
+    assert.equal((localReplaceAck.result as { replaced: number }).replaced, 2);
+    const localReplaceCommitted = await waitFor((m) => m.type === "rev.committed" && m.rev === 4);
+    assert.equal((localReplaceCommitted.changed_ranges as unknown[]).length, 2);
+    ws.send(
+      JSON.stringify({
+        type: "input.command",
+        view_id: viewId,
+        txn_id: "t6",
+        seq: 6,
+        kind: "doc.find",
+        payload: { query: "Remote", caseSensitive: true }
+      })
+    );
+    const localFind2Ack = await waitFor((m) => m.type === "ack" && m.txn_id === "t6");
+    assert.equal(localFind2Ack.status, "ok");
+    assert.equal(localFind2Ack.rev, 4);
+    assert.equal((localFind2Ack.result as { match_count: number }).match_count, 2);
     await request("save.request", { view_id: viewId });
     ws.close();
 
@@ -159,7 +207,7 @@ test("host gateway + local engine local editing loop", async () => {
     assert.equal(savedBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])), true);
     const saved = await importDocumentFile(created.path, new Uint8Array(savedBytes));
     assert.equal(saved.kind, "writer");
-    assert.equal(saved.writer!.blocks[0]!.text, "Local Local Doc");
+    assert.equal(saved.writer!.blocks[0]!.text, "Remote Remote Doc");
     assert.ok(saved.writer!.blocks.some((b) => b.type === "pageBreak"));
 
     // Explicit standard-format names and kind defaults create real files, not JSON envelopes.

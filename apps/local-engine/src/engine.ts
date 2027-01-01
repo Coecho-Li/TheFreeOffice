@@ -216,7 +216,7 @@ export class LocalEngine {
         const username = typeof p.username === "string" && p.username ? p.username : "local-user";
         const author = cmd.attribution === "ai" ? aiIdentityUsername(username) : undefined;
         const result = d.session.applyTransaction("local-user", cmd.view_id, cmd, Date.now(), author);
-        d.dirty = true;
+        if (result.event) d.dirty = true;
         return { ack: result.ack, event: result.event ?? null, duplicate: Boolean(result.duplicate) };
       }
       case "save": {

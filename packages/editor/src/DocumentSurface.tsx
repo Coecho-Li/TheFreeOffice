@@ -12,6 +12,7 @@ import {
   resolvePageSetup,
   type CalcCellStyle,
   type DocData,
+  type FindMatch,
   type HeaderFooterFieldName,
   type HeaderFooterSet,
   type HeaderFooterSlot,
@@ -29,6 +30,7 @@ export interface SurfaceProps {
   permission: Permission;
   locale: string;
   selectedId: string;
+  activeMatch?: FindMatch | null;
   zoom: number;
   t: (key: string, values?: Record<string, string | number>) => string;
   onSelect: (id: string) => void;
@@ -362,6 +364,7 @@ function WriterBlockView({
   index,
   listNumber,
   selected,
+  activeMatch,
   readonly,
   t,
   onSelect,
@@ -376,6 +379,7 @@ function WriterBlockView({
   index: number;
   listNumber: number;
   selected: boolean;
+  activeMatch?: FindMatch | null;
   readonly: boolean;
   t: SurfaceProps["t"];
   onSelect: (id: string) => void;
@@ -442,7 +446,7 @@ function WriterBlockView({
     const rows = block.rows ?? [];
     return (
       <div
-        className={`doc-block doc-block-table${selected ? " is-selected" : ""}`}
+        className={`doc-block doc-block-table${selected ? " is-selected" : ""}${activeMatch?.targetId === block.id ? " has-find-match" : ""}`}
         data-block-id={block.id}
         style={blockStyle}
         onClick={() => onSelect(block.id)}
@@ -457,7 +461,7 @@ function WriterBlockView({
                     return (
                       <CellTag key={c}>
                         <input
-                          className="doc-table-cell"
+                          className={`doc-table-cell${activeMatch?.targetId === block.id && activeMatch.row === r && activeMatch.col === c ? " is-find-active" : ""}`}
                           data-table-row={r}
                           data-table-col={c}
                           value={cell}
@@ -479,9 +483,10 @@ function WriterBlockView({
   }
   const Tag = block.type === "heading" ? (`h${Math.min(Math.max(block.level ?? 1, 1), 3)}` as "h1") : "div";
   const marker = block.type === "list" ? (block.listStyle === "number" ? `${listNumber}.` : "•") : "";
+  const blockFindActive = activeMatch?.targetId === block.id && activeMatch.row === undefined && activeMatch.col === undefined;
   return (
     <div
-      className={`doc-block doc-block-${block.type}${selected ? " is-selected" : ""}`}
+      className={`doc-block doc-block-${block.type}${selected ? " is-selected" : ""}${blockFindActive ? " is-find-active" : ""}`}
       data-block-id={block.id}
       style={blockStyle}
       onClick={() => onSelect(block.id)}
@@ -619,6 +624,7 @@ function WriterSurface(props: SurfaceProps) {
                     index={gi}
                     listNumber={listNumber}
                     selected={selectedId === block.id}
+                    activeMatch={props.activeMatch}
                     readonly={readonly}
                     t={t}
                     onSelect={props.onSelect}
@@ -671,7 +677,7 @@ function calcTextStyle(style: CalcCellStyle | undefined): CSSProperties {
 }
 
 function CalcSurface(props: SurfaceProps) {
-  const { doc, permission, locale, t, selectedId, onSelect, setCell } = props;
+  const { doc, permission, locale, t, selectedId, activeMatch, onSelect, setCell } = props;
   const readonly = permission === "viewer";
   const sheet = doc.calc!.sheet;
   const rows = Math.min(sheet.rows, 60);
@@ -766,11 +772,12 @@ function CalcSurface(props: SurfaceProps) {
                   const style = sheet.styles?.[key];
                   const display = formatCellDisplay(sheet, r, c, style, locale);
                   const isSelected = key === selKey;
+                  const isFindActive = activeMatch?.targetId === key;
                   const isEditing = editing === key && isSelected;
                   const textStyle = calcTextStyle(style);
                   const tdStyle: CSSProperties = { backgroundColor: style?.background && !isSelected ? style.background : undefined };
                   return (
-                    <td key={c} className={isSelected ? "is-selected" : ""} style={tdStyle} role="gridcell" aria-selected={isSelected}>
+                    <td key={c} className={`${isSelected ? "is-selected" : ""}${isFindActive ? " is-find-active" : ""}`.trim()} style={tdStyle} role="gridcell" aria-selected={isSelected}>
                       <input
                         data-cell={key}
                         tabIndex={isSelected ? 0 : -1}
@@ -824,18 +831,22 @@ function CalcSurface(props: SurfaceProps) {
 /* --------------------------------- Impress --------------------------------- */
 
 function ImpressSurface(props: SurfaceProps) {
-  const { doc, permission, selectedId, t, onSelect, updateSlide } = props;
+  const { doc, permission, selectedId, activeMatch, t, onSelect, updateSlide } = props;
   const readonly = permission === "viewer";
   const slides = doc.impress?.slides ?? [];
   const slide = slides.find((s) => s.id === selectedId) ?? slides[0];
   if (!slide) return null;
   const slideIndex = slides.findIndex((s) => s.id === slide.id);
   const slideStyle: CSSProperties = slide.background ? { background: slide.background } : {};
+  const slideHasMatch = activeMatch?.targetId === slide.id;
+  const titleFindActive = slideHasMatch && (activeMatch?.field ?? "title") === "title";
+  const bodyFindActive = slideHasMatch && activeMatch?.field === "body";
+  const notesFindActive = slideHasMatch && activeMatch?.field === "notes";
   return (
     <div className="impress-surface" data-testid="impress-surface">
       <div className="impress-stage">
         <div
-          className="slide-card"
+          className={`slide-card${slideHasMatch ? " has-find-match" : ""}`}
           data-slide-id={slide.id}
           data-layout={slide.layout ?? "title-content"}
           style={slideStyle}
@@ -844,7 +855,7 @@ function ImpressSurface(props: SurfaceProps) {
         >
           <div className="slide-accent" aria-hidden="true" />
           <AutoTextarea
-            className="slide-title-input"
+            className={`slide-title-input${titleFindActive ? " is-find-active" : ""}`}
             value={slide.title}
             readOnly={readonly}
             ariaLabel={t("slideTitle")}
@@ -853,7 +864,7 @@ function ImpressSurface(props: SurfaceProps) {
             onChange={(v) => updateSlide(slide.id, { title: v })}
           />
           <AutoTextarea
-            className="slide-body-input"
+            className={`slide-body-input${bodyFindActive ? " is-find-active" : ""}`}
             value={slide.body}
             readOnly={readonly}
             ariaLabel={t("slideBody")}
@@ -870,7 +881,7 @@ function ImpressSurface(props: SurfaceProps) {
         <label>
           <span className="impress-notes-label">{t("notes")}</span>
           <AutoTextarea
-            className="slide-notes-input"
+            className={`slide-notes-input${notesFindActive ? " is-find-active" : ""}`}
             value={slide.notes ?? ""}
             readOnly={readonly}
             ariaLabel={t("notes")}
@@ -887,7 +898,7 @@ function ImpressSurface(props: SurfaceProps) {
 /* ----------------------------------- PDF ----------------------------------- */
 
 function PdfSurface(props: SurfaceProps) {
-  const { doc, permission, locale, selectedId, zoom, t, onSelect, replaceText } = props;
+  const { doc, permission, locale, selectedId, activeMatch, zoom, t, onSelect, replaceText } = props;
   const readonly = permission === "viewer";
   const pages = doc.pdf?.pages ?? [];
   return (
@@ -896,7 +907,7 @@ function PdfSurface(props: SurfaceProps) {
         <section
           key={page.id}
           data-page-id={page.id}
-          className={`doc-page pdf-page${selectedId === page.id ? " is-selected" : ""}`}
+          className={`doc-page pdf-page${selectedId === page.id ? " is-selected" : ""}${activeMatch?.targetId === page.id ? " has-find-match" : ""}`}
           aria-label={`${t("page")} ${i + 1}`}
           onClick={() => onSelect(page.id)}
         >
@@ -905,7 +916,7 @@ function PdfSurface(props: SurfaceProps) {
             <span>PDF</span>
           </div>
           <AutoTextarea
-            className="pdf-page-text"
+            className={`pdf-page-text${activeMatch?.targetId === page.id ? " is-find-active" : ""}`}
             value={page.text}
             readOnly={readonly}
             ariaLabel={`${t("page")} ${i + 1}`}

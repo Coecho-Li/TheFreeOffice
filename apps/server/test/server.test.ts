@@ -108,6 +108,7 @@ class WsClient {
     assert.ok(welcome.capabilities);
     assert.deepEqual(welcome.protocol, { name: "tfo-view", major: 0, minor: 1 });
     assert.equal((welcome.capabilities as { page_format?: number }).page_format, 1);
+    assert.equal((welcome.capabilities as { find_replace?: number }).find_replace, 1);
     const attached = await this.request("doc.attach", { doc_id: docId });
     assert.equal(attached.type, "doc.attached");
     const view = await this.request("view.create", {});
@@ -280,7 +281,126 @@ test("server end-to-end: auth, documents, View API, sharing, WebDAV, embed isola
     const deniedPage = await bobWs.waitFor((m) => m.type === "ack" && m.txn_id === "b2");
     assert.equal(deniedPage.status, "rejected");
     assert.equal((deniedPage.error as { code: string }).code, "E_FORBIDDEN");
+    // Read-only viewers may run semantic find; it returns a result without advancing rev/seq.
+    bobWs.send({
+      type: "input.command",
+      view_id: String(bobSession.view.view_id),
+      txn_id: "b3",
+      seq: 3,
+      kind: "doc.find",
+      payload: { query: "2026", caseSensitive: true, wholeWord: true }
+    });
+    const bobFind = await bobWs.waitFor((m) => m.type === "ack" && m.txn_id === "b3");
+    assert.equal(bobFind.status, "ok");
+    assert.equal(bobFind.rev, hfAck.rev);
+    const bobFindResult = bobFind.result as { kind: string; match_count: number; matches: { text: string }[] };
+    assert.equal(bobFindResult.kind, "find");
+    assert.equal(bobFindResult.match_count, 1);
+    assert.equal(bobFindResult.matches[0]!.text, "2026");
+    // Replace is still forbidden for viewers.
+    bobWs.send({
+      type: "input.command",
+      view_id: String(bobSession.view.view_id),
+      txn_id: "b4",
+      seq: 4,
+      kind: "doc.replace",
+      payload: { query: "2026", replacement: "2027" }
+    });
+    const deniedReplace = await bobWs.waitFor((m) => m.type === "ack" && m.txn_id === "b4");
+    assert.equal(deniedReplace.status, "rejected");
+    assert.equal((deniedReplace.error as { code: string }).code, "E_FORBIDDEN");
     bobWs.close();
+
+    // Semantic find/replace through the authoritative server: find is read-only, replace is one
+    // atomic transaction with result, undo history and no-op handling.
+    const beforeFindEvents = ws.messages.filter((m) => m.type === "rev.committed").length;
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "find1",
+      seq: 6,
+      kind: "doc.find",
+      payload: { query: "2026", caseSensitive: true }
+    });
+    const findAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "find1");
+    assert.equal(findAck.status, "ok");
+    assert.equal(findAck.rev, hfAck.rev);
+    const findAckResult = findAck.result as { kind: string; match_count: number; matches: { text: string }[]; rev: number };
+    assert.equal(findAckResult.kind, "find");
+    assert.equal(findAckResult.match_count, 1);
+    assert.equal(findAckResult.matches[0]!.text, "2026");
+    assert.equal(findAckResult.rev, hfAck.rev);
+    assert.equal(ws.messages.filter((m) => m.type === "rev.committed").length, beforeFindEvents);
+
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "rep1",
+      seq: 7,
+      kind: "doc.replace",
+      payload: { query: "2026", replacement: "2027", caseSensitive: true, all: true }
+    });
+    const replaceAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "rep1");
+    assert.equal(replaceAck.status, "ok");
+    assert.equal(replaceAck.rev, 6);
+    const replaceAckResult = replaceAck.result as { kind: string; replaced: number; matches: { offset: number }[] };
+    assert.equal(replaceAckResult.kind, "replace");
+    assert.equal(replaceAckResult.replaced, 1);
+    assert.equal(replaceAckResult.matches[0]!.offset, 5);
+    const replaceCommitted = await ws.waitFor((m) => m.type === "rev.committed" && m.rev === 6);
+    assert.equal((replaceCommitted.changed_ranges as { offset?: number }[])[0]!.offset, 5);
+
+    // Identical replacement returns an explicit no-op result and does not advance rev.
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "rep2",
+      seq: 8,
+      kind: "doc.replace",
+      payload: { query: "2027", replacement: "2027", all: true }
+    });
+    const noopAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "rep2");
+    assert.equal(noopAck.status, "ok");
+    assert.equal(noopAck.rev, 6);
+    assert.equal((noopAck.result as { replaced: number }).replaced, 0);
+
+    // Invalid regex rejects without advancing rev.
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "findbad",
+      seq: 9,
+      kind: "doc.find",
+      payload: { query: "[", useRegex: true }
+    });
+    const badAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "findbad");
+    assert.equal(badAck.status, "rejected");
+    assert.equal((badAck.error as { code: string }).code, "E_INVALID_PATTERN");
+
+    // Undo restores the replaced text in one step.
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "undoFind",
+      seq: 10,
+      kind: "undo",
+      payload: {}
+    });
+    const undoFindAck = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "undoFind");
+    assert.equal(undoFindAck.status, "ok");
+    assert.equal(undoFindAck.rev, 7);
+    ws.send({
+      type: "input.command",
+      view_id: viewId,
+      txn_id: "find2",
+      seq: 11,
+      kind: "doc.find",
+      payload: { query: "2026", caseSensitive: true }
+    });
+    const find2Ack = await ws.waitFor((m) => m.type === "ack" && m.txn_id === "find2");
+    assert.equal(find2Ack.status, "ok");
+    assert.equal(find2Ack.rev, 7);
+    assert.equal((find2Ack.result as { match_count: number }).match_count, 1);
 
     // ---- WebDAV with PAT ----
     const patRes = await fetch(`${base}/api/auth/tokens`, {

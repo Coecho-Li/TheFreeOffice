@@ -419,8 +419,9 @@ export function AccountSecurity({
           </span>
         </div>
         <p className="account-status-text">
-          {security.totpEnabled ? t("securityTotpOn") : t("securityTotpOff")}
-          {security.totpEnabled ? ` ${t("securityTotpRecoveryRemaining", { count: security.recoveryCodesRemaining })}` : ""}
+          {security.totpEnabled
+            ? t("securityTotpRecoveryRemaining", { count: security.recoveryCodesRemaining })
+            : t("securityTotpOff")}
         </p>
 
         {recoveryCodes && (
@@ -460,7 +461,10 @@ export function AccountSecurity({
               </button>
             </div>
             <div className="account-secret-row">
-              <span className="account-field-label">{t("securityTotpOtpauthLabel")}</span>
+              <span className="account-field-label">
+                {t("securityTotpOtpauthLabel")}
+                <small className="account-term">{t("securityTotpOtpauthSmall")}</small>
+              </span>
               <code className="account-otpauth">{totpSetup.otpauthUrl}</code>
               <button
                 type="button"
@@ -574,6 +578,7 @@ export function AccountSecurity({
           <IconKey size={15} /> {t("securityPasskeysTitle")}
         </h3>
         <p className="account-hint">{t("securityPasskeysBody")}</p>
+        <small className="account-term">{t("securityPasskeysStandard")}</small>
         {!passkeySupported && <p className="account-warning">{t("securityPasskeyUnsupported")}</p>}
         <div className="account-form account-form-inline">
           <label>
@@ -632,7 +637,10 @@ export function AccountSecurity({
 
       <section className="account-block" aria-labelledby="account-sessions-title">
         <div className="account-block-head">
-          <h3 id="account-sessions-title" className="account-heading">{t("securitySessionsTitle")}</h3>
+          <div>
+            <h3 id="account-sessions-title" className="account-heading">{t("securitySessionsTitle")}</h3>
+            <small className="account-term">{t("securitySessionsSubtitle")}</small>
+          </div>
           <button
             type="button"
             className="small icon"
@@ -653,11 +661,8 @@ export function AccountSecurity({
             {sessions.map((session) => (
               <li key={session.id} className="account-list-row">
                 <div className="account-list-main">
-                  <strong>
-                    {session.current ? t("securitySessionCurrent") : session.userAgent || t("securitySessionUnknownDevice")}
-                  </strong>
+                  <strong>{session.userAgent || t("securitySessionUnknownDevice")}</strong>
                   <span className="account-muted">
-                    {session.current && session.userAgent ? `${session.userAgent} · ` : ""}
                     {t("securitySessionCreated", { date: formatDateTime(session.createdAt, locale) })} ·{" "}
                     {t("securitySessionExpires", { date: formatDateTime(session.expiresAt, locale) })}
                     {session.ip ? ` · ${session.ip}` : ""}

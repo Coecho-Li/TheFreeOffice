@@ -9,7 +9,9 @@ info:
     x-csrf-token for mutations, PAT Bearer (tfo_pat_*), or embedded in-memory
     Bearer for /api/embed/*. Account/security routes cover email verification,
     email-code login, TOTP + recovery codes, Passkeys/WebAuthn, avatars,
-    per-user quotas, and admin user/settings/audit management. Errors use the
+    per-user quotas, admin user/settings/audit management, and admin-managed
+    SMTP/mail configuration with connection/send testing (password write-only,
+    encrypted at rest, effective immediately without restart). Errors use the
     shared common error schema. /view WebSocket is specified by
     spec/view-api-v0.md; /webdav is covered by the webdav protocol entry.
     Accounts, sessions, credentials, verification codes and settings persist
@@ -1222,6 +1224,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminSettingsResponse"
+              examples:
+                defaults:
+                  summary: Default settings with unused SMTP configuration and outbox fallback
+                  value:
+                    settings:
+                      registration:
+                        enabled: true
+                        requireEmailVerification: false
+                      defaultQuotaBytes: 268435456
+                      methods:
+                        password: true
+                        oidc: false
+                        passkey: true
+                        totp: true
+                        emailCode: true
+                      smtp:
+                        enabled: false
+                        host: ""
+                        port: 587
+                        security: starttls
+                        username: ""
+                        from: TheFreeOffice <no-reply@localhost>
+                        passwordSet: false
+                    emailConfigured: true
+                    runtime:
+                      quotaBytes: 268435456
+                      oidcConfigured: false
+                      database: sqlite
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1229,6 +1259,13 @@ paths:
     patch:
       operationId: adminUpdateSettings
       summary: Update server settings (admin; PATCH and PUT accepted)
+      description: |
+        Partial update of registration switches, default quota, auth methods
+        and (optionally) SMTP settings. Accepts fields at the top level or
+        wrapped in `settings`. SMTP field semantics match PATCH /api/admin/mail
+        (password write-only, blank keeps, `clearPassword`/`password:null`
+        clears). Invalid fields return 400 `E_INVALID_PAYLOAD` with
+        `details.field`. Requires admin Cookie + CSRF; audited without secrets.
       security:
         - cookieAuth: []
       parameters:
@@ -1239,19 +1276,83 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SettingsPatch"
+            examples:
+              registrationAndMethods:
+                summary: Toggle registration switches and methods
+                value:
+                  settings:
+                    registration:
+                      enabled: true
+                      requireEmailVerification: true
+                    methods:
+                      emailCode: true
+              smtpInline:
+                summary: Update SMTP through the settings endpoint (password write-only)
+                value:
+                  settings:
+                    smtp:
+                      enabled: true
+                      host: smtp.example.com
+                      port: 587
+                      security: starttls
+                      username: mailer@example.com
+                      password: super-secret-password
+                      from:
+                        displayName: TheFreeOffice
+                        address: no-reply@example.com
       responses:
         "200":
-          description: Updated settings
+          description: Updated settings and effective mail configuration flag
           content:
             application/json:
               schema:
                 type: object
-                required: [settings]
+                required: [settings, emailConfigured]
                 properties:
                   settings:
                     $ref: "#/components/schemas/ServerSettings"
+                  emailConfigured:
+                    type: boolean
+              examples:
+                updated:
+                  summary: Settings saved
+                  value:
+                    settings:
+                      registration:
+                        enabled: true
+                        requireEmailVerification: true
+                      defaultQuotaBytes: 268435456
+                      methods:
+                        password: true
+                        oidc: false
+                        passkey: true
+                        totp: true
+                        emailCode: true
+                      smtp:
+                        enabled: true
+                        host: smtp.example.com
+                        port: 587
+                        security: starttls
+                        username: mailer@example.com
+                        from: TheFreeOffice <no-reply@example.com>
+                        passwordSet: true
+                    emailConfigured: true
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: Invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidField:
+                  summary: Field-level validation error
+                  value:
+                    error:
+                      code: E_INVALID_PAYLOAD
+                      message: smtp.port must be an integer between 1 and 65535
+                      retryable: false
+                      details:
+                        field: smtp.port
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1271,21 +1372,520 @@ paths:
               $ref: "#/components/schemas/SettingsPatch"
       responses:
         "200":
-          description: Updated settings
+          description: Updated settings and effective mail configuration flag
           content:
             application/json:
               schema:
                 type: object
-                required: [settings]
+                required: [settings, emailConfigured]
                 properties:
                   settings:
                     $ref: "#/components/schemas/ServerSettings"
+                  emailConfigured:
+                    type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/admin/mail:
+    get:
+      operationId: adminGetMail
+      summary: Read effective mail status and admin SMTP configuration (admin)
+      description: |
+        Returns the currently effective mail transport (admin settings take
+        precedence over environment/outbox fallback), parsed sender display
+        name/address, capabilities, fallback availability and whether an
+        encrypted SMTP password is stored. The plaintext password is never
+        returned. Requires an admin Cookie session; mutations require CSRF.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Effective mail status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMailResponse"
+              examples:
+                settingsSource:
+                  summary: Admin SMTP active
+                  value:
+                    mail:
+                      configured: true
+                      source: settings
+                      enabled: true
+                      host: smtp.example.com
+                      port: 587
+                      security: starttls
+                      username: mailer@example.com
+                      from:
+                        raw: TheFreeOffice <no-reply@example.com>
+                        displayName: TheFreeOffice
+                        address: no-reply@example.com
+                      passwordSet: true
+                      fallback:
+                        envConfigured: false
+                        outboxConfigured: false
+                        available: false
+                      capabilities:
+                        registrationEmailVerification: true
+                        emailCodeLogin: true
+                        emailChangeVerification: true
+                envFallback:
+                  summary: Admin SMTP disabled, outbox fallback active
+                  value:
+                    mail:
+                      configured: true
+                      source: outbox
+                      enabled: false
+                      host: null
+                      port: null
+                      security: null
+                      username: ""
+                      from:
+                        raw: TheFreeOffice <no-reply@localhost>
+                        displayName: TheFreeOffice
+                        address: no-reply@localhost
+                      passwordSet: false
+                      fallback:
+                        envConfigured: false
+                        outboxConfigured: true
+                        available: true
+                      capabilities:
+                        registrationEmailVerification: true
+                        emailCodeLogin: true
+                        emailChangeVerification: true
+                unconfigured:
+                  summary: No mail transport configured
+                  value:
+                    mail:
+                      configured: false
+                      source: none
+                      enabled: false
+                      host: null
+                      port: null
+                      security: null
+                      username: ""
+                      from:
+                        raw: TheFreeOffice <no-reply@localhost>
+                        displayName: TheFreeOffice
+                        address: no-reply@localhost
+                      passwordSet: false
+                      fallback:
+                        envConfigured: false
+                        outboxConfigured: false
+                        available: false
+                      capabilities:
+                        registrationEmailVerification: false
+                        emailCodeLogin: false
+                        emailChangeVerification: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      operationId: adminUpdateMail
+      summary: Update admin SMTP configuration (admin; PATCH and PUT accepted)
+      description: |
+        Partial update of SMTP settings. Accepts the SMTP fields directly or
+        wrapped in `smtp`/`mail`/`settings.smtp`. `password` sets a new
+        encrypted password; omitted/blank password preserves any stored
+        password; `clearPassword: true` or `password: null` clears it.
+        `from` accepts `"Display Name <address>"` or `{displayName,address}`.
+        Changes take effect immediately without restart; audit metadata never
+        includes the password. Requires admin Cookie + CSRF.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailPatchRequest"
+            examples:
+              savePassword:
+                summary: Enable admin SMTP and set a password
+                value:
+                  enabled: true
+                  host: smtp.example.com
+                  port: 587
+                  security: starttls
+                  username: mailer@example.com
+                  password: super-secret-password
+                  from:
+                    displayName: TheFreeOffice
+                    address: no-reply@example.com
+              keepPassword:
+                summary: Update host and leave password blank (keeps stored secret)
+                value:
+                  enabled: true
+                  host: smtp.example.com
+                  port: 465
+                  security: tls
+                  username: mailer@example.com
+                  password: ""
+                  from: TheFreeOffice <no-reply@example.com>
+              clearPassword:
+                summary: Clear stored password
+                value:
+                  clearPassword: true
+      responses:
+        "200":
+          description: Updated settings and effective mail status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMailSettingsResponse"
+              examples:
+                saved:
+                  summary: SMTP saved and active
+                  value:
+                    settings:
+                      registration:
+                        enabled: true
+                        requireEmailVerification: false
+                      defaultQuotaBytes: 268435456
+                      methods:
+                        password: true
+                        oidc: false
+                        passkey: true
+                        totp: true
+                        emailCode: true
+                      smtp:
+                        enabled: true
+                        host: smtp.example.com
+                        port: 587
+                        security: starttls
+                        username: mailer@example.com
+                        from: TheFreeOffice <no-reply@example.com>
+                        passwordSet: true
+                    mail:
+                      configured: true
+                      source: settings
+                      enabled: true
+                      host: smtp.example.com
+                      port: 587
+                      security: starttls
+                      username: mailer@example.com
+                      from:
+                        raw: TheFreeOffice <no-reply@example.com>
+                        displayName: TheFreeOffice
+                        address: no-reply@example.com
+                      passwordSet: true
+                      fallback:
+                        envConfigured: false
+                        outboxConfigured: false
+                        available: false
+                      capabilities:
+                        registrationEmailVerification: true
+                        emailCodeLogin: true
+                        emailChangeVerification: true
+        "400":
+          description: Invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidPort:
+                  summary: Field-level validation error
+                  value:
+                    error:
+                      code: E_INVALID_PAYLOAD
+                      message: smtp.port must be an integer between 1 and 65535
+                      retryable: false
+                      details:
+                        field: smtp.port
+                passwordAndClearConflict:
+                  summary: password and clearPassword combined
+                  value:
+                    error:
+                      code: E_INVALID_PAYLOAD
+                      message: smtp.password and smtp.clearPassword cannot be combined
+                      retryable: false
+                      details:
+                        field: smtp.password
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: adminPutMail
+      summary: Update admin SMTP configuration (admin; same payload as PATCH)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailPatchRequest"
+      responses:
+        "200":
+          description: Updated settings and effective mail status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMailSettingsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: adminResetMail
+      summary: Reset admin SMTP configuration to defaults and fall back to env/outbox (admin)
+      description: Clears encrypted SMTP password and resets SMTP fields to defaults (disabled). Other server settings are preserved.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Reset settings and effective mail status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMailSettingsResponse"
+              examples:
+                resetToOutbox:
+                  summary: Reset to defaults, outbox fallback active
+                  value:
+                    settings:
+                      registration:
+                        enabled: true
+                        requireEmailVerification: false
+                      defaultQuotaBytes: 268435456
+                      methods:
+                        password: true
+                        oidc: false
+                        passkey: true
+                        totp: true
+                        emailCode: true
+                      smtp:
+                        enabled: false
+                        host: ""
+                        port: 587
+                        security: starttls
+                        username: ""
+                        from: TheFreeOffice <no-reply@localhost>
+                        passwordSet: false
+                    mail:
+                      configured: true
+                      source: outbox
+                      enabled: false
+                      host: null
+                      port: null
+                      security: null
+                      username: ""
+                      from:
+                        raw: TheFreeOffice <no-reply@localhost>
+                        displayName: TheFreeOffice
+                        address: no-reply@localhost
+                      passwordSet: false
+                      fallback:
+                        envConfigured: false
+                        outboxConfigured: true
+                        available: true
+                      capabilities:
+                        registrationEmailVerification: true
+                        emailCodeLogin: true
+                        emailChangeVerification: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/admin/mail/reset:
+    post:
+      operationId: adminResetMailPost
+      summary: Reset admin SMTP configuration (admin; alias of DELETE /api/admin/mail)
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Reset settings and effective mail status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMailSettingsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/admin/mail/test:
+    post:
+      operationId: adminTestMail
+      summary: Test SMTP connection/auth or send a test email (admin)
+      description: |
+        `mode: "connection"` verifies SMTP connection, STARTTLS/TLS and
+        authentication without sending. `mode: "send"` (default) sends a test
+        message to `to` (defaults to the current admin's email). `config`
+        optionally supplies an unsaved SMTP draft for pre-save testing; blank
+        password keeps the stored password if present. Outbox mode succeeds
+        locally. Rate limited per client IP (10/min); audited without
+        credentials. Errors: 400 `E_INVALID_PAYLOAD`/`E_EMAIL_INVALID`/
+        `E_EMAIL_NOT_CONFIGURED`, 502 `E_EMAIL_CONNECT_FAILED`/
+        `E_EMAIL_AUTH_FAILED`/`E_EMAIL_SEND_FAILED`, 504 `E_EMAIL_TIMEOUT`,
+        429 `E_RATE_LIMITED`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTestRequest"
+            examples:
+              connectionSaved:
+                summary: Test saved/active configuration connection
+                value:
+                  mode: connection
+              sendDraft:
+                summary: Send test email using unsaved draft config
+                value:
+                  mode: send
+                  to: admin@example.com
+                  config:
+                    enabled: true
+                    host: smtp.example.com
+                    port: 587
+                    security: starttls
+                    username: mailer@example.com
+                    password: super-secret-password
+                    from:
+                      displayName: TheFreeOffice
+                      address: no-reply@example.com
+      responses:
+        "200":
+          description: Structured test result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTestResponse"
+              examples:
+                connectionOk:
+                  summary: Connection and authentication succeeded
+                  value:
+                    ok: true
+                    mode: connection
+                    source: draft
+                    to: null
+                    host: smtp.example.com
+                    port: 587
+                    security: starttls
+                    authenticated: true
+                    sent: false
+                    latencyMs: 42
+                sendOk:
+                  summary: Test email sent
+                  value:
+                    ok: true
+                    mode: send
+                    source: settings
+                    to: admin@example.com
+                    host: smtp.example.com
+                    port: 587
+                    security: starttls
+                    authenticated: true
+                    sent: true
+                    latencyMs: 128
+                outboxOk:
+                  summary: Outbox fallback test
+                  value:
+                    ok: true
+                    mode: send
+                    source: outbox
+                    to: admin@example.com
+                    host: null
+                    port: null
+                    security: null
+                    authenticated: false
+                    sent: true
+                    latencyMs: 1
+        "400":
+          description: Invalid payload, invalid recipient or unconfigured mail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                invalidPort:
+                  value:
+                    error:
+                      code: E_INVALID_PAYLOAD
+                      message: smtp.port must be an integer between 1 and 65535
+                      retryable: false
+                      details:
+                        field: smtp.port
+                notConfigured:
+                  value:
+                    error:
+                      code: E_EMAIL_NOT_CONFIGURED
+                      message: Email delivery is not configured
+                      retryable: false
+                invalidRecipient:
+                  value:
+                    error:
+                      code: E_EMAIL_INVALID
+                      message: Recipient email is invalid
+                      retryable: false
+                      details:
+                        field: to
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: SMTP connection, authentication or send failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                connectFailed:
+                  value:
+                    error:
+                      code: E_EMAIL_CONNECT_FAILED
+                      message: Could not connect to the SMTP server
+                      retryable: true
+                authFailed:
+                  value:
+                    error:
+                      code: E_EMAIL_AUTH_FAILED
+                      message: SMTP authentication failed
+                      retryable: false
+                sendFailed:
+                  value:
+                    error:
+                      code: E_EMAIL_SEND_FAILED
+                      message: Failed to send email
+                      retryable: true
+        "504":
+          description: SMTP operation timed out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                timeout:
+                  value:
+                    error:
+                      code: E_EMAIL_TIMEOUT
+                      message: SMTP operation timed out
+                      retryable: true
   /api/admin/users:
     get:
       operationId: adminListUsers
@@ -2242,6 +2842,144 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/ai/tools/config:
+    get:
+      operationId: aiToolsConfig
+      summary: Probe AI tool availability and limits (never returns provider keys)
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      responses:
+        "200":
+          description: AI tool availability and public limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiToolsConfigResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/ai/tools/web-search:
+    post:
+      operationId: aiToolsWebSearch
+      summary: Search the public web through the server-configured provider
+      description: |
+        Sends only the query text to the configured server-side search provider
+        (Tavily preferred, Brave/SearXNG via env). Never sends document content
+        automatically and never returns provider credentials. Requires CSRF for
+        cookie sessions (or a PAT). Rate limited per user.
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiWebSearchRequest"
+      responses:
+        "200":
+          description: Search results with URLs, sources and truncated snippets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiWebSearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Search provider failed, rejected credentials, timed out upstream or returned malformed/oversized data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Web search provider is not configured on this server (E_WEB_SEARCH_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Search provider timed out (E_WEB_SEARCH_TIMEOUT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/ai/tools/web-fetch:
+    post:
+      operationId: aiToolsWebFetch
+      summary: Fetch and extract one public web page with strict SSRF protections
+      description: |
+        GET only; http/https standard ports 80/443; rejects userinfo, control
+        characters, overlong URLs, localhost, private/loopback/CGNAT/link-local/
+        metadata/ULA/multicast/reserved/IPv4-mapped/NAT64/non-standard IPv4
+        addresses; resolves and validates all DNS addresses and pins the
+        connection; follows at most 5 manually revalidated redirects, blocks
+        https->http downgrade, sends no cookies/proxy credentials, enforces
+        timeout, compressed/decoded size limits and an HTML/text/markdown/json/xml
+        content-type allowlist; returns structured errors for binary/PDF.
+      security:
+        - cookieAuth: []
+        - patBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiWebFetchRequest"
+      responses:
+        "200":
+          description: Extracted page text/Markdown with title, description and truncation flag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiWebFetchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Remote response exceeds compressed or decompressed size limit (E_WEB_FETCH_TOO_LARGE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Unsupported remote content type or encoding (E_WEB_FETCH_UNSUPPORTED_CONTENT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: DNS failure, upstream HTTP error, redirect error or fetch failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Web fetch is not enabled on this server (E_WEB_FETCH_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Web fetch timed out (E_WEB_FETCH_TIMEOUT)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 components:
   securitySchemes:
     cookieAuth:
@@ -2600,9 +3338,266 @@ components:
           type: boolean
         requireEmailVerification:
           type: boolean
+    SmtpSecurity:
+      type: string
+      enum: [tls, starttls, none]
+      description: |
+        Transport security: `tls` = implicit TLS (SMTPS, typically port 465);
+        `starttls` = plaintext connect then STARTTLS upgrade (typically port
+        587); `none` = plaintext SMTP (typically port 25).
+    SmtpSettings:
+      type: object
+      description: Public SMTP settings returned by admin APIs. The password is never included; only `passwordSet` indicates whether an encrypted password is stored.
+      required: [enabled, host, port, security, username, from, passwordSet]
+      properties:
+        enabled:
+          type: boolean
+          description: Admin SMTP configuration enabled; when true and host is set it overrides env/outbox fallback.
+        host:
+          type: string
+          description: SMTP hostname (no spaces or CR/LF); required when enabled.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        security:
+          $ref: "#/components/schemas/SmtpSecurity"
+        username:
+          type: string
+        from:
+          type: string
+          description: Canonical From header (`Display Name <address>` or plain address).
+          example: TheFreeOffice <no-reply@localhost>
+        passwordSet:
+          type: boolean
+          readOnly: true
+          description: True when an encrypted SMTP password is stored; the plaintext is never returned.
+    SmtpPatch:
+      type: object
+      description: Partial SMTP update. Unknown fields are ignored.
+      properties:
+        enabled:
+          type: boolean
+        host:
+          type: string
+          maxLength: 253
+          description: Non-empty, no whitespace/control characters or CR/LF; required when enabled.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        security:
+          $ref: "#/components/schemas/SmtpSecurity"
+        username:
+          type: string
+          maxLength: 320
+          description: Must not contain CR/LF or control characters.
+        from:
+          oneOf:
+            - type: string
+              description: Header-safe `Display Name <address>` or plain email address.
+              example: TheFreeOffice <no-reply@example.com>
+            - $ref: "#/components/schemas/MailFromInput"
+        password:
+          type: [string, "null"]
+          writeOnly: true
+          maxLength: 1024
+          description: |
+            Write-only password. A non-empty string replaces the encrypted
+            stored password; omitted or an empty string keeps an existing
+            password (blank update). `null` clears the stored password. A
+            non-empty password combined with `clearPassword: true` returns
+            400 `E_INVALID_PAYLOAD` (`details.field = smtp.password`). Never
+            returned by any API.
+        clearPassword:
+          type: boolean
+          writeOnly: true
+          description: Clear the stored encrypted password.
+    MailFromInput:
+      type: object
+      required: [address]
+      properties:
+        displayName:
+          type: string
+          maxLength: 200
+          description: Optional display name (alias `name` accepted).
+        name:
+          type: string
+          maxLength: 200
+          description: Alias for displayName.
+        address:
+          type: string
+          format: email
+          description: Valid sender address (CR/LF/angle brackets/spaces rejected).
+    MailPatchRequest:
+      type: object
+      description: |
+        SMTP fields may be sent directly or wrapped in `smtp`, `mail`, or
+        `settings.smtp`; all fields are optional partial updates.
+      properties:
+        enabled:
+          type: boolean
+        host:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        security:
+          $ref: "#/components/schemas/SmtpSecurity"
+        username:
+          type: string
+        from:
+          oneOf:
+            - type: string
+            - $ref: "#/components/schemas/MailFromInput"
+        password:
+          type: [string, "null"]
+          writeOnly: true
+          description: Write-only; same semantics as SmtpPatch.password (non-empty sets, omitted/blank keeps, null clears).
+        clearPassword:
+          type: boolean
+          writeOnly: true
+        smtp:
+          $ref: "#/components/schemas/SmtpPatch"
+        mail:
+          $ref: "#/components/schemas/SmtpPatch"
+        settings:
+          type: object
+          properties:
+            smtp:
+              $ref: "#/components/schemas/SmtpPatch"
+    MailFromHeader:
+      type: object
+      required: [raw, displayName, address]
+      properties:
+        raw:
+          type: string
+        displayName:
+          type: [string, "null"]
+        address:
+          type: string
+    MailFallback:
+      type: object
+      required: [envConfigured, outboxConfigured, available]
+      properties:
+        envConfigured:
+          type: boolean
+          description: TFO_SMTP_URL is configured.
+        outboxConfigured:
+          type: boolean
+          description: TFO_EMAIL_OUTBOX_DIR is configured (local mail queue, development/test).
+        available:
+          type: boolean
+    MailCapabilities:
+      type: object
+      required: [registrationEmailVerification, emailCodeLogin, emailChangeVerification]
+      properties:
+        registrationEmailVerification:
+          type: boolean
+          description: Effective mail is configured and registration is enabled.
+        emailCodeLogin:
+          type: boolean
+          description: Effective mail is configured and the emailCode auth method is enabled.
+        emailChangeVerification:
+          type: boolean
+          description: Effective mail is configured for email-change verification.
+    MailStatus:
+      type: object
+      description: Effective mail transport status resolved dynamically from admin SMTP settings, env SMTP URL, outbox, or none.
+      required: [configured, source, enabled, host, port, security, username, from, passwordSet, fallback, capabilities]
+      properties:
+        configured:
+          type: boolean
+        source:
+          type: string
+          enum: [settings, env, outbox, none]
+          description: Active transport source (admin settings > outbox > env SMTP > none).
+        enabled:
+          type: boolean
+          description: Admin SMTP `enabled` flag (even when not active).
+        host:
+          type: [string, "null"]
+          description: Effective host, or null for outbox/none.
+        port:
+          type: [integer, "null"]
+        security:
+          oneOf:
+            - $ref: "#/components/schemas/SmtpSecurity"
+            - type: "null"
+        username:
+          type: string
+        from:
+          $ref: "#/components/schemas/MailFromHeader"
+        passwordSet:
+          type: boolean
+          description: Whether an encrypted admin SMTP password is stored; never the password itself.
+        fallback:
+          $ref: "#/components/schemas/MailFallback"
+        capabilities:
+          $ref: "#/components/schemas/MailCapabilities"
+    AdminMailResponse:
+      type: object
+      required: [mail]
+      properties:
+        mail:
+          $ref: "#/components/schemas/MailStatus"
+    AdminMailSettingsResponse:
+      type: object
+      required: [settings, mail]
+      properties:
+        settings:
+          $ref: "#/components/schemas/ServerSettings"
+        mail:
+          $ref: "#/components/schemas/MailStatus"
+    MailTestRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [connection, send]
+          default: send
+          description: connection verifies SMTP connect/TLS/EHLO/AUTH without sending; send delivers a test email.
+        to:
+          type: string
+          format: email
+          description: Recipient for send mode; defaults to the current admin account email. Invalid values return 400 E_EMAIL_INVALID with details.field=to.
+        config:
+          $ref: "#/components/schemas/SmtpPatch"
+          description: Optional unsaved SMTP draft merged over saved settings for pre-save testing (never persisted). Blank password keeps the stored password if present.
+    MailTestResponse:
+      type: object
+      required: [ok, mode, source, to, host, port, security, authenticated, sent, latencyMs]
+      properties:
+        ok:
+          const: true
+        mode:
+          type: string
+          enum: [connection, send]
+        source:
+          type: string
+          enum: [settings, env, outbox, draft]
+        to:
+          type: [string, "null"]
+          description: Recipient for send mode; null for connection tests.
+        host:
+          type: [string, "null"]
+        port:
+          type: [integer, "null"]
+        security:
+          oneOf:
+            - $ref: "#/components/schemas/SmtpSecurity"
+            - type: "null"
+        authenticated:
+          type: boolean
+        sent:
+          type: boolean
+        latencyMs:
+          type: integer
+          minimum: 0
     ServerSettings:
       type: object
-      required: [registration, defaultQuotaBytes, methods]
+      required: [registration, defaultQuotaBytes, methods, smtp]
       properties:
         registration:
           $ref: "#/components/schemas/RegistrationSettings"
@@ -2611,6 +3606,8 @@ components:
           minimum: 0
         methods:
           $ref: "#/components/schemas/AuthMethodSettings"
+        smtp:
+          $ref: "#/components/schemas/SmtpSettings"
     AuthConfig:
       type: object
       required: [registration, methods, emailConfigured, passkey]
@@ -2923,18 +3920,52 @@ components:
             database:
               type: string
               enum: [sqlite]
-    SettingsPatch:
+    RegistrationPatch:
       type: object
       properties:
-        settings:
-          $ref: "#/components/schemas/ServerSettings"
+        enabled:
+          type: boolean
+        requireEmailVerification:
+          type: boolean
+    AuthMethodPatch:
+      type: object
+      properties:
+        password:
+          type: boolean
+        oidc:
+          type: boolean
+        passkey:
+          type: boolean
+        totp:
+          type: boolean
+        emailCode:
+          type: boolean
+    SettingsFields:
+      type: object
+      properties:
         registration:
-          $ref: "#/components/schemas/RegistrationSettings"
+          $ref: "#/components/schemas/RegistrationPatch"
         defaultQuotaBytes:
           type: integer
           minimum: 0
         methods:
-          $ref: "#/components/schemas/AuthMethodSettings"
+          $ref: "#/components/schemas/AuthMethodPatch"
+        smtp:
+          $ref: "#/components/schemas/SmtpPatch"
+    SettingsPatch:
+      type: object
+      properties:
+        settings:
+          $ref: "#/components/schemas/SettingsFields"
+        registration:
+          $ref: "#/components/schemas/RegistrationPatch"
+        defaultQuotaBytes:
+          type: integer
+          minimum: 0
+        methods:
+          $ref: "#/components/schemas/AuthMethodPatch"
+        smtp:
+          $ref: "#/components/schemas/SmtpPatch"
     AuditEvent:
       type: object
       additionalProperties: true
@@ -2983,3 +4014,143 @@ components:
             subscribers:
               type: integer
               minimum: 0
+    AiToolsConfigResponse:
+      type: object
+      required: [available, datetime, webSearch, webFetch]
+      properties:
+        available:
+          const: true
+        datetime:
+          type: object
+          required: [available, localOnly]
+          properties:
+            available:
+              type: boolean
+            localOnly:
+              type: boolean
+        webSearch:
+          type: object
+          required: [enabled, provider, maxQueryChars, maxCount]
+          properties:
+            enabled:
+              type: boolean
+            provider:
+              type: [string, "null"]
+              enum: [tavily, brave, searxng, null]
+            maxQueryChars:
+              type: integer
+              minimum: 1
+              maximum: 400
+            maxCount:
+              type: integer
+              minimum: 1
+              maximum: 10
+            timeoutMs:
+              type: integer
+              minimum: 1000
+              maximum: 15000
+        webFetch:
+          type: object
+          required: [enabled, maxUrlChars, maxChars]
+          properties:
+            enabled:
+              type: boolean
+            maxUrlChars:
+              type: integer
+              minimum: 1
+              maximum: 2048
+            maxChars:
+              type: integer
+              minimum: 100
+              maximum: 12000
+            timeoutMs:
+              type: integer
+              minimum: 1000
+              maximum: 15000
+    AiWebSearchRequest:
+      type: object
+      required: [query]
+      additionalProperties: false
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 400
+        count:
+          type: integer
+          minimum: 1
+          maximum: 10
+    AiWebSearchResponse:
+      type: object
+      required: [query, provider, results, count, truncated]
+      properties:
+        query:
+          type: string
+        provider:
+          type: string
+          enum: [tavily, brave, searxng]
+        results:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [title, url, snippet, source]
+            properties:
+              title:
+                type: string
+              url:
+                type: string
+                format: uri
+              snippet:
+                type: string
+              source:
+                type: string
+        count:
+          type: integer
+          minimum: 0
+          maximum: 10
+        truncated:
+          type: boolean
+    AiWebFetchRequest:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        maxChars:
+          type: integer
+          minimum: 1
+          maximum: 12000
+    AiWebFetchResponse:
+      type: object
+      required: [url, finalUrl, status, contentType, content, format, truncated, length]
+      properties:
+        url:
+          type: string
+          format: uri
+        finalUrl:
+          type: string
+          format: uri
+        status:
+          type: integer
+          minimum: 200
+          maximum: 299
+        contentType:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        content:
+          type: string
+        format:
+          type: string
+          enum: [markdown, text, json, xml]
+        truncated:
+          type: boolean
+        length:
+          type: integer
+          minimum: 0
