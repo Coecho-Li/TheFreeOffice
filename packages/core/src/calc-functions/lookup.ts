@@ -1511,7 +1511,7 @@ registerFunctions([
         const row: Scalar[] = [];
         for (let c = 0; c < targetCols; c++) {
           if (r < rv.rows && c < rv.cols) row.push(matrix[r]?.[c] ?? "");
-          else row.push(isError(pad) ? pad : typeof pad === "object" ? pad : (pad as Scalar));
+          else row.push(scalarOf(pad));
         }
         out.push(row);
       }
@@ -1632,7 +1632,7 @@ registerFunctions([
       const values: Scalar[] = [];
       for (let i = 0; i < rows * wrap; i++) {
         if (i < flat.length) values.push(flat[i]!);
-        else values.push(isError(pad) ? pad : typeof pad === "object" ? pad : (pad as Scalar));
+        else values.push(scalarOf(pad));
       }
       return makeRange(values, rows, wrap);
     }
@@ -1656,7 +1656,7 @@ registerFunctions([
         for (let c = 0; c < cols; c++) {
           const idx = c * wrap + r;
           if (idx < flat.length) values.push(flat[idx]!);
-          else values.push(isError(pad) ? pad : typeof pad === "object" ? pad : (pad as Scalar));
+          else values.push(scalarOf(pad));
         }
       }
       return makeRange(values, wrap, cols);
@@ -1707,7 +1707,7 @@ registerFunctions([
       const maxCols = Math.max(1, ...matrix.map((r) => r.length));
       const out: Scalar[][] = matrix.map((row) => {
         const r: Scalar[] = [...row];
-        while (r.length < maxCols) r.push(isError(pad) ? pad : typeof pad === "object" ? pad : (pad as Scalar));
+        while (r.length < maxCols) r.push(scalarOf(pad));
         return r;
       });
       if (!out.length) return new CalcError("#CALC!");

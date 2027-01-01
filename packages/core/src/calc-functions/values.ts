@@ -187,6 +187,7 @@ export function scalarArg(ctx: FunctionContext, index: number, fallback?: Scalar
     if (v.values.length > 1) return new CalcError("#VALUE!");
     return v.values[0] ?? "";
   }
+  if (isOmitted(v)) return fallback !== undefined ? fallback : "";
   return v;
 }
 

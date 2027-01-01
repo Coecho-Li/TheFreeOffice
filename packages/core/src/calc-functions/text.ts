@@ -1489,6 +1489,7 @@ registerFunctions([
       const cells = isRange(v) ? v.values : [v];
       const parts = cells.map((item) => {
         if (isError(item)) return item.code;
+        if (isOmitted(item)) return "";
         if (mode === 1) {
           if (typeof item === "string") return `"${item.replace(/"/g, '""')}"`;
           if (typeof item === "boolean") return item ? "TRUE" : "FALSE";

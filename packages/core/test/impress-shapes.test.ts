@@ -296,11 +296,11 @@ test("shape-aware find/replace, AI allowlist/guide and accessibility mirror", ()
   assert.ok(s1Node.children?.some((c) => c.id === "s1:shape:title" && c.role === "paragraph" && c.text === "Find title"));
   assert.ok(s1Node.children?.some((c) => c.id === "s1:shape:tb" && c.text === "Find box"));
   assert.equal(s1Node.children?.some((c) => c.id === "s1:shape:empty"), false);
-  assert.match(s1Node.text, /Find body/);
-  assert.match(s1Node.text, /Notes: Find notes/);
+  assert.match(s1Node.text!, /Find body/);
+  assert.match(s1Node.text!, /Notes: Find notes/);
   const s2Node = list.children!.find((c) => c.id === "s2")!;
   assert.equal(s2Node.children, undefined);
-  assert.match(s2Node.text, /Find legacy title/);
+  assert.match(s2Node.text!, /Find legacy title/);
 
   assert.equal(AI_DOCUMENT_COMMAND_KINDS.length, 43);
   assert.ok(AI_DOCUMENT_COMMAND_KINDS.includes("impress.addShape"));
