@@ -138,7 +138,7 @@ test("OpenAI-compatible native tool loop executes datetime tool and parses only 
   assert.ok(Array.isArray(requests[0]!.tools));
   assert.equal(requests[0]!.tool_choice, "auto");
   const firstMessages = requests[0]!.messages as Array<Record<string, unknown>>;
-  assert.match(String(firstMessages[0]!.content), /TheFreeOffice AI document editing agent/);
+  assert.match(String(firstMessages[0]!.content), /AI document editing agent embedded in TheFreeOffice/);
   assert.match(String(firstMessages[0]!.content), /2027-01-01 23:04:05/);
   const secondMessages = requests[1]!.messages as Array<Record<string, unknown>>;
   const toolMessage = secondMessages.find((m) => m.role === "tool");
@@ -359,7 +359,11 @@ test("web tool proxy results are wrapped as untrusted data, bounded and marked t
   assert.ok(outcome.content.length <= tools[0]!.maxResultChars);
   const direct = truncateToolText("abcdefghij", 8);
   assert.equal(direct.truncated, true);
-  assert.ok(direct.text.endsWith("[truncated]"));
+  assert.equal(direct.text, "abcdefgh");
+  const marked = truncateToolText("word ".repeat(20), 40);
+  assert.equal(marked.truncated, true);
+  assert.ok(marked.text.endsWith("[truncated]"));
+  assert.ok(marked.text.length <= 40);
 
   // HTTP proxy errors are surfaced as structured tool errors.
   const failingFetch: typeof fetch = async () =>

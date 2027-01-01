@@ -1078,9 +1078,9 @@ test("ViewApiClient: auto reconnect caps at five attempts and manual reconnect c
   nextSocket.serverClose(1006);
   const reset = client.waitConnected(3000);
   const recovered = await waitForViewSocket(9, 1500);
+  await answerViewHandshake(recovered, snap, "view-3");
   assert.equal(ticketCalls, 8);
   assert.equal(recovered.sent[0]?.ticket, "fresh-8");
-  await answerViewHandshake(recovered, snap, "view-3");
   await reset;
   assert.equal(client.state, "connected");
   client.disconnect();

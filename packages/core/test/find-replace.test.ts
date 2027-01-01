@@ -98,8 +98,10 @@ test("doc.find searches Writer blocks and tables with offsets, row/col and optio
   assert.deepEqual(cjkWhole.matches.map((m) => m.offset), [0, 4]);
 
   // Astral code points do not break whole-word boundaries or UTF-16 offsets.
-  first.text = "😀cat😀 cat";
-  const astral = findDocument(doc, { query: "cat", wholeWord: true });
+  const astralDoc = createDocData("writer", "Astral");
+  const astralBlock = astralDoc.writer!.blocks[0]!;
+  astralBlock.text = "😀cat😀 cat";
+  const astral = findDocument(astralDoc, { query: "cat", wholeWord: true });
   assert.equal(astral.matches.length, 2);
   assert.equal(astral.matches[0]!.offset, 2);
   assert.equal(astral.matches[0]!.length, 3);

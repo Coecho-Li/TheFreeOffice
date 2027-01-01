@@ -484,14 +484,14 @@ export async function runAiToolCall(opts: RunAiToolCallOptions): Promise<{ recor
   const started = Date.now();
   const parsed = parseToolArguments(opts.argumentsText);
   const args = parsed.ok ? parsed.value : {};
-  if (!parsed.ok) {
-    const out = makeToolErrorRecord(opts.id, opts.name, args, parsed.code, parsed.message);
-    opts.onUpdate?.({ ...out.record, durationMs: Date.now() - started });
-    return out;
-  }
   const def = opts.tools.find((t) => t.name === opts.name);
   if (!def) {
     const out = makeToolErrorRecord(opts.id, opts.name, args, "E_AI_TOOL_UNKNOWN", `Unknown tool: ${opts.name || "(missing name)"}`);
+    opts.onUpdate?.({ ...out.record, durationMs: Date.now() - started });
+    return out;
+  }
+  if (!parsed.ok) {
+    const out = makeToolErrorRecord(opts.id, opts.name, args, parsed.code, parsed.message);
     opts.onUpdate?.({ ...out.record, durationMs: Date.now() - started });
     return out;
   }
