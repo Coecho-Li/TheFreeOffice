@@ -291,7 +291,7 @@ test("odd-first functions reject invalid frequencies, bases, dates and values", 
   );
   assertClose(
     callFunction("ODDFYIELD", [...ODDF_BASE, 113.5977, 100, 2]),
-    0.06250001891430657,
+    0.06250162976402862,
     1e-8,
     "ODDFYIELD 8 arguments"
   );

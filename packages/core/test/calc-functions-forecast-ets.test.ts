@@ -200,7 +200,7 @@ test("FORECAST.ETS propagates errors and rejects invalid arguments", () => {
   assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [5, ys])), "#VALUE!");
   // Errors in values, timeline or target propagate.
   assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [5, range([10, new CalcError("#DIV/0!")]), range([1, 2]), 1])), "#DIV/0!");
-  assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [5, ys, range([1, new CalcError("#REF!")]), 1])), "#REF!");
+  assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [5, ys, range([1, new CalcError("#REF!"), 3, 4]), 1])), "#REF!");
   assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [range([new CalcError("#N/A")]), ys, xs, 1])), "#N/A");
   // Non-numeric strings and mismatched sizes.
   assert.equal(errorCode(callFunction("FORECAST.ETS.ADD", [5, range([10, "bad"]), range([1, 2]), 1])), "#VALUE!");

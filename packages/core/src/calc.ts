@@ -498,6 +498,7 @@ const LAMBDA_PASSTHROUGH_FUNCTIONS = new Set(["IF", "IFERROR", "IFNA", "IFS", "C
 class FormulaParser {
   private pos = 0;
   private depth = 0;
+  private depthExceeded = false;
   constructor(
     private tokens: Token[],
     private sheet: CalcSheet,
@@ -515,7 +516,10 @@ class FormulaParser {
     return this.tokens[this.pos++] ?? { type: "eof" };
   }
   private enterDepth(): boolean {
-    if (this.depth >= MAX_PARSE_DEPTH) return false;
+    if (this.depth >= MAX_PARSE_DEPTH) {
+      this.depthExceeded = true;
+      return false;
+    }
     this.depth++;
     return true;
   }
@@ -692,6 +696,7 @@ class FormulaParser {
   }
   parse(): EvalValue {
     const value = this.parseComparison();
+    if (this.depthExceeded) return new CalcError("#VALUE!");
     if (this.peek().type !== "eof") return new CalcError("#NAME?");
     return value;
   }
