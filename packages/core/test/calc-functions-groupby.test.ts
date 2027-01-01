@@ -220,7 +220,7 @@ test("GROUPBY validates arguments and propagates errors", () => {
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 3])), "#VALUE!");
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, 5])), "#VALUE!");
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, 0])), "#VALUE!");
-  assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, OMITTED, mkRange([[true]]))]), "#VALUE!");
+  assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, OMITTED, mkRange([[true]])])), "#VALUE!");
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, OMITTED, mkRange([["yes"], [true]])])), "#VALUE!");
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, "SUM", 0, 0, OMITTED, OMITTED, 2])), "#VALUE!");
   assert.equal(errorCode(callFunction("GROUPBY", [keys, values, new CalcError("#DIV/0!")])), "#DIV/0!");
